@@ -2,6 +2,17 @@ import * as Y from 'yjs'
 
 export type CollabStatus = 'connected' | 'syncing' | 'disconnected'
 
+/** 同步目标：云笔记按笔记本 + 笔记路径定位，阅读笔记按书 + 笔记名定位 */
+export type NoteCollabTarget =
+  | { kind: 'notebook'; id: string; path: string }
+  | { kind: 'ebook'; id: string; name: string }
+
+function targetQuery(target: NoteCollabTarget): string {
+  return target.kind === 'notebook'
+    ? `notebook_id=${encodeURIComponent(target.id)}&path=${encodeURIComponent(target.path)}`
+    : `book_id=${encodeURIComponent(target.id)}&name=${encodeURIComponent(target.name)}`
+}
+
 export class NoteCollabProvider {
   private ws: WebSocket | null = null
   private doc: Y.Doc
@@ -18,10 +29,10 @@ export class NoteCollabProvider {
   public ready: Promise<void>
   private resolveReady!: () => void
 
-  constructor(notebookId: string, notePath: string, doc: Y.Doc, initialContent: string) {
+  constructor(target: NoteCollabTarget, doc: Y.Doc, initialContent: string) {
     this.doc = doc
     this.initialContent = initialContent
-    this.url = `/ws/note?notebook_id=${encodeURIComponent(notebookId)}&path=${encodeURIComponent(notePath)}`
+    this.url = `/ws/note?${targetQuery(target)}`
     this.ready = new Promise((resolve) => { this.resolveReady = resolve })
     this.doc.on('update', this.handleLocalUpdate)
     this.connect()
@@ -134,12 +145,17 @@ export class NoteCollabProvider {
     this.ws.send(msg)
   }
 
-  destroy() {
+  /**
+   * 断开并销毁。
+   * `skipSnapshot` 用于「内容不该再落回这个文件」的场景：删除笔记、重命名笔记——
+   * 此时补发快照会把刚删/刚改名的文件又写回来。
+   */
+  destroy(skipSnapshot = false) {
     this.destroyed = true
     if (this.snapshotTimer) clearTimeout(this.snapshotTimer)
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer)
     if (this.initTimeout) clearTimeout(this.initTimeout)
-    this.sendSnapshot()
+    if (!skipSnapshot) this.sendSnapshot()
     this.doc.off('update', this.handleLocalUpdate)
     if (this.ws) {
       this.ws.onclose = null

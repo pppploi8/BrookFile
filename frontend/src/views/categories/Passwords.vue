@@ -1133,20 +1133,8 @@ function generatePassword() {
 }
 
 async function downloadFileAsBase64(path: string): Promise<string> {
+  // 未登录、路径不存在等失败情形已由请求层统一抛错
   const resp = await fetchDownloadFile(path)
-  if (!resp.ok) {
-    const contentType = resp.headers.get('content-type') || ''
-    if (contentType.includes('application/json')) {
-      const json = await resp.json()
-      if (json.fail_code === 'PATH_NOT_FOUND' || json.fail_code === 'NOT_A_FILE') {
-        throw new Error('NOT_FOUND')
-      }
-      if (json.fail_code === 'NOT_LOGGED_IN') {
-        throw new Error('NOT_LOGGED_IN')
-      }
-    }
-    throw new Error('DOWNLOAD_FAILED')
-  }
   const buffer = await resp.arrayBuffer()
   const bytes = new Uint8Array(buffer)
   let binary = ''

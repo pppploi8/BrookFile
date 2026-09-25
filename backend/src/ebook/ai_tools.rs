@@ -4,12 +4,17 @@ use async_trait::async_trait;
 
 use crate::ai::{AiToolContext, AiToolProvider, ToolDef, ToolResult};
 use crate::database::Pool;
-use crate::ebook::ebook_db::{ebook_meta_dir, EbookDb};
+use crate::ebook::ebook_db::{ebook_meta_dir, BookRecord, EbookDb};
+use crate::ebook::reading_notes::{
+    book_assets_dir, book_notes_dir, extract_asset_refs, note_file_name, note_title,
+};
 use crate::ebook::{epub_parser, txt_parser};
 use crate::models::UserModel;
 
 const MAX_CHAPTER_CONTENT_CHARS: usize = 8000;
 const MAX_SEARCH_HITS: usize = 20;
+/// 未引用笔记时的统一拒绝措辞：不透露该笔记是否存在
+const NOTE_NOT_REFERENCED: &str = "用户本次未引用该笔记";
 
 pub struct EbookToolProvider {
     user_model: UserModel,
@@ -22,24 +27,32 @@ impl EbookToolProvider {
         }
     }
 
-    fn resolve_book(
-        &self,
-        ctx: &AiToolContext,
-    ) -> Result<(std::path::PathBuf, String, String), String> {
-        let ebook_path = self
-            .user_model
+    /// 用户配置的电子书数据目录（相对用户根目录）
+    fn ebook_path(&self, ctx: &AiToolContext) -> Result<String, String> {
+        self.user_model
             .get_user_full(&ctx.user_id)
             .map_err(|e| e.to_string())?
             .and_then(|u| u.ebook_path)
             .filter(|p| !p.is_empty())
-            .ok_or("EBOOK_NOT_CONFIGURED")?;
+            .ok_or_else(|| "EBOOK_NOT_CONFIGURED".to_string())
+    }
 
+    /// 打开当前书籍的元数据库：返回 (数据库句柄, 数据目录, 书籍记录)
+    fn open_book(&self, ctx: &AiToolContext) -> Result<(EbookDb, String, BookRecord), String> {
+        let ebook_path = self.ebook_path(ctx)?;
         let db = EbookDb::open(Path::new(&ctx.root_path), &ebook_path)?;
         let book = db
             .get_book(&ctx.biz_id)
             .map_err(|e| e.to_string())?
-            .ok_or("BOOK_NOT_FOUND")?;
+            .ok_or_else(|| "BOOK_NOT_FOUND".to_string())?;
+        Ok((db, ebook_path, book))
+    }
 
+    fn resolve_book(
+        &self,
+        ctx: &AiToolContext,
+    ) -> Result<(std::path::PathBuf, String, String), String> {
+        let (_db, ebook_path, book) = self.open_book(ctx)?;
         let source = Path::new(&ctx.root_path)
             .join(&ebook_path)
             .join(&book.source_path);
@@ -51,13 +64,7 @@ impl EbookToolProvider {
         source: &Path,
         ctx: &AiToolContext,
     ) -> Result<Vec<(String, String)>, String> {
-        let ebook_path = self
-            .user_model
-            .get_user_full(&ctx.user_id)
-            .map_err(|e| e.to_string())?
-            .and_then(|u| u.ebook_path)
-            .filter(|p| !p.is_empty())
-            .ok_or("EBOOK_NOT_CONFIGURED")?;
+        let ebook_path = self.ebook_path(ctx)?;
 
         let cache_path = ebook_meta_dir(Path::new(&ctx.root_path), &ebook_path)
             .join("cache")
@@ -100,6 +107,62 @@ impl EbookToolProvider {
             "epub" => Self::epub_chapter_texts(source),
             _ => Err("该格式不支持文本读取，请使用截图引用".to_string()),
         }
+    }
+
+    /// 用户当前阅读位置：由阅读页回传界面上的位置标签与 0–1 阅读比例。
+    /// 页面未打开或位置未知时返回 None，不影响书名等其它信息。
+    async fn reading_position(&self, ctx: &AiToolContext) -> Option<serde_json::Value> {
+        let bridge = ctx.page_query.as_ref()?;
+        let raw = bridge
+            .query(
+                "reading_position",
+                serde_json::json!({ "biz_id": ctx.biz_id }),
+            )
+            .await
+            .ok()?;
+        let reply: serde_json::Value = serde_json::from_str(&raw).ok()?;
+        let label = reply
+            .get("label")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())?;
+        Some(serde_json::json!({
+            "label": label,
+            "progress": reply.get("progress").and_then(|v| v.as_f64()),
+        }))
+    }
+
+    /// 本次引用的笔记所在目录（`{root}/{ebook_path}/notes/{book_id}`）
+    fn notes_dir(&self, ctx: &AiToolContext) -> Result<std::path::PathBuf, String> {
+        let ebook_path = self.ebook_path(ctx)?;
+        Ok(book_notes_dir(
+            Path::new(&ctx.root_path),
+            &ebook_path,
+            &ctx.biz_id,
+        ))
+    }
+
+    /// 笔记截图目录（`{root}/{ebook_path}/notes/{book_id}/assets`）
+    fn assets_dir(&self, ctx: &AiToolContext) -> Result<std::path::PathBuf, String> {
+        let ebook_path = self.ebook_path(ctx)?;
+        Ok(book_assets_dir(
+            Path::new(&ctx.root_path),
+            &ebook_path,
+            &ctx.biz_id,
+        ))
+    }
+
+    /// 引用集合内的笔记路径。不在这轮引用里的名字一律拒绝，且措辞与「一篇都没引用」相同，
+    /// 不透露该名字是否存在。
+    fn referenced_note_path(
+        &self,
+        ctx: &AiToolContext,
+        name: &str,
+    ) -> Result<std::path::PathBuf, String> {
+        let file_name = note_file_name(name);
+        if !ctx.notes.iter().any(|n| n == &file_name) {
+            return Err(NOTE_NOT_REFERENCED.to_string());
+        }
+        Ok(self.notes_dir(ctx)?.join(file_name))
     }
 }
 
@@ -149,24 +212,9 @@ impl AiToolProvider for EbookToolProvider {
         "ebook"
     }
 
-    fn max_tool_rounds(&self) -> u32 {
-        10
-    }
-
-    // 告知模型当前阅读书籍的标题与格式，省得它从章节标题猜
-    fn context_prefix(&self, ctx: &AiToolContext) -> Option<String> {
-        let ebook_path = self
-            .user_model
-            .get_user_full(&ctx.user_id)
-            .ok()?
-            .and_then(|u| u.ebook_path)
-            .filter(|p| !p.is_empty())?;
-        let db = EbookDb::open(Path::new(&ctx.root_path), &ebook_path).ok()?;
-        let book = db.get_book(&ctx.biz_id).ok()??;
-        Some(format!(
-            "当前对话上下文：用户正在阅读的书籍是《{}》（{} 格式）。",
-            book.title, book.format
-        ))
+    /// 电子书只读：模型只能通过下面这些自定义工具读内容，不需要任何内置文件/命令工具。
+    fn tool_mode(&self) -> crate::agent::ToolMode {
+        crate::agent::ToolMode::ReadOnly
     }
 
     fn tool_definitions(&self) -> Vec<ToolDef> {
@@ -208,8 +256,8 @@ impl AiToolProvider for EbookToolProvider {
                 }),
             },
             ToolDef {
-                name: "get_reading_position".to_string(),
-                description: "获取用户当前阅读位置。返回进度槽记录（按最近保存时间排序，第一条即当前位置）：content_coord 为内容坐标（txt: 章节序号:字符偏移；epub: CFI；pdf: 页码:滚动比例），summary 为可读的位置摘要".to_string(),
+                name: "get_reading_context".to_string(),
+                description: "获取用户当前正在阅读的书籍与阅读位置：返回 book（书名、格式）与 position（label 为用户界面上显示的位置标签，如 PDF 的「121 / 297」、EPUB 的「34%」、TXT 的章节标签；progress 为 0–1 阅读比例）。用户提到「这本书」「当前在读什么」「我读到哪了」时先调用本工具；position 为 null 表示用户此刻不在阅读界面".to_string(),
                 parameters: serde_json::json!({
                     "type": "object",
                     "properties": {},
@@ -228,6 +276,48 @@ impl AiToolProvider for EbookToolProvider {
                         }
                     },
                     "required": []
+                }),
+            },
+            // 用户随消息引用的截图（阅读界面框选）不走工具：它以原生图片附件随消息下发
+            ToolDef {
+                name: "list_notes".to_string(),
+                description: "列出用户本次随消息引用的阅读笔记（名称与修改时间）。用户没有引用任何笔记时返回提示语；笔记正文要用 get_note 读取".to_string(),
+                parameters: serde_json::json!({
+                    "type": "object",
+                    "properties": {},
+                    "required": []
+                }),
+            },
+            ToolDef {
+                name: "get_note".to_string(),
+                description: "读取用户本次引用的某一篇阅读笔记的正文（超长时截断）。只能读取用户本次引用的笔记".to_string(),
+                parameters: serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "name": {
+                            "type": "string",
+                            "description": "笔记名称，与 list_notes 返回的一致（可省略 .md）"
+                        }
+                    },
+                    "required": ["name"]
+                }),
+            },
+            ToolDef {
+                name: "view_note_image".to_string(),
+                description: "查看用户本次引用的某一篇阅读笔记里的截图内容。笔记正文里的截图只是短引用、看不到画面，需要看图时调用本工具；index 按截图在正文中出现的先后顺序编号".to_string(),
+                parameters: serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "name": {
+                            "type": "string",
+                            "description": "笔记名称，与 list_notes 返回的一致（可省略 .md）"
+                        },
+                        "index": {
+                            "type": "integer",
+                            "description": "截图序号，从 1 开始；省略表示第 1 张"
+                        }
+                    },
+                    "required": ["name"]
                 }),
             },
         ]
@@ -333,33 +423,15 @@ impl AiToolProvider for EbookToolProvider {
                     hits.join("\n")
                 }))
             }
-            "get_reading_position" => {
-                let ebook_path = self
-                    .user_model
-                    .get_user_full(&ctx.user_id)
-                    .map_err(|e| e.to_string())?
-                    .and_then(|u| u.ebook_path)
-                    .filter(|p| !p.is_empty())
-                    .ok_or("EBOOK_NOT_CONFIGURED")?;
-                let db = EbookDb::open(Path::new(&ctx.root_path), &ebook_path)?;
-                let slots = db.get_progress(&ctx.biz_id)?;
-                let slots: Vec<serde_json::Value> = slots
-                    .iter()
-                    .map(|s| {
-                        serde_json::json!({
-                            "slot": s.slot,
-                            "content_coord": s.content_coord,
-                            "summary": s.summary,
-                            "updated_at": s.updated_at,
-                        })
-                    })
-                    .collect();
-                Ok(ToolResult::text(if slots.is_empty() {
-                    "没有阅读进度记录，用户尚未开始阅读或未保存过进度".to_string()
-                } else {
-                    serde_json::to_string(&serde_json::json!({ "progress_slots": slots }))
-                        .map_err(|e| e.to_string())?
+            "get_reading_context" => {
+                let (_db, _, book) = self.open_book(ctx)?;
+                let position = self.reading_position(ctx).await;
+                serde_json::to_string(&serde_json::json!({
+                    "book": { "title": book.title, "format": book.format },
+                    "position": position,
                 }))
+                .map(ToolResult::text)
+                .map_err(|e| e.to_string())
             }
             "view_pdf_page" => {
                 let (_, format, _) = self.resolve_book(ctx)?;
@@ -377,20 +449,117 @@ impl AiToolProvider for EbookToolProvider {
                     }
                     params["page"] = serde_json::json!(p);
                 }
-                // page 缺省时由页面回传其当前阅读页；应答格式为 JSON {page, image}
+                // page 缺省时由页面回传其当前阅读页；应答格式为 JSON {page, total, image}
                 let raw = bridge.query("pdf_page", params).await?;
                 let reply: serde_json::Value = serde_json::from_str(&raw)
                     .map_err(|_| "页面回传数据格式错误".to_string())?;
                 let page = reply["page"].as_i64().ok_or("页面回传缺少页码")?;
                 let image = reply["image"].as_str().ok_or("页面回传缺少截图")?;
-                let dir = ctx
-                    .chat_store_dir
-                    .as_ref()
-                    .ok_or("会话存储不可用")?;
-                let rel = crate::ai::store::save_image(dir, &ctx.biz_type, &ctx.chat_id, image)?;
+                let dir = ctx.image_dir.as_ref().ok_or("图片存储不可用")?;
+                let name = crate::ai::save_image(dir, &ctx.session_id, image)?;
+                let content = match reply["total"].as_i64() {
+                    Some(total) if total > 0 => format!("已渲染第 {} / {} 页截图", page, total),
+                    _ => format!("已渲染第 {} 页截图", page),
+                };
                 Ok(ToolResult {
-                    content: format!("已渲染第 {} 页截图", page),
-                    images: vec![rel],
+                    content,
+                    images: vec![name],
+                })
+            }
+            "list_notes" => {
+                if ctx.notes.is_empty() {
+                    return Ok(ToolResult::text("用户本次未引用笔记".to_string()));
+                }
+                let dir = self.notes_dir(ctx)?;
+                let mut lines = Vec::with_capacity(ctx.notes.len());
+                for name in &ctx.notes {
+                    let label = note_title(name);
+                    let path = dir.join(name);
+                    if !path.is_file() {
+                        lines.push(format!("{}（文件不存在）", label));
+                        continue;
+                    }
+                    let stamp = path
+                        .metadata()
+                        .ok()
+                        .and_then(|m| m.modified().ok())
+                        .map(|t| {
+                            let dt: chrono::DateTime<chrono::Local> = t.into();
+                            dt.format("%Y-%m-%d %H:%M").to_string()
+                        })
+                        .unwrap_or_else(|| "时间未知".to_string());
+                    lines.push(format!("{}（{}）", label, stamp));
+                }
+                Ok(ToolResult::text(lines.join("\n")))
+            }
+            "get_note" => {
+                let name = args
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+                    .ok_or("缺少 name 参数")?;
+                let path = self.referenced_note_path(ctx, name)?;
+                if !path.is_file() {
+                    return Err("笔记文件不存在".to_string());
+                }
+                // 正文里的截图本就是短路径引用，原样返回即可，不需要剥离图片
+                let full = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+                // 截图数量要在截断前数，否则正文过长时正文里的引用会被一起截掉
+                let shots = extract_asset_refs(&full).len();
+                let mut result = full;
+                if result.chars().count() > MAX_CHAPTER_CONTENT_CHARS {
+                    result = result.chars().take(MAX_CHAPTER_CONTENT_CHARS).collect();
+                    result.push_str("\n…（内容过长已截断）");
+                }
+                if shots > 0 {
+                    result.push_str(&format!(
+                        "\n\n（本笔记含 {} 张截图，可用 view_note_image 查看）",
+                        shots
+                    ));
+                }
+                Ok(ToolResult::text(result))
+            }
+            "view_note_image" => {
+                let name = args
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+                    .ok_or("缺少 name 参数")?;
+                // 与 get_note 走同一道放行：只有本轮引用过的笔记才认，不在集合内不透露其是否存在
+                let path = self.referenced_note_path(ctx, name)?;
+                if !path.is_file() {
+                    return Err("笔记文件不存在".to_string());
+                }
+                let label = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map(note_title)
+                    .unwrap_or_else(|| name.to_string());
+                let content = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+                let assets = extract_asset_refs(&content);
+                if assets.is_empty() {
+                    return Err(format!("《{}》里没有截图", label));
+                }
+                let index = match args.get("index").and_then(|v| v.as_i64()) {
+                    Some(i) if i < 1 => return Err("index 必须从 1 开始".to_string()),
+                    Some(i) => i as usize,
+                    None => 1,
+                };
+                let total = assets.len();
+                let asset = assets
+                    .get(index - 1)
+                    .ok_or_else(|| format!("《{}》共 {} 张截图，index 超出范围", label, total))?;
+                let bytes = std::fs::read(self.assets_dir(ctx)?.join(asset))
+                    .map_err(|_| "截图文件不存在".to_string())?;
+                let ext = asset.rsplit_once('.').map(|(_, e)| e).unwrap_or("png");
+                let dir = ctx.image_dir.as_ref().ok_or("图片存储不可用")?;
+                let saved =
+                    crate::ai::save_image_bytes(dir, &format!("note_{}", ctx.biz_id), ext, &bytes)?;
+                Ok(ToolResult {
+                    content: format!("《{}》第 {} / {} 张截图", label, index, total),
+                    images: vec![saved],
                 })
             }
             _ => Err(format!("未知工具: {}", name)),

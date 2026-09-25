@@ -46,3 +46,270 @@ body {
 .el-drawer__body {
   padding: 0 20px;
 }
+
+/* —— markdown 预览（云笔记页与阅读笔记面板共用）—— */
+:root {
+  --hljs-keyword: #a626a4;
+  --hljs-built_in: #c18401;
+  --hljs-type: #c18401;
+  --hljs-literal: #0184bc;
+  --hljs-number: #986801;
+  --hljs-string: #50a14f;
+  --hljs-symbol: #e45649;
+  --hljs-variable: #e45649;
+  --hljs-function: #4078f2;
+  --hljs-params: #383a42;
+  --hljs-comment: #a0a1a7;
+  --hljs-meta: #4078f2;
+  --hljs-attr: #986801;
+  --hljs-section: #4078f2;
+  --hljs-addition: #50a14f;
+  --hljs-addition-bg: rgba(80, 161, 79, 0.1);
+  --hljs-deletion: #e45649;
+  --hljs-deletion-bg: rgba(228, 86, 73, 0.1);
+  --hljs-selector-class: #986801;
+  --hljs-selector-id: #4078f2;
+}
+
+:root.dark {
+  --hljs-keyword: #c678dd;
+  --hljs-built_in: #e6c07b;
+  --hljs-type: #d19a66;
+  --hljs-literal: #56b6c2;
+  --hljs-number: #d19a66;
+  --hljs-string: #98c379;
+  --hljs-symbol: #56b6c2;
+  --hljs-variable: #e06c75;
+  --hljs-function: #61afef;
+  --hljs-params: #abb2bf;
+  --hljs-comment: #5c6370;
+  --hljs-meta: #61afef;
+  --hljs-attr: #d19a66;
+  --hljs-section: #61afef;
+  --hljs-addition: #98c379;
+  --hljs-addition-bg: rgba(152, 195, 121, 0.15);
+  --hljs-deletion: #e06c75;
+  --hljs-deletion-bg: rgba(224, 108, 117, 0.15);
+  --hljs-selector-class: #d19a66;
+  --hljs-selector-id: #61afef;
+}
+
+.preview-container {
+  flex: 1;
+  overflow-y: auto;
+  padding: 16px;
+  color: var(--el-text-color-primary);
+  line-height: 1.6;
+}
+.preview-container h1,
+.preview-container h2,
+.preview-container h3,
+.preview-container h4,
+.preview-container h5,
+.preview-container h6 {
+  margin-top: 24px;
+  margin-bottom: 16px;
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--el-text-color-primary);
+}
+.preview-container h1 {
+  font-size: 2em;
+  border-bottom: 1px solid var(--el-border-color-lighter);
+  padding-bottom: 0.3em;
+}
+.preview-container h2 {
+  font-size: 1.5em;
+  border-bottom: 1px solid var(--el-border-color-lighter);
+  padding-bottom: 0.3em;
+}
+.preview-container h3 {
+  font-size: 1.25em;
+}
+.preview-container h4 {
+  font-size: 1em;
+}
+.preview-container h5 {
+  font-size: 0.875em;
+}
+.preview-container h6 {
+  font-size: 0.85em;
+  color: var(--el-text-color-secondary);
+}
+.preview-container p {
+  margin-bottom: 16px;
+}
+.preview-container code {
+  padding: 0.2em 0.4em;
+  margin: 0;
+  font-size: 85%;
+  background-color: var(--el-fill-color-light);
+  border-radius: 6px;
+}
+.preview-container pre {
+  padding: 16px;
+  overflow: auto;
+  font-size: 85%;
+  line-height: 1.45;
+  background-color: var(--el-fill-color-light);
+  border-radius: 6px;
+  margin-bottom: 16px;
+}
+.preview-container pre code {
+  background-color: transparent;
+  padding: 0;
+}
+.preview-container pre code.hljs {
+  background-color: transparent;
+  padding: 0;
+  color: var(--el-text-color-primary);
+}
+.preview-container .hljs-keyword {
+  color: var(--hljs-keyword);
+}
+.preview-container .hljs-selector-tag {
+  color: var(--hljs-keyword);
+}
+.preview-container .hljs-built_in {
+  color: var(--hljs-built_in);
+}
+.preview-container .hljs-type {
+  color: var(--hljs-type);
+}
+.preview-container .hljs-literal {
+  color: var(--hljs-literal);
+}
+.preview-container .hljs-number {
+  color: var(--hljs-number);
+}
+.preview-container .hljs-string {
+  color: var(--hljs-string);
+}
+.preview-container .hljs-regexp {
+  color: var(--hljs-string);
+}
+.preview-container .hljs-symbol {
+  color: var(--hljs-symbol);
+}
+.preview-container .hljs-variable {
+  color: var(--hljs-variable);
+}
+.preview-container .hljs-template-variable {
+  color: var(--hljs-variable);
+}
+.preview-container .hljs-function {
+  color: var(--hljs-function);
+}
+.preview-container .hljs-title {
+  color: var(--hljs-function);
+}
+.preview-container .hljs-title.class_ {
+  color: var(--hljs-function);
+}
+.preview-container .hljs-params {
+  color: var(--hljs-params);
+}
+.preview-container .hljs-comment {
+  color: var(--hljs-comment);
+  font-style: italic;
+}
+.preview-container .hljs-doctag {
+  color: var(--hljs-keyword);
+}
+.preview-container .hljs-meta {
+  color: var(--hljs-meta);
+}
+.preview-container .hljs-meta .hljs-keyword {
+  color: var(--hljs-meta);
+}
+.preview-container .hljs-attr {
+  color: var(--hljs-attr);
+}
+.preview-container .hljs-attribute {
+  color: var(--hljs-string);
+}
+.preview-container .hljs-name {
+  color: var(--hljs-attr);
+}
+.preview-container .hljs-tag {
+  color: var(--hljs-keyword);
+}
+.preview-container .hljs-section {
+  color: var(--hljs-section);
+  font-weight: bold;
+}
+.preview-container .hljs-addition {
+  color: var(--hljs-addition);
+  background-color: var(--hljs-addition-bg);
+}
+.preview-container .hljs-deletion {
+  color: var(--hljs-deletion);
+  background-color: var(--hljs-deletion-bg);
+}
+.preview-container .hljs-selector-class {
+  color: var(--hljs-selector-class);
+}
+.preview-container .hljs-selector-id {
+  color: var(--hljs-selector-id);
+}
+.preview-container ul,
+.preview-container ol {
+  padding-left: 2em;
+  margin-bottom: 16px;
+}
+.preview-container li {
+  margin-bottom: 4px;
+}
+.preview-container blockquote {
+  padding: 0 1em;
+  color: var(--el-text-color-secondary);
+  border-left: 0.25em solid var(--el-border-color);
+  margin-bottom: 16px;
+}
+.preview-container a {
+  color: var(--el-color-primary);
+  text-decoration: none;
+}
+.preview-container a:hover {
+  text-decoration: underline;
+}
+.preview-container img {
+  max-width: 100%;
+  box-sizing: content-box;
+  background-color: var(--el-bg-color);
+  cursor: zoom-in;
+}
+.preview-container table {
+  border-spacing: 0;
+  border-collapse: collapse;
+  margin-bottom: 16px;
+  width: 100%;
+}
+.preview-container table td,
+.preview-container table th {
+  padding: 6px 13px;
+  border: 1px solid var(--el-border-color-lighter);
+}
+.preview-container table th {
+  font-weight: 600;
+  background-color: var(--el-fill-color-light);
+}
+.preview-container table tr:nth-child(2n) {
+  background-color: var(--el-fill-color-lighter);
+}
+.preview-container hr {
+  height: 0.25em;
+  padding: 0;
+  margin: 24px 0;
+  background-color: var(--el-border-color);
+  border: 0;
+}
+.preview-container .bf-note-pos {
+  cursor: pointer;
+  color: var(--el-color-primary);
+  border-bottom: 1px dashed var(--el-color-primary);
+}
+.preview-container .bf-note-pos:hover {
+  text-decoration: none;
+  opacity: 0.8;
+}

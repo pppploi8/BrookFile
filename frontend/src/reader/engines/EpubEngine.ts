@@ -141,8 +141,7 @@ export class EpubEngine implements ReaderEngine {
   private createStage(container: HTMLElement): void {
     this.stageEl = document.createElement('div')
     this.stageEl.className = 'epub-stage'
-    this.stageEl.style.width = '100%'
-    this.stageEl.style.height = '100%'
+    // 尺寸与内缩全部由外壳样式（.reader-viewport > .epub-stage）决定
     container.appendChild(this.stageEl)
   }
 

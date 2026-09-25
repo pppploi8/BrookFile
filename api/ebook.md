@@ -419,3 +419,122 @@
 **路径**：POST /api/ebook/bookmark/remove
 
 **请求参数**：`{ "id": "uuid" }`
+
+## 15. 阅读笔记
+
+笔记存放在电子书数据目录内：`notes/{book_id}/{笔记名}.md`，同名 `.yjs` 是实时同步的快照伴随文件，
+截图落在 `notes/{book_id}/assets/{sha256前16位}.{png|jpg|jpeg|webp}`。**正文的写入不走 HTTP**，
+由 `/ws/note`（`book_id` + `name`）实时同步，因此没有 save 接口。
+
+笔记名由用户输入：非空、不超过 80 字符、不得含 `/ \ : * ? " < > |`、首尾不得是空格或点；
+**重名不自动加后缀**，直接返回 `NOTE_ALREADY_EXISTS` 由用户改名。
+
+### 15.1 笔记列表
+
+**路径**：POST /api/ebook/note/list
+
+**功能**：列出该书的全部笔记，按文件修改时间倒序。目录不存在时返回空列表。需要登录后访问。
+
+**请求参数**：`{ "book_id": "uuid" }`
+
+**返回值**：
+```json
+{
+  "success": true,
+  "notes": [
+    { "name": "人物关系.md", "title": "人物关系", "updated_at": 1770000000000, "size": 1024 }
+  ]
+}
+```
+
+| 字段 | 类型 | 说明 |
+|-----|------|------|
+| name | string | 文件名（含 .md），后续接口都用它定位 |
+| title | string | 展示用标题（文件名去掉 .md） |
+| updated_at | number | 文件修改时间，毫秒时间戳 |
+| size | number | 文件字节数 |
+
+### 15.2 读取笔记
+
+**路径**：POST /api/ebook/note/read
+
+**功能**：读取笔记正文，作为实时同步的初始内容。需要登录后访问。
+
+**请求参数**：`{ "book_id": "uuid", "name": "人物关系.md" }`
+
+**返回值**：`{ "success": true, "content": "# 人物关系\n…" }`
+
+### 15.3 新建笔记
+
+**路径**：POST /api/ebook/note/create
+
+**功能**：建一个空笔记文件（实时同步要求文件已存在）。需要登录后访问。
+
+**请求参数**：`{ "book_id": "uuid", "name": "人物关系" }`
+
+**返回值**：`{ "success": true, "name": "人物关系.md" }`
+
+### 15.4 重命名笔记
+
+**路径**：POST /api/ebook/note/rename
+
+**功能**：同时改 `.md` 与同名 `.yjs`（漏掉快照会让下次打开读到旧内容）。截图文件名与内容无关，无需改动。需要登录后访问。
+
+**请求参数**：`{ "book_id": "uuid", "name": "人物关系.md", "new_name": "人物" }`
+
+**返回值**：`{ "success": true, "name": "人物.md" }`
+
+### 15.5 删除笔记
+
+**路径**：POST /api/ebook/note/delete
+
+**功能**：删除 `.md`、同名 `.yjs`，以及**该笔记独占引用**的截图（未被本书其它笔记引用的那些）。
+按用户的回收站开关分流：启用回收站则移入回收站（相对路径为 `{ebook_path}/notes/{book_id}/…`，
+恢复后回到原位），未启用则物理删除。需要登录后访问。
+
+**请求参数**：`{ "book_id": "uuid", "name": "人物关系.md" }`
+
+**返回值**：`{ "success": true }`
+
+### 15.6 上传截图
+
+**路径**：POST /api/ebook/note/asset/upload
+
+**功能**：multipart 上传（`book_id` + `file`），按内容 sha256 前 16 位命名。目标文件已存在时直接复用、
+不重写，因此重复上传同一张图只落一份。前端负责压缩（最长边约 1200px、单张 ≤ 200KB）。需要登录后访问。
+
+**返回值**：`{ "success": true, "name": "3f9a1c7d5e2b8046.png" }`
+
+### 15.7 读取截图
+
+**路径**：GET /api/ebook/note/asset
+
+**功能**：本模块唯一的 GET——`<img src>` 发不出 POST。鉴权沿用会话 Cookie（同源请求自带），
+不另造签名 token。资产名必须是 `[0-9a-f]{16}.(png|jpg|jpeg|webp)`。
+
+**查询参数**：`book_id=uuid&name=3f9a1c7d5e2b8046.png`
+
+**返回值**：图片二进制数据（`image/png`、`image/jpeg` 或 `image/webp`）。
+
+### 15.8 错误编码说明
+
+| 错误编码 | 说明 |
+|---------|------|
+| `NOT_LOGGED_IN` | 用户未登录 |
+| `EBOOK_NOT_CONFIGURED` | 未配置电子书数据目录 |
+| `BOOK_NOT_FOUND` | 书籍不存在 |
+| `NOTE_NOT_FOUND` | 笔记不存在 |
+| `NOTE_ALREADY_EXISTS` | 同名笔记已存在 |
+| `INVALID_NOTE_NAME` | 笔记名称不合法 |
+| `INVALID_ASSET_NAME` | 截图名称不合法 |
+| `NOTE_ASSET_NOT_FOUND` | 截图不存在 |
+| `FILE_TOO_LARGE` | 上传体积超过上限 |
+| `MULTIPART_PARSE_ERROR` | multipart 解析失败 |
+| `DELETE_FAILED` | 删除失败 |
+| `RECYCLE_MOVE_FAILED` | 移入回收站失败 |
+| `INTERNAL_ERROR` | 内部错误 |
+
+无引用的截图由后台线程回收：挂在既有的 300s 定时器上，扫各书 `notes/{book_id}/` 下所有 `.md`
+收集 `assets/{名}` 引用，删除「未被引用且修改时间早于 24 小时」的文件（物理删除、不进回收站，
+宽限期覆盖"上传成功 → 正文落盘"窗口与"误删后立刻从回收站恢复"）。
+

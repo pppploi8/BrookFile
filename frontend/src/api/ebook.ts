@@ -1,4 +1,4 @@
-import { request, requestWithSuccess, type ApiResponse } from './system'
+import { request, requestRaw, requestWithSuccess, type ApiResponse } from './system'
 
 export type EbookFormat = 'txt' | 'epub' | 'pdf'
 export type ScanStatus = 'pending' | 'scanning' | 'ready' | 'failed'
@@ -181,34 +181,12 @@ export async function ebookBookMeta(bookId: string): Promise<BookMetaResponse> {
 }
 
 export async function ebookBookDownload(bookId: string): Promise<ArrayBuffer> {
-  const resp = await fetch('/api/ebook/book/download', {
-    method: 'POST',
-    credentials: 'include',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ book_id: bookId }),
-  })
-  if (!resp.ok) throw new Error('DOWNLOAD_FAILED')
-  const ct = resp.headers.get('content-type') || ''
-  if (ct.includes('application/json')) {
-    const text = await resp.text()
-    try {
-      const j = JSON.parse(text)
-      if (!j.success) throw new Error(j.fail_code || 'DOWNLOAD_FAILED')
-    } catch {
-      throw new Error('DOWNLOAD_FAILED')
-    }
-  }
+  const resp = await requestRaw({ url: '/ebook/book/download', data: { book_id: bookId } })
   return resp.arrayBuffer()
 }
 
 export async function ebookPreviewGet(bookId: string): Promise<Blob> {
-  const resp = await fetch('/api/ebook/preview/get', {
-    method: 'POST',
-    credentials: 'include',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ book_id: bookId }),
-  })
-  if (!resp.ok) throw new Error('PREVIEW_FAILED')
+  const resp = await requestRaw({ url: '/ebook/preview/get', data: { book_id: bookId } })
   return resp.blob()
 }
 
@@ -239,22 +217,66 @@ export async function ebookBookmarkRemove(id: string): Promise<ApiResponse> {
   return requestWithSuccess({ method: 'POST', url: '/ebook/bookmark/remove', data: { id } })
 }
 
-export async function fetchTestPdf(): Promise<ArrayBuffer> {
-  const resp = await fetch('/api/ebook/test_pdf', {
+// ---- 阅读笔记：正文走 /ws/note 实时同步，这里只负责文件生命周期与截图资产 ----
+
+export interface NoteListItem {
+  name: string
+  title: string
+  updated_at: number
+  size: number
+}
+
+export interface NoteListResponse extends ApiResponse {
+  notes: NoteListItem[]
+}
+
+export interface NoteReadResponse extends ApiResponse {
+  content: string
+}
+
+export interface NoteNameResponse extends ApiResponse {
+  name: string
+}
+
+export async function ebookNoteList(bookId: string): Promise<NoteListResponse> {
+  return request({ method: 'POST', url: '/ebook/note/list', data: { book_id: bookId } })
+}
+
+export async function ebookNoteRead(bookId: string, name: string): Promise<NoteReadResponse> {
+  return request({ method: 'POST', url: '/ebook/note/read', data: { book_id: bookId, name } })
+}
+
+export async function ebookNoteCreate(bookId: string, name: string): Promise<NoteNameResponse> {
+  return requestWithSuccess({ method: 'POST', url: '/ebook/note/create', data: { book_id: bookId, name } })
+}
+
+export async function ebookNoteRename(bookId: string, name: string, newName: string): Promise<NoteNameResponse> {
+  return requestWithSuccess({ method: 'POST', url: '/ebook/note/rename', data: { book_id: bookId, name, new_name: newName } })
+}
+
+export async function ebookNoteDelete(bookId: string, name: string): Promise<ApiResponse> {
+  return requestWithSuccess({ method: 'POST', url: '/ebook/note/delete', data: { book_id: bookId, name } })
+}
+
+export async function ebookNoteAssetUpload(bookId: string, blob: Blob, fileName: string): Promise<NoteNameResponse> {
+  const formData = new FormData()
+  formData.append('book_id', bookId)
+  formData.append('file', blob, fileName)
+  return requestWithSuccess<NoteNameResponse>({
     method: 'POST',
-    credentials: 'include',
-    headers: { 'Content-Type': 'application/json' },
+    url: '/ebook/note/asset/upload',
+    data: formData,
+    headers: { 'Content-Type': 'multipart/form-data' },
   })
-  const buf = await resp.arrayBuffer()
-  const ct = resp.headers.get('content-type') || ''
-  if (ct.includes('application/json')) {
-    const text = new TextDecoder().decode(buf)
-    try {
-      const j = JSON.parse(text)
-      if (!j.success) throw new Error(j.fail_code || 'EBOOK_TEST_PDF_FAILED')
-    } catch {
-      throw new Error('EBOOK_TEST_PDF_FAILED')
-    }
-  }
-  return buf
+}
+
+/** 截图按需读取：<img src> 发不出 POST，只能走这个 GET（鉴权靠同源会话 Cookie） */
+export function ebookNoteAssetUrl(bookId: string, name: string): string {
+  const params = new URLSearchParams({ book_id: bookId, name })
+  return `/api/ebook/note/asset?${params.toString()}`
+}
+
+export async function fetchTestPdf(): Promise<ArrayBuffer> {
+  const resp = await requestRaw({ url: '/ebook/test_pdf', headers: { 'Content-Type': 'application/json' } })
+  return resp.arrayBuffer()
 }

@@ -499,7 +499,7 @@ import { ElMessageBox } from 'element-plus'
 import { Upload, FolderAdd, Search, Delete, Folder, Document, HomeFilled, Download, FolderRemove, Back, Loading, Share, Edit } from '@element-plus/icons-vue'
 import { formatUtcTimestamp, formatUtcDatetimeString } from '@/utils/date'
 import { formatFileSize, formatDownloadSpeed } from '@/utils/format'
-import { browseFiles, createFolder, deleteFile, uploadStart, uploadChunk, uploadComplete, uploadCancel, fetchDownloadFolder, fetchDownloadFile, moveFiles, batchDeleteFiles, renameFile } from '@/api'
+import { browseFiles, createFolder, deleteFile, uploadStart, uploadChunk, uploadComplete, uploadCancel, fetchDownloadFolder, fetchDownloadFile, moveFiles, batchDeleteFiles, renameFile, isNotLoggedInError } from '@/api'
 import type { FileItem } from '@/api'
 import { getShareByPath, createShare, deleteShares, getSystemInfo, type ShareItem } from '@/api/system'
 import { useUserStore } from '@/stores/user'
@@ -914,6 +914,8 @@ type UploadCallResult<T> =
 
 const isNetworkError = (error: any): boolean => {
   if (error?.name === 'CanceledError' || error?.code === 'ERR_CANCELED') return false
+  // 会话已失效不算网络抖动：凭证不会自己恢复，重试只会空转
+  if (isNotLoggedInError(error)) return false
   return !error?.response?.data?.fail_code
 }
 
@@ -949,7 +951,8 @@ const callWithNetworkRetry = async <T>(
       if (task.status !== 'uploading' || signal.aborted) return { ok: false, cancelled: true }
       if (!isNetworkError(error)) {
         task.retrying = false
-        return { ok: false, cancelled: false, failCode: error.response.data.fail_code }
+        // 未登录时错误不带 axios response，failCode 由封装层的错误类型带出
+        return { ok: false, cancelled: false, failCode: error?.response?.data?.fail_code ?? error?.failCode ?? 'INTERNAL_ERROR' }
       }
       task.retrying = true
       const delay = Math.min(UPLOAD_RETRY_BASE_MS * 2 ** Math.min(attempt, 6), UPLOAD_RETRY_MAX_MS)

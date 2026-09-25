@@ -692,12 +692,21 @@ export class TxtEngine implements ReaderEngine {
 
   // ---- 分页渲染（翻页模式 / 滚动+双页共用） ----
 
+  // 顶/底栏覆盖在阅读区之上（值由外壳写在可继承的 CSS 变量里）。
+  // 阅读区本身恒满屏，正文靠自身首尾留白避开栏，分页框也得扣掉这段高度。
+  private chromeInset(): number {
+    if (!this.scrollEl) return 0
+    const cs = getComputedStyle(this.scrollEl)
+    const v = (n: string): number => parseFloat(cs.getPropertyValue(n)) || 0
+    return v('--bf-chrome-top') + v('--bf-chrome-bottom')
+  }
+
   private computePageMetrics(): void {
     if (!this.scrollEl) return
     this.vpW = this.scrollEl.clientWidth
     this.vpH = this.scrollEl.clientHeight
     const availW = Math.max(240, this.vpW - VIEWPORT_PAD * 2)
-    const availH = Math.max(240, this.vpH - VIEWPORT_PAD * 2)
+    const availH = Math.max(240, this.vpH - VIEWPORT_PAD * 2 - this.chromeInset())
     const areaW = Math.min(this.effectiveWidth(), availW)
     const pageW = this.layout === 'double' ? Math.floor((areaW - SPREAD_GAP) / 2) : areaW
     const clipW = Math.max(120, pageW - PAGE_PAD_X * 2)

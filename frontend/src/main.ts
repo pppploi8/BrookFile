@@ -9,6 +9,15 @@ import router from './router'
 import pinia from './stores'
 import i18n from './i18n'
 import './style.css'
+import { isNotLoggedInError } from './api/system'
+
+// 会话失效时封装层会抛出 NotLoggedInError 以中断调用链——提示与跳转已在封装层完成，
+// 这里只避免它冒成未捕获异常。其余未捕获错误照常输出，便于排查。
+window.addEventListener('unhandledrejection', (event) => {
+  if (isNotLoggedInError(event.reason)) {
+    event.preventDefault()
+  }
+})
 
 const app = createApp(App)
 

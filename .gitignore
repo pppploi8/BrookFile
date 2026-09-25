@@ -1,6 +1,7 @@
 frontend/dist
 frontend/node_modules
 backend/target
+backend/ai-agents
 database.db
 database.db-shm
 database.db-wal
@@ -9,10 +10,12 @@ backend/error.log
 .opencode/tmp
 .opencode/runner
 testing/
+bf-test/
 test/test_workdir/
 output/
 *.pyc
 .vscode
 .workbuddy/
 .dev/
+docs/
 frontend/dist-test/

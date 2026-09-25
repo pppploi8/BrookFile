@@ -1,52 +1,32 @@
-# AI模块数据表
+# AI模块数据
 
-AI 配置为系统级全局配置（全功能公用，第一版先服务于电子书 AI 问答），存储多供应商与模型（上游调用基于 genai 适配器）。全局共享一份，任意登录用户均可管理，与账户无关。
+AI 能力由宿主机上已安装的 **pi** CLI 提供，网盘侧**没有任何 AI 相关数据表**：不存供应商、不存模型、不存会话与消息。
 
-**会话与消息不存数据库**：AI 对话（会话、消息、消息图片）以 JSON 文件形式存储在每个用户自选的 `ai_chat_path` 目录下（`users.ai_chat_path`，相对用户 root_path）。用户私人目录本身已隔离，存储层按功能名分目录：`{ai_chat_path}/{biz_type}/`。文件布局与格式见 `api/ai.md`；数据库损坏后可直接打开该目录恢复会话。
+## 数据库中的 AI 相关内容
 
-## AI供应商表 (ai_providers)
+仅一项：启用开关存于既有 `system_config` 表。
 
-| 字段名 | 数据类型 | 约束 | 描述 |
-|-------|---------|------|------|
-| id | TEXT | PRIMARY KEY | 供应商ID，UUID格式 |
-| name | TEXT | NOT NULL | 供应商名称（用户自定义） |
-| provider_type | TEXT | NOT NULL DEFAULT 'openai_responses' | 供应商类型（genai 适配器预设 type_id），见 api/ai.md 接口 1 |
-| base_url | TEXT | NOT NULL | 供应商根地址（如 `https://api.openai.com/v1`），适配器在其后拼接协议路径 |
-| api_key | TEXT | NOT NULL | 访问密钥 |
-| proxy | TEXT | NOT NULL DEFAULT '' | 代理地址，仅支持 HTTP 代理，空串表示直连 |
-| created_at | TIMESTAMP | DEFAULT CURRENT_TIMESTAMP | 创建时间 |
-| updated_at | TIMESTAMP | DEFAULT CURRENT_TIMESTAMP | 更新时间 |
+| key | 值 | 描述 |
+|-----|-----|------|
+| ai_enabled | `1` | 该行**存在即表示已启用**，删除即停用 |
 
-### AI供应商表说明
+启用状态为系统级全局配置，与账户无关（见 `api/ai.md` 接口 2）。
 
-- `provider_type` 对应后端预设表（`ai/provider.rs`）：`openai_completions`、`openai_responses`、`anthropic`、`deepseek`、`openrouter`、`groq`、`xai`、`moonshot`、`kimi`、`zai`、`fireworks`、`together`、`nebius`、`mimo`、`gemini`、`ollama`、`ollama_cloud`、`cohere`；适配器决定上游协议与消息/思考参数映射。接入非预设厂商时用 `openai_completions` 覆盖 `base_url` 即可
-- `base_url` 为根地址：以 `http://` 或 `https://` 开头，存储时去除末尾 `/`；空串表示使用 `provider_type` 预设的默认地址（调用时兜底）。旧版数据（完整 `/responses` 地址）在调用时自动剥掉后缀兼容
-- `proxy` 仅供 HTTP 代理（`http://` 开头的地址），访问境外平台时需配置；空串表示直连
-- 删除供应商时级联删除其下所有模型（`ai_models.provider_id ON DELETE CASCADE`）
-- `api_key` 明文存储，不在列表接口中回传，仅返回 `has_api_key` 标记；更新时留空表示保留原密钥；`provider_type=ollama` 等免密钥预设允许空串
-- `proxy` 在列表接口中返回，供前端编辑时回显；创建/更新时按请求值覆盖，可传空串清除代理
+## 数据库之外的数据
 
-## AI模型表 (ai_models)
+| 数据 | 位置 | 说明 |
+|------|------|------|
+| 安装状态探测快照 | `{data_root}/ai-agents/detect.json` | 装没装、版本与可执行文件路径；**没有过期时间**，只有「重新读取状态」才重探 |
+| 模型清单快照 | `{data_root}/ai-agents/models.cache.json` | 含 `agent_version` 与 `fetched_at`；从 pi 枚举后落盘，**不落库**。命中即返回，不起进程 |
+| 业务空间工作目录 | `{data_root}/ai-agents/{safe(用户id:空间id)}/` | 一个业务空间一个目录，目录即 pi 的文件与工具权限边界；目录名带用户 id 保证隔离 |
+| 会话与消息 | 由 pi 自持 | `{workdir}/pi-sessions/*.jsonl`（扁平 JSONL，首行 header 带会话 id 与 cwd） |
+| 工具桥扩展 | `{workdir}/shim/index.ts` | pi 的原生 TypeScript 扩展，物化方式由 `api/ai.md` 的「配置物化与启动参数」定义 |
+| 工具图片 | `{workdir}/images/` | 用户随消息发的截图按会话前缀命名（`user_<会话>_N.ext`），落盘后以原生图片附件随消息交给 pi，pi 自己会把图片存进会话转写；工具（如 PDF 页截图）产出的图片以 data URL 内联返回给 pi，不留孤儿文件 |
 
-| 字段名 | 数据类型 | 约束 | 描述 |
-|-------|---------|------|------|
-| id | TEXT | PRIMARY KEY | 模型配置ID，UUID格式 |
-| provider_id | TEXT | NOT NULL | 所属供应商ID，关联 ai_providers.id，级联删除 |
-| model_id | TEXT | NOT NULL | 模型标识，如 `gpt-4o` |
-| supports_vision | INTEGER | NOT NULL DEFAULT 0 | 是否支持多模态（0=不支持，1=支持） |
-| context_length | INTEGER | NOT NULL DEFAULT 0 | 上下文长度（token），0 表示未知/未配置 |
-| max_output_tokens | INTEGER | NOT NULL DEFAULT 0 | 最大输出长度（token），0 表示未知/未配置 |
-| created_at | TIMESTAMP | DEFAULT CURRENT_TIMESTAMP | 创建时间 |
-| updated_at | TIMESTAMP | DEFAULT CURRENT_TIMESTAMP | 更新时间 |
+**旧版数据不迁移**：早前的 `ai_providers` / `ai_models` 表与 `users.ai_chat_path` 列在数据库迁移中删除（`SCHEMA_VERSION` 10），旧会话文件不再被读取。数据库损坏后，AI 侧的会话只需直接打开上述工作目录即可恢复。
 
-### 索引
+## 迁移记录
 
-| 索引名 | 字段 | 说明 |
-|-------|------|------|
-| idx_ai_models_provider_id | provider_id | 按供应商查询模型 |
-| idx_ai_models_provider_model | provider_id, model_id (UNIQUE) | 同一供应商下不允许重复模型标识 |
-
-### AI模型表说明
-
-- `model_id` 同一供应商下不允许重复（唯一索引保证）
-- `context_length` / `max_output_tokens` 为配置项，默认 0 表示未知，由前端引导用户填写；`context_length > 0` 时启用会话上下文自动压缩（阈值 = context_length - 16384，见 api/ai.md 接口 13），`max_output_tokens` 同时作为压缩摘要生成的输出上限之一
+| 版本 | 变更 |
+|------|------|
+| 10 | 删除 `ai_models`、`ai_providers` 表；移除 `users.ai_chat_path` 列。`users` 被 notebooks / shares / recycle_bin 等表以外键引用且连接开启了 `PRAGMA foreign_keys = ON`，无法用「建新表 → 拷数据 → 换名」重建，故用 `ALTER TABLE users DROP COLUMN`（元数据操作、不重建表） |

@@ -56,7 +56,7 @@ fn compute_file_hash_and_size(file_path: &Path) -> Result<(String, i64), String>
     Ok((hex::encode(hash), file_size))
 }
 
-fn get_ebook_path(app_state: &web::Data<AppState>, user_id: &str) -> Result<String, HttpResponse> {
+pub(crate) fn get_ebook_path(app_state: &web::Data<AppState>, user_id: &str) -> Result<String, HttpResponse> {
     let user = match app_state.user_model.get_user_full(user_id) {
         Ok(Some(u)) => u,
         Ok(None) => {

@@ -72,70 +72,30 @@ pub fn configure(app: &mut web::ServiceConfig, app_state: web::Data<AppState>) {
         )
         .route("/api/auth/login", web::post().to(handlers::login))
         .route("/api/auth/logout", web::post().to(handlers::logout))
+        .route("/api/ai/agent/status", web::post().to(handlers::agent_status))
+        .route("/api/ai/agent/enable", web::post().to(handlers::agent_enable))
+        .route("/api/ai/agent/detect", web::post().to(handlers::agent_detect))
+        .route("/api/ai/agent/models", web::post().to(handlers::agent_models))
         .route(
-            "/api/ai/provider/list",
-            web::post().to(handlers::list_ai_providers),
+            "/api/ai/agent/models/refresh",
+            web::post().to(handlers::agent_models_refresh),
+        )
+        .route("/api/ai/session/list", web::post().to(handlers::session_list))
+        .route(
+            "/api/ai/session/history",
+            web::post().to(handlers::session_history),
         )
         .route(
-            "/api/ai/provider/presets",
-            web::post().to(handlers::list_provider_presets),
+            "/api/ai/session/delete",
+            web::post().to(handlers::session_delete),
         )
+        .route("/api/ai/chat/send", web::post().to(handlers::chat_send))
         .route(
-            "/api/ai/provider/create",
-            web::post().to(handlers::create_ai_provider),
+            "/api/ai/page_query_result",
+            web::post().to(handlers::ai_page_query_result),
         )
-        .route(
-            "/api/ai/provider/update",
-            web::post().to(handlers::update_ai_provider),
-        )
-        .route(
-            "/api/ai/provider/delete",
-            web::post().to(handlers::delete_ai_provider),
-        )
-        .route(
-            "/api/ai/provider/fetch_models",
-            web::post().to(handlers::fetch_ai_models),
-        )
-        .route(
-            "/api/ai/model/delete",
-            web::post().to(handlers::delete_ai_model),
-        )
-        .route(
-            "/api/ai/chat/list",
-            web::post().to(handlers::ai_chat_list),
-        )
-        .route(
-            "/api/ai/chat/create",
-            web::post().to(handlers::ai_chat_create),
-        )
-        .route(
-            "/api/ai/chat/rename",
-            web::post().to(handlers::ai_chat_rename),
-        )
-        .route(
-            "/api/ai/chat/delete",
-            web::post().to(handlers::ai_chat_delete),
-        )
-        .route(
-            "/api/ai/chat/messages",
-            web::post().to(handlers::ai_chat_messages),
-        )
-        .route(
-            "/api/ai/chat/send",
-            web::post().to(handlers::ai_chat_send),
-        )
-        .route(
-            "/api/ai/chat/page_query_result",
-            web::post().to(handlers::ai_chat_page_query_result),
-        )
-        .route(
-            "/api/ai/chat/image",
-            web::get().to(handlers::ai_chat_image),
-        )
-        .route(
-            "/api/user/set_ai_chat_path",
-            web::post().to(handlers::set_ai_chat_path),
-        )
+        .route("/api/ai/tool/list", web::post().to(handlers::tool_list))
+        .route("/api/ai/tool/call", web::post().to(handlers::tool_call))
         .route(
             "/api/ebook/test_pdf",
             web::post().to(handlers::test_pdf),
@@ -231,6 +191,34 @@ pub fn configure(app: &mut web::ServiceConfig, app_state: web::Data<AppState>) {
         .route(
             "/api/ebook/bookmark/remove",
             web::post().to(handlers::ebook_bookmark_remove),
+        )
+        .route(
+            "/api/ebook/note/list",
+            web::post().to(handlers::ebook_note_list),
+        )
+        .route(
+            "/api/ebook/note/read",
+            web::post().to(handlers::ebook_note_read),
+        )
+        .route(
+            "/api/ebook/note/create",
+            web::post().to(handlers::ebook_note_create),
+        )
+        .route(
+            "/api/ebook/note/rename",
+            web::post().to(handlers::ebook_note_rename),
+        )
+        .route(
+            "/api/ebook/note/delete",
+            web::post().to(handlers::ebook_note_delete),
+        )
+        .route(
+            "/api/ebook/note/asset/upload",
+            web::post().to(handlers::ebook_note_asset_upload),
+        )
+        .route(
+            "/api/ebook/note/asset",
+            web::get().to(handlers::ebook_note_asset),
         )
         .route("/api/session/list", web::post().to(handlers::list_sessions))
         .route(

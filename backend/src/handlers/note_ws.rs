@@ -2,13 +2,14 @@ use actix_web::{web, HttpRequest, HttpResponse};
 use base64::Engine;
 use serde::Deserialize;
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::Mutex;
 use tokio::sync::broadcast;
 
 use crate::app_state::AppState;
-use crate::handlers::security::is_safe_path;
+use crate::ebook::reading_notes::{book_notes_dir, note_file_name, is_valid_note_name};
+use crate::handlers::security::{is_safe_name, is_safe_path};
 
 pub struct NoteRoomManager {
     rooms: Mutex<HashMap<String, broadcast::Sender<Vec<u8>>>>,
@@ -46,16 +47,66 @@ impl NoteRoomManager {
     }
 }
 
+/// 同步目标二选一：云笔记用 `notebook_id + path`，阅读笔记用 `book_id + name`。
+/// 房间划分、0x00/0x01/0x02 协议与 `.md`/`.yjs` 落盘逻辑两者完全共用，区别只在路径怎么解。
 #[derive(Debug, Deserialize)]
 pub struct NoteWsQuery {
-    pub notebook_id: String,
-    pub path: String,
+    #[serde(default)]
+    pub notebook_id: Option<String>,
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub book_id: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
 pub struct SnapshotPayload {
     pub yjs_state: String,
     pub text: String,
+}
+
+/// 解析本次要同步的笔记文件绝对路径。云笔记与阅读笔记两条分支，路径解析完就合流。
+fn resolve_note_path(
+    app_state: &web::Data<AppState>,
+    user_id: &str,
+    root_path: &str,
+    query: &NoteWsQuery,
+) -> Result<PathBuf, HttpResponse> {
+    if let (Some(book_id), Some(name)) = (&query.book_id, &query.name) {
+        if !is_safe_name(book_id) || !is_valid_note_name(name) {
+            return Err(HttpResponse::BadRequest().finish());
+        }
+        let user = match app_state.user_model.get_user_full(user_id) {
+            Ok(Some(u)) => u,
+            _ => return Err(HttpResponse::NotFound().finish()),
+        };
+        let Some(ebook_path) = user.ebook_path.filter(|p| !p.is_empty()) else {
+            return Err(HttpResponse::NotFound().finish());
+        };
+        return Ok(book_notes_dir(Path::new(root_path), &ebook_path, book_id)
+            .join(note_file_name(name)));
+    }
+
+    let (Some(notebook_id), Some(path)) = (&query.notebook_id, &query.path) else {
+        return Err(HttpResponse::BadRequest().finish());
+    };
+
+    let notebook = match app_state.notebook_model.get_by_id_and_user(notebook_id, user_id) {
+        Ok(Some(nb)) => nb,
+        _ => return Err(HttpResponse::NotFound().finish()),
+    };
+    if notebook.encrypted {
+        return Err(HttpResponse::Forbidden().finish());
+    }
+
+    let note_path = path.trim_matches('/').to_string();
+    if !is_safe_path(&note_path) {
+        return Err(HttpResponse::BadRequest().finish());
+    }
+
+    Ok(Path::new(root_path).join(&notebook.path).join(&note_path))
 }
 
 pub async fn note_ws(
@@ -79,23 +130,10 @@ pub async fn note_ws(
         None => return Ok(HttpResponse::Unauthorized().finish()),
     };
 
-    let notebook = match app_state.notebook_model.get_by_id_and_user(&query.notebook_id, &user_id) {
-        Ok(Some(nb)) => nb,
-        _ => return Ok(HttpResponse::NotFound().finish()),
+    let full_path = match resolve_note_path(&app_state, &user_id, &root_path, &query) {
+        Ok(p) => p,
+        Err(resp) => return Ok(resp),
     };
-
-    if notebook.encrypted {
-        return Ok(HttpResponse::Forbidden().finish());
-    }
-
-    let note_path = query.path.trim_matches('/').to_string();
-    if !is_safe_path(&note_path) {
-        return Ok(HttpResponse::BadRequest().finish());
-    }
-
-    let full_path = Path::new(&root_path)
-        .join(&notebook.path)
-        .join(&note_path);
 
     if !full_path.exists() {
         return Ok(HttpResponse::NotFound().finish());

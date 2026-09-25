@@ -114,7 +114,7 @@
           </el-button>
         </div>
         <div v-if="mobilePreviewMode" class="mobile-preview">
-          <div class="preview-container" v-html="renderedContent"></div>
+          <div class="preview-container" @click="onImageClick" v-html="renderedContent"></div>
         </div>
         <div v-else class="mobile-editor">
           <textarea
@@ -226,73 +226,23 @@
               @change="handleAutoSyncToggle"
             />
           </div>
-          <div class="editor-toolbar">
-            <el-tooltip :content="t('notes.toolbar.bold')" placement="top" :show-after="500">
-              <span class="toolbar-btn" @click="insertFormat('bold')">
-                <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M15.6 10.79c.97-.67 1.65-1.77 1.65-2.79 0-2.26-1.75-4-4-4H7v14h7.04c2.09 0 3.71-1.7 3.71-3.79 0-1.52-.86-2.82-2.15-3.42zM10 6.5h3c.83 0 1.5.67 1.5 1.5s-.67 1.5-1.5 1.5H10v-3zm3.5 9H10v-3h3.5c.83 0 1.5.67 1.5 1.5s-.67 1.5-1.5 1.5z"/></svg>
-              </span>
-            </el-tooltip>
-            <el-tooltip :content="t('notes.toolbar.italic')" placement="top" :show-after="500">
-              <span class="toolbar-btn" @click="insertFormat('italic')">
-                <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M10 4v3h2.21l-3.42 8H6v3h8v-3h-2.21l3.42-8H18V4z"/></svg>
-              </span>
-            </el-tooltip>
-            <el-tooltip :content="t('notes.toolbar.link')" placement="top" :show-after="500">
-              <span class="toolbar-btn" @click="insertFormat('link')">
-                <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M3.9 12c0-1.71 1.39-3.1 3.1-3.1h4V7H7c-2.76 0-5 2.24-5 5s2.24 5 5 5h4v-1.9H7c-1.71 0-3.1-1.39-3.1-3.1zM8 13h8v-2H8v2zm9-6h-4v1.9h4c1.71 0 3.1 1.39 3.1 3.1s-1.39 3.1-3.1 3.1H15v1.9h4c2.76 0 5-2.24 5-5s-2.24-5-5-5z"/></svg>
-              </span>
-            </el-tooltip>
-            <div class="toolbar-divider"></div>
-            <el-tooltip :content="t('notes.toolbar.unorderedList')" placement="top" :show-after="500">
-              <span class="toolbar-btn" @click="insertFormat('unorderedList')">
-                <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M4 10.5c-.83 0-1.5.67-1.5 1.5s.67 1.5 1.5 1.5 1.5-.67 1.5-1.5-.67-1.5-1.5-1.5zm0-6c-.83 0-1.5.67-1.5 1.5S3.17 7.5 4 7.5 5.5 6.83 5.5 6 4.83 4.5 4 4.5zm0 12c-.83 0-1.5.68-1.5 1.5s.68 1.5 1.5 1.5 1.5-.68 1.5-1.5-.68-1.5-1.5-1.5zM7 19h14v-2H7v2zm0-6h14v-2H7v2zm0-8v2h14V5H7z"/></svg>
-              </span>
-            </el-tooltip>
-            <el-tooltip :content="t('notes.toolbar.orderedList')" placement="top" :show-after="500">
-              <span class="toolbar-btn" @click="insertFormat('orderedList')">
-                <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M2 17h2v.5H3v1h1v.5H2v1h3v-4H2v1zm1-9h1V4H2v1h1v3zm-1 3h1.8L2 13.1v.9h3v-1H3.2L5 10.9V10H2v1zm5-6v2h14V5H7zm0 14h14v-2H7v2zm0-6h14v-2H7v2z"/></svg>
-              </span>
-            </el-tooltip>
-            <el-tooltip :content="t('notes.toolbar.heading')" placement="top" :show-after="500">
-              <span class="toolbar-btn" @click="insertFormat('heading')">
-                <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M11 7h2v10h-2zm4 6h2v4h-2zm-8-4h2v8H7zm8-2h2v2h-2z"/></svg>
-              </span>
-            </el-tooltip>
-            <el-tooltip :content="t('notes.toolbar.horizontalRule')" placement="top" :show-after="500">
-              <span class="toolbar-btn" @click="insertFormat('horizontalRule')">
-                <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M2 11h20v2H2z"/></svg>
-              </span>
-            </el-tooltip>
-            <el-tooltip :content="t('notes.toolbar.table')" placement="top" :show-after="500">
-              <span class="toolbar-btn" @click="insertFormat('table')">
-                <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M3 3v18h18V3H3zm8 14H5v-4h6v4zm0-6H5V7h6v4zm8 6h-6v-4h6v4zm0-6h-6V7h6v4z"/></svg>
-              </span>
-            </el-tooltip>
-            <div class="toolbar-divider"></div>
-            <el-tooltip :content="t('notes.toolbar.imageUpload')" placement="top" :show-after="500">
-              <span class="toolbar-btn" @click="triggerImageUpload">
-                <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z"/></svg>
-              </span>
-            </el-tooltip>
-            <el-tooltip :content="t('notes.toolbar.fileUpload')" placement="top" :show-after="500">
-              <span class="toolbar-btn" @click="triggerFileUpload">
-                <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M14 2H6c-1.1 0-1.99.9-1.99 2L4 20c0 1.1.89 2 1.99 2H18c1.1 0 2-.9 2-2V8l-6-6zm2 14h-3v3h-2v-3H8v-2h3v-3h2v3h3v2zm-3-7V3.5L18.5 9H13z"/></svg>
-              </span>
-            </el-tooltip>
-            <div class="toolbar-divider"></div>
-            <el-tooltip v-if="!isCollabMode" :content="t('notes.save')" placement="top" :show-after="500">
-              <span class="toolbar-btn" @click="handleSaveNote">
-                <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M17 3H5c-1.11 0-2 .9-2 2v14c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2V7l-4-4zm-5 16c-1.66 0-3-1.34-3-3s1.34-3 3-3 3 1.34 3 3-1.34 3-3 3zm3-10H5V5h10v4z"/></svg>
-              </span>
-            </el-tooltip>
-          </div>
           <div class="editor-wrapper">
             <div class="editor-pane">
-              <div ref="editorContainer" class="editor-container"></div>
+              <MarkdownEditor
+                ref="editorRef"
+                :model-value="editorDoc"
+                :collab="isCollabMode"
+                :extensions="editorExtensions"
+                :show-save="!isCollabMode"
+                :show-upload="true"
+                :upload="uploadAttachment"
+                @update:model-value="noteStore.updateContent($event)"
+                @save="handleSaveNote"
+              />
             </div>
             <div class="editor-divider"></div>
             <div class="preview-pane">
-              <div class="preview-container" v-html="renderedContent"></div>
+              <div ref="previewRef" class="preview-container" @click="onImageClick" v-html="renderedContent"></div>
             </div>
           </div>
         </div>
@@ -595,8 +545,14 @@
         </template>
       </template>
     </el-dialog>
-    <input ref="imageInputRef" type="file" accept="image/*" style="display:none" @change="handleImageUpload" />
-    <input ref="fileInputRef" type="file" style="display:none" @change="handleFileUpload" />
+    <!-- 预览里的图片点击放大：与阅读笔记共用同一个组合式函数 -->
+    <el-image-viewer
+      v-if="viewerOpen"
+      :url-list="viewerUrls"
+      :initial-index="viewerIndex"
+      hide-on-click-modal
+      @close="closeViewer"
+    />
   </div>
 </template>
 
@@ -629,7 +585,7 @@ import {
 import type { FormInstance, FormRules } from 'element-plus'
 import type { ElTree } from 'element-plus'
 import FolderSelect from '@/components/FolderSelect.vue'
-import { useThemeStore } from '@/stores/theme'
+import { useImageViewer } from '@/composables/useImageViewer'
 import { useNotebookStore } from '@/stores/notebook'
 import { useNoteStore } from '@/stores/note'
 import { useCryptoStore } from '@/stores/crypto'
@@ -638,94 +594,22 @@ import {
   type FileTreeNode,
 } from '@/api/system'
 import { saveNote as apiSaveNote, readNote as readNoteApi, getAttachmentUrl, searchNotes, createNotebookFolder } from '@/api/system'
-import { EditorView, keymap, lineNumbers, highlightActiveLineGutter, highlightActiveLine, drawSelection, rectangularSelection, highlightSpecialChars } from '@codemirror/view'
-import { EditorState, Compartment } from '@codemirror/state'
-import { markdown } from '@codemirror/lang-markdown'
-import { languages } from '@codemirror/language-data'
-import { oneDark } from '@codemirror/theme-one-dark'
-import { defaultKeymap, indentWithTab, history, historyKeymap } from '@codemirror/commands'
-import { syntaxHighlighting, defaultHighlightStyle, bracketMatching, foldGutter, indentOnInput } from '@codemirror/language'
-import { searchKeymap, highlightSelectionMatches } from '@codemirror/search'
-import { closeBrackets, closeBracketsKeymap, autocompletion, completionKeymap } from '@codemirror/autocomplete'
+import { EditorView } from '@codemirror/view'
+import type { Extension } from '@codemirror/state'
 import * as Y from 'yjs'
 import { yCollab } from 'y-codemirror.next'
 import { NoteCollabProvider } from '@/utils/noteCollab'
 import type { CollabStatus } from '@/utils/noteCollab'
-import { marked } from 'marked'
+import { renderMarkdown } from '@/utils/markdown'
 import DOMPurify from 'dompurify'
-import hljs from 'highlight.js/lib/core'
-import hljsJavascript from 'highlight.js/lib/languages/javascript'
-import hljsTypescript from 'highlight.js/lib/languages/typescript'
-import hljsPython from 'highlight.js/lib/languages/python'
-import hljsRust from 'highlight.js/lib/languages/rust'
-import hljsSql from 'highlight.js/lib/languages/sql'
-import hljsXml from 'highlight.js/lib/languages/xml'
-import hljsCss from 'highlight.js/lib/languages/css'
-import hljsJson from 'highlight.js/lib/languages/json'
-import hljsBash from 'highlight.js/lib/languages/bash'
-import hljsShell from 'highlight.js/lib/languages/shell'
-import hljsJava from 'highlight.js/lib/languages/java'
-import hljsCpp from 'highlight.js/lib/languages/cpp'
-import hljsC from 'highlight.js/lib/languages/c'
-import hljsGo from 'highlight.js/lib/languages/go'
-import hljsYaml from 'highlight.js/lib/languages/yaml'
-import hljsMarkdown from 'highlight.js/lib/languages/markdown'
-import hljsPlaintext from 'highlight.js/lib/languages/plaintext'
-import hljsDiff from 'highlight.js/lib/languages/diff'
-import hljsIni from 'highlight.js/lib/languages/ini'
-import hljsDockerfile from 'highlight.js/lib/languages/dockerfile'
-
-hljs.registerLanguage('javascript', hljsJavascript)
-hljs.registerLanguage('js', hljsJavascript)
-hljs.registerLanguage('typescript', hljsTypescript)
-hljs.registerLanguage('ts', hljsTypescript)
-hljs.registerLanguage('python', hljsPython)
-hljs.registerLanguage('py', hljsPython)
-hljs.registerLanguage('rust', hljsRust)
-hljs.registerLanguage('sql', hljsSql)
-hljs.registerLanguage('html', hljsXml)
-hljs.registerLanguage('xml', hljsXml)
-hljs.registerLanguage('css', hljsCss)
-hljs.registerLanguage('json', hljsJson)
-hljs.registerLanguage('bash', hljsBash)
-hljs.registerLanguage('shell', hljsShell)
-hljs.registerLanguage('sh', hljsShell)
-hljs.registerLanguage('java', hljsJava)
-hljs.registerLanguage('cpp', hljsCpp)
-hljs.registerLanguage('c', hljsC)
-hljs.registerLanguage('go', hljsGo)
-hljs.registerLanguage('yaml', hljsYaml)
-hljs.registerLanguage('yml', hljsYaml)
-hljs.registerLanguage('markdown', hljsMarkdown)
-hljs.registerLanguage('md', hljsMarkdown)
-hljs.registerLanguage('plaintext', hljsPlaintext)
-hljs.registerLanguage('text', hljsPlaintext)
-hljs.registerLanguage('diff', hljsDiff)
-hljs.registerLanguage('ini', hljsIni)
-hljs.registerLanguage('dockerfile', hljsDockerfile)
+import MarkdownEditor from '@/components/MarkdownEditor.vue'
 
 const { t } = useI18n()
-const themeStore = useThemeStore()
 const notebookStore = useNotebookStore()
 const noteStore = useNoteStore()
 const cryptoStore = useCryptoStore()
 
-const renderer = new marked.Renderer()
-const originalLink = renderer.link
-renderer.link = function (this: any, token: any) {
-  const html = originalLink.call(this, token)
-  return html.replace('<a ', '<a target="_blank" rel="noopener noreferrer" ')
-}
-renderer.code = function ({ text, lang }: { text: string; lang?: string }) {
-  const language = lang && hljs.getLanguage(lang) ? lang : 'plaintext'
-  const highlighted = hljs.highlight(text, { language }).value
-  return `<pre><code class="hljs language-${language}">${highlighted}</code></pre>`
-}
-marked.setOptions({ gfm: true, breaks: true, renderer })
-
-const editorContainer = ref<HTMLElement | null>(null)
-const editorInstance = shallowRef<EditorView | null>(null)
-const themeCompartment = new Compartment()
+const editorRef = ref<InstanceType<typeof MarkdownEditor> | null>(null)
 
 const ydoc = shallowRef<Y.Doc | null>(null)
 const collabProvider = shallowRef<NoteCollabProvider | null>(null)
@@ -854,8 +738,6 @@ const noteDialogVisible = ref(false)
 const folderDialogVisible = ref(false)
 const renameDialogVisible = ref(false)
 const createNotebookLoading = ref(false)
-const imageInputRef = ref<HTMLInputElement | null>(null)
-const fileInputRef = ref<HTMLInputElement | null>(null)
 const importNotebookLoading = ref(false)
 const editNotebookLoading = ref(false)
 const noteFormLoading = ref(false)
@@ -921,6 +803,8 @@ const noteTitle = computed(() => {
 })
 
 const renderedContent = ref('')
+const previewRef = ref<HTMLElement | null>(null)
+const { viewerOpen, viewerUrls, viewerIndex, onImageClick, closeViewer } = useImageViewer()
 
 async function updateRenderedContent() {
   const content = isCollabMode.value && ydoc.value
@@ -934,7 +818,7 @@ async function updateRenderedContent() {
     token = await notebookStore.getAttachmentToken(notebookId)
   } catch { /* proceed without token */ }
   if (!token) {
-    renderedContent.value = DOMPurify.sanitize(marked.parse(processed) as string)
+    renderedContent.value = renderMarkdown(processed)
     return
   }
   processed = processed.replace(/!\[([^\]]*)\]\((?:<(attachment\/[^>]+)>|(attachment\/[^)]+))\)/g, (_match, alt, path1, path2) => {
@@ -945,9 +829,9 @@ async function updateRenderedContent() {
     const url = getAttachmentUrl(notebookId, path1 || path2, token)
     return `[${text}](${url})`
   })
-  renderedContent.value = DOMPurify.sanitize(marked.parse(processed) as string)
+  renderedContent.value = renderMarkdown(processed)
   await nextTick()
-  const container = document.querySelector('.preview-container')
+  const container = previewRef.value
   if (container) {
     const imgs = container.querySelectorAll('img')
     imgs.forEach(img => {
@@ -1561,27 +1445,6 @@ async function handleDeleteNode() {
   }
 }
 
-const handlePaste = async (e: ClipboardEvent) => {
-  if (!editorInstance.value?.hasFocus) return
-  if (!currentNotebook.value) return
-  const items = e.clipboardData?.items
-  if (!items) return
-  for (const item of items) {
-    if (item.type.startsWith('image/')) {
-      e.preventDefault()
-      e.stopPropagation()
-      e.stopImmediatePropagation()
-      const file = item.getAsFile()
-      if (!file) continue
-      const attachmentPath = await uploadAttachment(file, true)
-      if (attachmentPath) {
-        insertAtCursor(`![image](<${attachmentPath}>)`)
-      }
-      break
-    }
-  }
-}
-
 function generateUUID(): string {
   return crypto.randomUUID()
 }
@@ -1618,137 +1481,23 @@ async function uploadAttachment(file: File, isImage: boolean): Promise<string | 
   }
 }
 
-function insertAtCursor(text: string) {
-  const view = editorInstance.value
-  if (!view) return
-  const { from, to } = view.state.selection.main
-  view.dispatch({ changes: { from, to, insert: text } })
-}
+// 协作模式下编辑器必须以 Yjs 当前内容为初始文档：yCollab 只同步后续增量，
+// 若初始文档与 yText 不一致，稍后的播种/快照会把正文写成两份。
+const editorDoc = computed(() => {
+  if (isCollabMode.value && ydoc.value) return ydoc.value.getText('content').toString()
+  return noteStore.currentNote?.content || ''
+})
 
-function triggerImageUpload() {
-  imageInputRef.value?.click()
-}
-
-function triggerFileUpload() {
-  fileInputRef.value?.click()
-}
-
-async function handleImageUpload(e: Event) {
-  const input = e.target as HTMLInputElement
-  const file = input.files?.[0]
-  if (!file) return
-  input.value = ''
-  const attachmentPath = await uploadAttachment(file, true)
-  if (attachmentPath) {
-    insertAtCursor(`![${file.name}](<${attachmentPath}>)`)
-  }
-}
-
-async function handleFileUpload(e: Event) {
-  const input = e.target as HTMLInputElement
-  const file = input.files?.[0]
-  if (!file) return
-  input.value = ''
-  const attachmentPath = await uploadAttachment(file, false)
-  if (attachmentPath) {
-    insertAtCursor(`[${file.name}](<${attachmentPath}>)`)
-  }
-}
-
-function initEditor() {
-  if (!editorContainer.value) return
-  if (editorInstance.value) { editorInstance.value.destroy(); editorInstance.value = null }
-
-  const extensions = [
-    lineNumbers(),
-    highlightActiveLineGutter(),
-    highlightSpecialChars(),
-    history(),
-    foldGutter(),
-    drawSelection(),
-    indentOnInput(),
-    bracketMatching(),
-    closeBrackets(),
-    autocompletion(),
-    rectangularSelection(),
-    highlightActiveLine(),
-    highlightSelectionMatches(),
-    syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
-    keymap.of([
-      ...closeBracketsKeymap,
-      ...defaultKeymap,
-      ...searchKeymap,
-      ...historyKeymap,
-      ...completionKeymap,
-      indentWithTab,
-    ]),
-    markdown({ codeLanguages: languages }),
-    EditorView.lineWrapping,
-    themeCompartment.of(themeStore.isDark ? oneDark : []),
-    EditorView.theme({
-      '&': { height: '100%', fontSize: '14px' },
-      '.cm-scroller': { overflow: 'auto' },
+// 协作模式下文档由 Yjs 承载，编辑器仅需注入协作绑定与预览刷新监听
+const editorExtensions = computed<Extension[]>(() => {
+  if (!isCollabMode.value || !ydoc.value) return []
+  return [
+    yCollab(ydoc.value.getText('content'), null),
+    EditorView.updateListener.of((update) => {
+      if (update.docChanged) updateRenderedContent()
     }),
   ]
-
-  if (isCollabMode.value && ydoc.value) {
-    const yText = ydoc.value.getText('content')
-    extensions.push(yCollab(yText, null))
-    extensions.push(EditorView.updateListener.of((update) => {
-      if (update.docChanged) {
-        updateRenderedContent()
-      }
-    }))
-  } else {
-    extensions.push(EditorView.updateListener.of((update) => {
-      if (update.docChanged) {
-        noteStore.updateContent(update.state.doc.toString())
-      }
-    }))
-  }
-
-  const doc = isCollabMode.value && ydoc.value
-    ? ydoc.value.getText('content').toString()
-    : (noteStore.currentNote?.content || '')
-  const state = EditorState.create({ doc, extensions })
-  editorInstance.value = new EditorView({ state, parent: editorContainer.value })
-  document.addEventListener('paste', handlePaste, true)
-}
-
-function updateEditorTheme() {
-  if (!editorInstance.value) return
-  editorInstance.value.dispatch({
-    effects: themeCompartment.reconfigure(themeStore.isDark ? oneDark : [])
-  })
-}
-
-function insertFormat(type: string) {
-  if (!editorInstance.value) return
-  const view = editorInstance.value
-  const { from, to } = view.state.selection.main
-  const selectedText = view.state.sliceDoc(from, to)
-  let insertText = ''
-  let cursorOffset = 0
-  switch (type) {
-    case 'bold': insertText = `**${selectedText || 'bold text'}**`; cursorOffset = selectedText ? 0 : 2; break
-    case 'italic': insertText = `*${selectedText || 'italic text'}*`; cursorOffset = selectedText ? 0 : 1; break
-    case 'link': insertText = `[${selectedText || 'link text'}](url)`; cursorOffset = selectedText ? 0 : 1; break
-    case 'unorderedList': insertText = `- ${selectedText || 'list item'}`; break
-    case 'orderedList': insertText = `1. ${selectedText || 'list item'}`; break
-    case 'heading': insertText = `## ${selectedText || 'Heading'}`; break
-    case 'horizontalRule': insertText = '\n---\n'; break
-    case 'table': insertText = `\n| ${t('notes.tableCol1')} | ${t('notes.tableCol2')} | ${t('notes.tableCol3')} |\n| --- | --- | --- |\n| ${t('notes.tableContent')} | ${t('notes.tableContent')} | ${t('notes.tableContent')} |\n`; break
-    default: return
-  }
-  const anchor = from + insertText.length - cursorOffset
-  view.dispatch({
-    changes: { from, to, insert: insertText },
-    selection: type !== 'horizontalRule' && selectedText
-      ? { anchor: from, head: from + insertText.length }
-      : { anchor },
-  })
-  view.focus()
-}
+})
 
 async function handleSaveNote() {
   if (!currentNotebook.value) return
@@ -1797,8 +1546,6 @@ async function handleSaveNote() {
   }
 }
 
-watch(() => themeStore.isDark, () => updateEditorTheme())
-
 function destroyCollab() {
   if (collabProvider.value) {
     collabProvider.value.destroy()
@@ -1816,18 +1563,6 @@ watch(() => noteStore.currentNote, (note, oldNote) => {
   mobilePreviewMode.value = false
   if (oldNote && (!note || note.path !== oldNote.path || note.notebookId !== oldNote.notebookId)) {
     destroyCollab()
-    if (editorInstance.value) {
-      document.removeEventListener('paste', handlePaste, true)
-      editorInstance.value.destroy()
-      editorInstance.value = null
-    }
-  }
-  if (note && !note.isLoading) {
-    nextTick(() => initEditor())
-  } else if (!note && editorInstance.value) {
-    document.removeEventListener('paste', handlePaste, true)
-    editorInstance.value.destroy()
-    editorInstance.value = null
   }
 }, { immediate: true })
 
@@ -1836,17 +1571,11 @@ watch(() => noteStore.currentNote?.isLoading, async (loading) => {
     const nb = currentNotebook.value
     if (nb && !nb.encrypted && autoSyncEnabled.value) {
       destroyCollab()
-      if (editorInstance.value) {
-        document.removeEventListener('paste', handlePaste, true)
-        editorInstance.value.destroy()
-        editorInstance.value = null
-      }
       const doc = new Y.Doc()
       ydoc.value = doc
       isCollabMode.value = true
       const provider = new NoteCollabProvider(
-        noteStore.currentNote.notebookId,
-        noteStore.currentNote.path,
+        { kind: 'notebook', id: noteStore.currentNote.notebookId, path: noteStore.currentNote.path },
         doc,
         noteStore.currentNote.content || ''
       )
@@ -1857,18 +1586,7 @@ watch(() => noteStore.currentNote?.isLoading, async (loading) => {
         if (renderTimer) clearTimeout(renderTimer)
         renderTimer = setTimeout(() => updateRenderedContent(), 300)
       })
-      nextTick(() => initEditor())
       updateRenderedContent()
-    } else {
-      nextTick(() => {
-        if (!editorInstance.value) {
-          initEditor()
-        } else {
-          editorInstance.value!.dispatch({
-            changes: { from: 0, to: editorInstance.value!.state.doc.length, insert: noteStore.currentNote?.content || '' }
-          })
-        }
-      })
     }
   }
 })
@@ -1888,18 +1606,12 @@ async function handleAutoSyncToggle(enabled: boolean | string | number) {
     note.isDirty = false
   }
   destroyCollab()
-  if (editorInstance.value) {
-    document.removeEventListener('paste', handlePaste, true)
-    editorInstance.value.destroy()
-    editorInstance.value = null
-  }
   if (val) {
     const doc = new Y.Doc()
     ydoc.value = doc
     isCollabMode.value = true
     const provider = new NoteCollabProvider(
-      noteStore.currentNote.notebookId,
-      noteStore.currentNote.path,
+      { kind: 'notebook', id: noteStore.currentNote.notebookId, path: noteStore.currentNote.path },
       doc,
       noteStore.currentNote.content || ''
     )
@@ -1910,11 +1622,8 @@ async function handleAutoSyncToggle(enabled: boolean | string | number) {
       if (renderTimer) clearTimeout(renderTimer)
       renderTimer = setTimeout(() => updateRenderedContent(), 300)
     })
-    nextTick(() => initEditor())
     updateRenderedContent()
   } else {
-    isCollabMode.value = false
-    nextTick(() => initEditor())
     updateRenderedContent()
   }
 }
@@ -2257,18 +1966,8 @@ async function openSearchResultItem(notebookId: string, path: string, encrypted:
     node.expand()
   }
   await noteStore.openNote(notebookId, path, encrypted, title)
-  if (lineNumber !== undefined && editorInstance.value) {
-    const targetLine = lineNumber + 1
-    nextTick(() => {
-      const view = editorInstance.value
-      if (!view) return
-      const lineInfo = view.state.doc.line(targetLine)
-      view.dispatch({
-        selection: { anchor: lineInfo.from },
-        effects: EditorView.scrollIntoView(lineInfo.from, { y: 'center' }),
-      })
-      view.focus()
-    })
+  if (lineNumber !== undefined) {
+    nextTick(() => editorRef.value?.scrollToLine(lineNumber + 1))
   }
 }
 
@@ -2389,8 +2088,6 @@ onUnmounted(() => {
   window.removeEventListener('resize', checkLayout)
   window.removeEventListener('keydown', handleKeydown)
   window.removeEventListener('beforeunload', handleBeforeUnload)
-  document.removeEventListener('paste', handlePaste, true)
-  if (editorInstance.value) { editorInstance.value.destroy(); editorInstance.value = null }
   if (renderTimer) { clearTimeout(renderTimer); renderTimer = null }
 })
 </script>
@@ -2448,7 +2145,6 @@ onUnmounted(() => {
 .mobile-note-content { flex: 1; display: flex; align-items: center; justify-content: center; }
 .encrypt-switch-row { display: flex; align-items: center; gap: 12px; }
 .encrypt-switch-label { font-size: 14px; color: var(--el-text-color-regular); }
-.editor-container { flex: 1; display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
 .editor-header { padding: 12px 16px; border-bottom: 1px solid var(--el-border-color-lighter); flex-shrink: 0; display: flex; align-items: center; gap: 12px; }
 .auto-sync-switch { margin-left: auto; }
 .note-title { font-size: 16px; font-weight: 600; color: var(--el-text-color-primary); }
@@ -2458,69 +2154,11 @@ onUnmounted(() => {
 .status-dot.connected { background-color: var(--el-color-success); }
 .status-dot.syncing { background-color: var(--el-color-warning); }
 .status-dot.disconnected { background-color: var(--el-color-danger); }
+.editor-container { flex: 1; display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
 .editor-wrapper { flex: 1; display: flex; min-height: 0; overflow: hidden; }
 .editor-pane { flex: 1; display: flex; flex-direction: column; min-width: 0; overflow: hidden; border-right: 1px solid var(--el-border-color-lighter); }
-.editor-toolbar { display: flex; align-items: center; gap: 2px; padding: 6px 10px; background: var(--el-fill-color-lighter); border-bottom: 1px solid var(--el-border-color-lighter); flex-shrink: 0; }
-.toolbar-btn { display: flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 4px; cursor: pointer; color: var(--el-text-color-regular); transition: all 0.2s; }
-.toolbar-btn:hover { background: var(--el-fill-color); color: var(--el-color-primary); }
-.toolbar-divider { width: 1px; height: 18px; background: var(--el-border-color-lighter); margin: 0 6px; }
-.editor-container { flex: 1; min-height: 0; }
-.editor-container .cm-editor { height: 100%; }
-.editor-container .cm-editor .cm-scroller { overflow: auto; }
 .editor-divider { width: 1px; background: var(--el-border-color-lighter); flex-shrink: 0; }
 .preview-pane { flex: 1; display: flex; flex-direction: column; min-width: 0; overflow: hidden; }
-.preview-container { flex: 1; overflow-y: auto; padding: 16px; color: var(--el-text-color-primary); line-height: 1.6; }
-.preview-container :deep(h1), .preview-container :deep(h2), .preview-container :deep(h3), .preview-container :deep(h4), .preview-container :deep(h5), .preview-container :deep(h6) { margin-top: 24px; margin-bottom: 16px; font-weight: 600; line-height: 1.25; color: var(--el-text-color-primary); }
-.preview-container :deep(h1) { font-size: 2em; border-bottom: 1px solid var(--el-border-color-lighter); padding-bottom: .3em; }
-.preview-container :deep(h2) { font-size: 1.5em; border-bottom: 1px solid var(--el-border-color-lighter); padding-bottom: .3em; }
-.preview-container :deep(h3) { font-size: 1.25em; }
-.preview-container :deep(h4) { font-size: 1em; }
-.preview-container :deep(h5) { font-size: .875em; }
-.preview-container :deep(h6) { font-size: .85em; color: var(--el-text-color-secondary); }
-.preview-container :deep(p) { margin-bottom: 16px; }
-.preview-container :deep(code) { padding: .2em .4em; margin: 0; font-size: 85%; background-color: var(--el-fill-color-light); border-radius: 6px; }
-.preview-container :deep(pre) { padding: 16px; overflow: auto; font-size: 85%; line-height: 1.45; background-color: var(--el-fill-color-light); border-radius: 6px; margin-bottom: 16px; }
-.preview-container :deep(pre code) { background-color: transparent; padding: 0; }
-.preview-container :deep(pre code.hljs) { background-color: transparent; padding: 0; color: var(--el-text-color-primary); }
-.preview-container :deep(.hljs-keyword) { color: var(--hljs-keyword); }
-.preview-container :deep(.hljs-selector-tag) { color: var(--hljs-keyword); }
-.preview-container :deep(.hljs-built_in) { color: var(--hljs-built_in); }
-.preview-container :deep(.hljs-type) { color: var(--hljs-type); }
-.preview-container :deep(.hljs-literal) { color: var(--hljs-literal); }
-.preview-container :deep(.hljs-number) { color: var(--hljs-number); }
-.preview-container :deep(.hljs-string) { color: var(--hljs-string); }
-.preview-container :deep(.hljs-regexp) { color: var(--hljs-string); }
-.preview-container :deep(.hljs-symbol) { color: var(--hljs-symbol); }
-.preview-container :deep(.hljs-variable) { color: var(--hljs-variable); }
-.preview-container :deep(.hljs-template-variable) { color: var(--hljs-variable); }
-.preview-container :deep(.hljs-function) { color: var(--hljs-function); }
-.preview-container :deep(.hljs-title) { color: var(--hljs-function); }
-.preview-container :deep(.hljs-title.class_) { color: var(--hljs-function); }
-.preview-container :deep(.hljs-params) { color: var(--hljs-params); }
-.preview-container :deep(.hljs-comment) { color: var(--hljs-comment); font-style: italic; }
-.preview-container :deep(.hljs-doctag) { color: var(--hljs-keyword); }
-.preview-container :deep(.hljs-meta) { color: var(--hljs-meta); }
-.preview-container :deep(.hljs-meta .hljs-keyword) { color: var(--hljs-meta); }
-.preview-container :deep(.hljs-attr) { color: var(--hljs-attr); }
-.preview-container :deep(.hljs-attribute) { color: var(--hljs-string); }
-.preview-container :deep(.hljs-name) { color: var(--hljs-attr); }
-.preview-container :deep(.hljs-tag) { color: var(--hljs-keyword); }
-.preview-container :deep(.hljs-section) { color: var(--hljs-section); font-weight: bold; }
-.preview-container :deep(.hljs-addition) { color: var(--hljs-addition); background-color: var(--hljs-addition-bg); }
-.preview-container :deep(.hljs-deletion) { color: var(--hljs-deletion); background-color: var(--hljs-deletion-bg); }
-.preview-container :deep(.hljs-selector-class) { color: var(--hljs-selector-class); }
-.preview-container :deep(.hljs-selector-id) { color: var(--hljs-selector-id); }
-.preview-container :deep(ul), .preview-container :deep(ol) { padding-left: 2em; margin-bottom: 16px; }
-.preview-container :deep(li) { margin-bottom: 4px; }
-.preview-container :deep(blockquote) { padding: 0 1em; color: var(--el-text-color-secondary); border-left: .25em solid var(--el-border-color); margin-bottom: 16px; }
-.preview-container :deep(a) { color: var(--el-color-primary); text-decoration: none; }
-.preview-container :deep(a:hover) { text-decoration: underline; }
-.preview-container :deep(img) { max-width: 100%; box-sizing: content-box; background-color: var(--el-bg-color); }
-.preview-container :deep(table) { border-spacing: 0; border-collapse: collapse; margin-bottom: 16px; width: 100%; }
-.preview-container :deep(table td), .preview-container :deep(table th) { padding: 6px 13px; border: 1px solid var(--el-border-color-lighter); }
-.preview-container :deep(table th) { font-weight: 600; background-color: var(--el-fill-color-light); }
-.preview-container :deep(table tr:nth-child(2n)) { background-color: var(--el-fill-color-lighter); }
-.preview-container :deep(hr) { height: .25em; padding: 0; margin: 24px 0; background-color: var(--el-border-color); border: 0; }
 .search-tree-scroll { padding: 4px 0; }
 .search-tree-group { margin-bottom: 2px; }
 .search-tree-notebook { display: flex; align-items: center; gap: 6px; padding: 6px 12px; cursor: pointer; font-size: 13px; font-weight: 600; color: var(--el-text-color-primary); }
@@ -2536,51 +2174,4 @@ onUnmounted(() => {
 .search-match-line { flex-shrink: 0; color: var(--el-text-color-placeholder); font-family: monospace; }
 .search-match-snippet { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .search-empty { text-align: center; color: var(--el-text-color-secondary); padding: 20px; font-size: 14px; }
-</style>
-
-<style>
-:root {
-  --hljs-keyword: #a626a4;
-  --hljs-built_in: #c18401;
-  --hljs-type: #c18401;
-  --hljs-literal: #0184bc;
-  --hljs-number: #986801;
-  --hljs-string: #50a14f;
-  --hljs-symbol: #e45649;
-  --hljs-variable: #e45649;
-  --hljs-function: #4078f2;
-  --hljs-params: #383a42;
-  --hljs-comment: #a0a1a7;
-  --hljs-meta: #4078f2;
-  --hljs-attr: #986801;
-  --hljs-section: #4078f2;
-  --hljs-addition: #50a14f;
-  --hljs-addition-bg: rgba(80, 161, 79, 0.1);
-  --hljs-deletion: #e45649;
-  --hljs-deletion-bg: rgba(228, 86, 73, 0.1);
-  --hljs-selector-class: #986801;
-  --hljs-selector-id: #4078f2;
-}
-:root.dark {
-  --hljs-keyword: #c678dd;
-  --hljs-built_in: #e6c07b;
-  --hljs-type: #d19a66;
-  --hljs-literal: #56b6c2;
-  --hljs-number: #d19a66;
-  --hljs-string: #98c379;
-  --hljs-symbol: #56b6c2;
-  --hljs-variable: #e06c75;
-  --hljs-function: #61afef;
-  --hljs-params: #abb2bf;
-  --hljs-comment: #5c6370;
-  --hljs-meta: #61afef;
-  --hljs-attr: #d19a66;
-  --hljs-section: #61afef;
-  --hljs-addition: #98c379;
-  --hljs-addition-bg: rgba(152, 195, 121, 0.15);
-  --hljs-deletion: #e06c75;
-  --hljs-deletion-bg: rgba(224, 108, 117, 0.15);
-  --hljs-selector-class: #d19a66;
-  --hljs-selector-id: #61afef;
-}
 </style>

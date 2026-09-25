@@ -25,16 +25,24 @@ impl ToolResult {
     }
 }
 
+#[derive(Clone)]
 pub struct AiToolContext {
     pub user_id: String,
     pub biz_type: String,
     pub biz_id: String,
+    /// 用户根目录的**绝对路径**。业务工具据此定位自己的数据（如电子书元数据库在
+    /// `{root_path}/{ebook_path}/.brookfile/metadata.db`）。Agent 子进程的工作目录不是后端
+    /// 工作目录，任何相对路径都会解析到错误位置。
     pub root_path: String,
-    /// AI 会话存储根目录（工具产图落盘用），业务未接入时为 None
-    pub chat_store_dir: Option<std::path::PathBuf>,
-    pub chat_id: String,
+    /// 工具产出图片的落盘目录（业务空间的 `images/`），业务未接入时为 None
+    pub image_dir: Option<std::path::PathBuf>,
+    /// 业务会话标识，用于给产出的图片命名
+    pub session_id: String,
     /// 页面查询桥（如 PDF 页码/截图查询），业务不支持时为 None
     pub page_query: Option<Arc<PageQueryBridge>>,
+    /// 用户本轮随消息引用的阅读笔记（文件名，含 .md）。工具据此限定可读范围：
+    /// 笔记正文不随消息下发，只有被引用的才允许通过工具读取。
+    pub notes: Vec<String>,
 }
 
 /// 工具向用户页面查询数据的桥接：后端按业务需要发起 `page_query`（SSE 事件，携带
@@ -121,14 +129,12 @@ pub async fn resolve_page_query(
 pub trait AiToolProvider: Send + Sync {
     fn biz_type(&self) -> &str;
 
-    fn max_tool_rounds(&self) -> u32;
+    /// 该业务接入 Agent 时使用的工具集模式。默认最保守的「只有自定义工具」。
+    fn tool_mode(&self) -> crate::agent::ToolMode {
+        crate::agent::ToolMode::ReadOnly
+    }
 
     fn tool_definitions(&self) -> Vec<ToolDef>;
-
-    /// 业务上下文前缀（如电子书告知当前书籍），随每轮请求置于会话输入最前；无则 None
-    fn context_prefix(&self, _ctx: &AiToolContext) -> Option<String> {
-        None
-    }
 
     async fn execute(
         &self,

@@ -155,6 +155,29 @@ where
                     });
                 }
 
+                // 工具桥：Agent 子进程通过环回地址回传工具调用，没有会话 Cookie，
+                // 靠一次性 token 自行鉴权（见 handlers/agent.rs）。这里只放行来自
+                // 本机环回的请求，外部来源一律仍走登录校验。
+                if path == "/api/ai/tool/call" || path == "/api/ai/tool/list" {
+                    let from_loopback = req
+                        .peer_addr()
+                        .map(|addr| addr.ip().is_loopback())
+                        .unwrap_or(false);
+                    if from_loopback {
+                        let service = self.service.clone();
+                        return Box::pin(async move {
+                            service.call(req).await.map(|res| res.map_into_left_body())
+                        });
+                    }
+                    let response = HttpResponse::Ok().json(AuthResponse {
+                        success: false,
+                        fail_code: "NOT_LOGGED_IN".to_string(),
+                    });
+                    return Box::pin(async move {
+                        Ok(req.into_response(response).map_into_right_body())
+                    });
+                }
+
                 let session_id = get_session_id(req.request());
                 let is_logged_in = session_id
                     .as_ref()

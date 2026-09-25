@@ -1,3 +1,5 @@
+import { requestRaw } from '@/api/system'
+
 const DB_NAME = 'brookfile-ebook'
 const DB_VERSION = 1
 const STORE_NAME = 'books'
@@ -64,25 +66,7 @@ export async function downloadWithProgress(
   onProgress: (loaded: number, total: number) => void,
   signal?: AbortSignal,
 ): Promise<ArrayBuffer> {
-  const resp = await fetch('/api/ebook/book/download', {
-    method: 'POST',
-    credentials: 'include',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ book_id: bookId }),
-    signal,
-  })
-  if (!resp.ok) throw new Error('DOWNLOAD_FAILED')
-
-  const ct = resp.headers.get('content-type') || ''
-  if (ct.includes('application/json')) {
-    const text = await resp.text()
-    try {
-      const j = JSON.parse(text)
-      if (!j.success) throw new Error(j.fail_code || 'DOWNLOAD_FAILED')
-    } catch {
-      throw new Error('DOWNLOAD_FAILED')
-    }
-  }
+  const resp = await requestRaw({ url: '/ebook/book/download', data: { book_id: bookId }, signal })
 
   const total = Number(resp.headers.get('content-length') || 0)
   const reader = resp.body?.getReader()

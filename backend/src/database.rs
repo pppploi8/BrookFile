@@ -2,7 +2,7 @@ use r2d2_sqlite::SqliteConnectionManager;
 
 pub type Pool = r2d2::Pool<SqliteConnectionManager>;
 
-const SCHEMA_VERSION: i32 = 9;
+const SCHEMA_VERSION: i32 = 10;
 
 pub struct Database {
     pub pool: Pool,
@@ -61,8 +61,7 @@ impl Database {
                 feature_order TEXT DEFAULT 'file,note,password',
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                 updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                ebook_path TEXT,
-                ai_chat_path TEXT
+                ebook_path TEXT
             )",
             [],
         )?;
@@ -262,44 +261,6 @@ impl Database {
         )?;
 
         conn.execute(
-            "CREATE TABLE IF NOT EXISTS ai_providers (
-                id TEXT PRIMARY KEY,
-                name TEXT NOT NULL,
-                provider_type TEXT NOT NULL DEFAULT 'openai_responses',
-                base_url TEXT NOT NULL,
-                api_key TEXT NOT NULL,
-                proxy TEXT NOT NULL DEFAULT '',
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            )",
-            [],
-        )?;
-
-        conn.execute(
-            "CREATE TABLE IF NOT EXISTS ai_models (
-                id TEXT PRIMARY KEY,
-                provider_id TEXT NOT NULL REFERENCES ai_providers(id) ON DELETE CASCADE,
-                model_id TEXT NOT NULL,
-                supports_vision INTEGER NOT NULL DEFAULT 0,
-                context_length INTEGER NOT NULL DEFAULT 0,
-                max_output_tokens INTEGER NOT NULL DEFAULT 0,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            )",
-            [],
-        )?;
-
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_ai_models_provider_id ON ai_models(provider_id)",
-            [],
-        )?;
-
-        conn.execute(
-            "CREATE UNIQUE INDEX IF NOT EXISTS idx_ai_models_provider_model ON ai_models(provider_id, model_id)",
-            [],
-        )?;
-
-        conn.execute(
             "INSERT OR IGNORE INTO system_config (key, value) VALUES ('system_name', 'BrookFile')",
             [],
         )?;
@@ -308,11 +269,6 @@ impl Database {
     }
 
     fn legacy_fixups(conn: &r2d2::PooledConnection<SqliteConnectionManager>) -> Result<(), Box<dyn std::error::Error>> {
-        let _ = conn.execute(
-            "ALTER TABLE ai_providers ADD COLUMN provider_type TEXT NOT NULL DEFAULT 'openai_responses'",
-            [],
-        );
-
         let _ = conn.execute(
             "ALTER TABLE webdav_configs ADD COLUMN global_access INTEGER NOT NULL DEFAULT 0",
             [],
@@ -408,6 +364,10 @@ impl Database {
             Self::legacy_fixups(conn)?;
         }
 
+        if from < 10 {
+            Self::drop_legacy_ai_tables(conn)?;
+        }
+
         Ok(())
     }
 
@@ -438,6 +398,27 @@ impl Database {
             conn.execute("ALTER TABLE users DROP COLUMN password_salt", [])?;
         }
 
+        Ok(())
+    }
+
+    /// 10：AI 改造为「接宿主机 Agent CLI」后，网盘不再自持供应商 / 模型与会话存储路径。
+    /// `ai_providers` / `ai_models` 直接删除；`users.ai_chat_path` 用 `DROP COLUMN` 移除。
+    ///
+    /// 这里**不能**用「建新表 → 拷数据 → 换名」的常规做法：`users` 被 notebooks / shares /
+    /// recycle_bin 等多个表以 `REFERENCES users(id)` 引用，且连接初始化时开了
+    /// `PRAGMA foreign_keys = ON`，`DROP TABLE users` 会触发外键约束失败。
+    /// `DROP COLUMN` 是元数据操作、不重建表，因此不受该限制。
+    fn drop_legacy_ai_tables(conn: &r2d2::PooledConnection<SqliteConnectionManager>) -> Result<(), Box<dyn std::error::Error>> {
+        conn.execute("DROP TABLE IF EXISTS ai_models", [])?;
+        conn.execute("DROP TABLE IF EXISTS ai_providers", [])?;
+
+        let has_column: bool = conn
+            .prepare("SELECT 1 FROM pragma_table_info('users') WHERE name = 'ai_chat_path'")
+            .and_then(|mut stmt| stmt.exists([]))
+            .unwrap_or(false);
+        if has_column {
+            conn.execute("ALTER TABLE users DROP COLUMN ai_chat_path", [])?;
+        }
         Ok(())
     }
 }

@@ -23,6 +23,7 @@ BACKEND_TESTS = [
     'test_webdav_api.py',
     'test_webdav_protocol.py',
     'test_ebook_api.py',
+    'test_agent_api.py',
 ]
 
 FRONTEND_TESTS = [

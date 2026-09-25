@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, shallowRef } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { ArrowLeft, ArrowRight, List, FullScreen, Loading, Setting, CollectionTag, Close, ChatDotRound } from '@element-plus/icons-vue'
+import { ArrowLeft, ArrowRight, List, FullScreen, Loading, Setting, CollectionTag, Close, ChatDotRound, Notebook } from '@element-plus/icons-vue'
 import { ElMessage } from '@/utils/message'
 import { createEngine } from '@/reader/engines'
 import { ProgressTracker } from '@/reader/persistence'
 import AiAssistantPanel from './AiAssistantPanel.vue'
+import ReadingNotesPanel from './ReadingNotesPanel.vue'
 import type { BookFormat, PageLayout, PageTurnMode, ReaderBookmark, ReaderEngine, TocItem } from '@/reader/types'
 import type { ChapterItem } from '@/api/ebook'
 import { useEbookStore } from '@/stores/ebook'
@@ -28,12 +29,27 @@ const engine = shallowRef<ReaderEngine>()
 const tocOpen = ref(false)
 const bookmarksOpen = ref(false)
 const aiOpen = ref(false)
+const notesOpen = ref(false)
 const settingsOpen = ref(false)
 const isMobile = ref(false)
 const jumpInput = ref('')
-const isFs = ref(false)
-// 全屏模式下点击阅读区域隐藏/恢复顶部标题栏与底部进度栏
+// 点击阅读区空白处隐藏/恢复顶部标题栏与底部进度栏（任何模式下都生效）
 const chromeHidden = ref(false)
+
+// 顶部/底部栏是覆盖在阅读区之上的浮层：阅读区（.reader-viewport）恒满屏，
+// 缩进的只是正文自身（首尾各留一段与栏等高的空白，随内容一起滚动）。
+// 于是切换显隐既不改变渲染区尺寸（不触发重排），隐藏栏后又能看到原本压在栏下的正文。
+const toolbarEl = ref<HTMLElement>()
+const footerEl = ref<HTMLElement>()
+const chromeTop = ref(49)
+const chromeBottom = ref(45)
+let chromeObserver: ResizeObserver | null = null
+
+// 栏高随移动端换行变化，实时量取后写进 CSS 变量供正文留白与侧边面板使用。
+function measureChrome(): void {
+  if (toolbarEl.value) chromeTop.value = toolbarEl.value.offsetHeight
+  if (footerEl.value) chromeBottom.value = footerEl.value.offsetHeight
+}
 
 const state = computed(() => engine.value?.state)
 const actions = computed(() => engine.value?.actions ?? [])
@@ -65,15 +81,25 @@ onMounted(async () => {
   if (viewport.value) await eng.mount(viewport.value)
   applySavedPrefs()
   void initPersistence(eng)
-  checkMobile()
-  window.addEventListener('resize', checkMobile)
+  onResize()
+  measureChrome()
+  if (typeof ResizeObserver !== 'undefined') {
+    chromeObserver = new ResizeObserver(measureChrome)
+    if (toolbarEl.value) chromeObserver.observe(toolbarEl.value)
+    if (footerEl.value) chromeObserver.observe(footerEl.value)
+  }
+  window.addEventListener('resize', onResize)
   document.addEventListener('keydown', onKeydown)
   document.addEventListener('selectionchange', onSelChange)
-  document.addEventListener('fullscreenchange', onFsChange)
 })
 
 function checkMobile(): void {
   isMobile.value = window.innerWidth <= 768
+}
+
+function onResize(): void {
+  checkMobile()
+  measureChrome()
 }
 
 // 加载书签列表与进度槽：书签填充到引擎内存列表，进度恢复到最新槽位。
@@ -136,21 +162,30 @@ onUnmounted(() => {
   tracker?.dispose()
   tracker = null
   engine.value?.destroy()
-  window.removeEventListener('resize', checkMobile)
+  chromeObserver?.disconnect()
+  chromeObserver = null
+  window.removeEventListener('resize', onResize)
   document.removeEventListener('keydown', onKeydown)
   document.removeEventListener('selectionchange', onSelChange)
-  document.removeEventListener('fullscreenchange', onFsChange)
 })
 
-function onFsChange(): void {
-  isFs.value = !!document.fullscreenElement
-  if (!isFs.value) chromeHidden.value = false
+// 点击阅读区空白处切换工具栏显隐（任意模式，含非全屏）。
+// 正在框选截图/选择引用文本、点到侧边面板或引用提示条、以及存在文本选中时不触发。
+// 侧边面板与顶底栏同收同放：面板自身也吃 chrome-hidden，状态不动（组件保持挂载），
+// 栏恢复时面板自动回来。窄屏下面板铺满整屏、阅读区不可达，所以这段只会在「没开面板」时被点到。
+//
+// 判定用 composedPath 而不是 e.target.closest()：点击面板里的条目会立刻改状态（打开笔记切编辑态、
+// 点目录项收起目录），Vue 在「监听器执行完的微任务检查点」就把被点元素所在的子树 patch 掉了，
+// 事件冒泡到这里时 target 已脱离文档树——closest 上溯不到面板，会被误判成「点了空白」。
+// composedPath 在派发时就已固定，不受之后 DOM 变更影响。
+const PANEL_SELECTOR = '.reader-toc, .reader-bookmarks, .reader-ai, .reader-notes, .reference-bar'
+function hitPanel(e: MouseEvent): boolean {
+  return e.composedPath().some((node) => node instanceof Element && node.matches(PANEL_SELECTOR))
 }
-// 点击阅读区域切换工具栏显隐（仅全屏模式；正在选取文本时不触发）
-function onViewportTap(): void {
-  if (!isFs.value) return
-  const sel = window.getSelection()
-  if (sel && sel.toString()) return
+function onBodyTap(e: MouseEvent): void {
+  if (captureActive.value || referencing.value) return
+  if (hitPanel(e)) return
+  if (selectionText()) return
   chromeHidden.value = !chromeHidden.value
 }
 // 对整个文档全屏：全屏根为 <html>，Element Plus 挂载到 body 的浮层（下拉、气泡、消息）
@@ -169,10 +204,17 @@ function onBookmarkToggle(): void {
 function toggleBookmarks(): void {
   bookmarksOpen.value = !bookmarksOpen.value
   aiOpen.value = false
+  notesOpen.value = false
 }
 function toggleAi(): void {
   aiOpen.value = !aiOpen.value
   bookmarksOpen.value = false
+  notesOpen.value = false
+}
+function toggleNotes(): void {
+  notesOpen.value = !notesOpen.value
+  bookmarksOpen.value = false
+  aiOpen.value = false
 }
 
 // —— 截图/AI 引用 —— 由 AI 侧边栏触发
@@ -201,17 +243,9 @@ function selectionText(): string {
   return selDoc()?.getSelection()?.toString().trim() ?? ''
 }
 
-function hidePanel(): void {
-  if (isMobile.value) aiOpen.value = false
-  // 桌面端通过 css class（referencing/captureActive）隐藏，保持组件挂载以保留会话
-}
-
-function restorePanel(): void {
-  if (isMobile.value) aiOpen.value = true
-}
-
-function provideCapture(): Promise<string | null> {
-  hidePanel()
+// 取数期间面板让位：面板由 css class 隐藏（组件保持挂载，编辑态与会话都不丢），
+// 取数结束后 class 自然摘掉，面板回到原位，无需另记「刚才开的是哪一个」。
+function requestCapture(): Promise<string | null> {
   return new Promise<string | null>((resolve) => {
     captureResolve = resolve
     if (props.format === 'pdf') {
@@ -223,13 +257,36 @@ function provideCapture(): Promise<string | null> {
   })
 }
 
+// 笔记面板的位置标记：标签取界面底部同一句，coord 由引擎产出供回跳
+function notePosition(): { label: string; coord: string | null } {
+  return {
+    label: state.value?.locationLabel ?? '',
+    coord: engine.value?.getContentCoord() ?? null,
+  }
+}
+
+function locateNote(coord: string): boolean {
+  const ok = engine.value?.goToContentCoord(coord) ?? false
+  // 窄屏面板铺满整屏，跳了也看不见，成功就顺手放下（桌面端是侧栏，留着继续写）
+  if (ok && isMobile.value) notesOpen.value = false
+  return ok
+}
+
 // AI 页面查询：按 kind 分发（不做用户交互，全部离屏处理）。
-// pdf_page：渲染 PDF 页为截图，page 缺省时取当前阅读页，返回 JSON {page, image}
+// reading_position：回传界面底部显示的同一句位置标签 + 0–1 阅读比例，返回 JSON {label, progress}
+// pdf_page：渲染 PDF 页为截图，page 缺省时取当前阅读页，返回 JSON {page, total, image}
 async function providePageQuery(kind: string, params: Record<string, unknown>): Promise<string | null> {
+  const bizId = typeof params.biz_id === 'string' ? params.biz_id : null
+  if (bizId && bizId !== props.bookId) return null
+
+  if (kind === 'reading_position') {
+    const label = state.value?.locationLabel ?? ''
+    if (!label) return null
+    return JSON.stringify({ label, progress: state.value?.progress ?? 0 })
+  }
+
   if (kind === 'pdf_page') {
     if (props.format !== 'pdf') return null
-    const bizId = typeof params.biz_id === 'string' ? params.biz_id : null
-    if (bizId && bizId !== props.bookId) return null
     let page = typeof params.page === 'number' ? Math.floor(params.page) : 0
     if (page < 1) {
       const coord = engine.value?.getContentCoord()
@@ -238,7 +295,7 @@ async function providePageQuery(kind: string, params: Record<string, unknown>): 
     if (page < 1) return null
     const image = await engine.value?.renderPageImage?.(page)
     if (!image) return null
-    return JSON.stringify({ page, image })
+    return JSON.stringify({ page, total: state.value?.total ?? 0, image })
   }
   return null
 }
@@ -248,7 +305,6 @@ function cancelCapture(): void {
   captureRect.value = { x: 0, y: 0, w: 0, h: 0, active: false }
   captureActive.value = false
   captureResolve?.(null)
-  restorePanel()
 }
 
 function onCaptureDown(e: PointerEvent): void {
@@ -293,11 +349,9 @@ async function onCaptureUp(): Promise<void> {
     captureActive.value = false
     captureRect.value = { x: 0, y: 0, w: 0, h: 0, active: false }
     captureResolve?.(dataUrl)
-    restorePanel()
   } catch {
     captureResolve?.(null)
     captureActive.value = false
-    restorePanel()
   }
   captureResolve = null
 }
@@ -360,7 +414,6 @@ function confirmReference(): void {
   selDoc()?.getSelection()?.removeAllRanges()
   referencing.value = false
   hasSelection.value = false
-  restorePanel()
   captureResolve?.(text)
   captureResolve = null
 }
@@ -369,7 +422,6 @@ function cancelReference(): void {
   selDoc()?.getSelection()?.removeAllRanges()
   referencing.value = false
   hasSelection.value = false
-  restorePanel()
   captureResolve?.(null)
   captureResolve = null
 }
@@ -402,8 +454,15 @@ function onJump(): void {
 </script>
 
 <template>
-  <div class="reader-shell">
-    <div v-show="!chromeHidden" class="reader-toolbar">
+  <div
+    class="reader-shell"
+    :class="{ 'is-mobile': isMobile }"
+    :style="{
+      '--bf-chrome-top': chromeTop + 'px',
+      '--bf-chrome-bottom': chromeBottom + 'px',
+    }"
+  >
+    <div ref="toolbarEl" class="reader-toolbar" :class="{ 'chrome-hidden': chromeHidden }">
       <el-button text :icon="ArrowLeft" @click="emit('back')" />
       <span class="reader-title" :title="title">{{ title }}</span>
       <el-tag size="small" effect="plain" class="format-tag">{{ format.toUpperCase() }}</el-tag>
@@ -417,24 +476,10 @@ function onJump(): void {
       <el-button text :title="t('reader.fullscreen')" @click="toggleFullscreen">
         <el-icon><FullScreen /></el-icon>
       </el-button>
-      <el-popover
-        v-if="isMobile && (state?.ready ?? false)"
-        v-model:visible="aiOpen"
-        placement="bottom-end"
-        :width="300"
-        trigger="click"
-        :teleported="false"
-        popper-class="reader-ai-popover"
-        @click="bookmarksOpen = false"
-      >
-        <template #reference>
-          <el-button text :title="t('reader.aiAssistant')">
-            <el-icon><ChatDotRound /></el-icon>
-          </el-button>
-        </template>
-        <AiAssistantPanel :format="format" :book-id="bookId" :capture="provideCapture" :page-query="providePageQuery" />
-      </el-popover>
-      <el-button v-else text :title="t('reader.aiAssistant')" @click="toggleAi">
+      <el-button text :title="t('reader.notes')" @click="toggleNotes">
+        <el-icon><Notebook /></el-icon>
+      </el-button>
+      <el-button text :title="t('reader.aiAssistant')" @click="toggleAi">
         <el-icon><ChatDotRound /></el-icon>
       </el-button>
       <el-popover
@@ -498,8 +543,8 @@ function onJump(): void {
       </el-popover>
     </div>
 
-    <div class="reader-body">
-      <div v-if="showToc && tocOpen" class="reader-toc">
+    <div class="reader-body" @click="onBodyTap">
+      <div v-if="showToc && tocOpen" class="reader-toc" :class="{ 'chrome-hidden': chromeHidden }">
         <div
           v-for="item in state?.toc ?? []"
           :key="item.id"
@@ -511,7 +556,7 @@ function onJump(): void {
         </div>
       </div>
 
-      <div class="reader-viewport" ref="viewport" @click="onViewportTap">
+      <div class="reader-viewport" ref="viewport">
         <div v-if="!state || state.loading" class="reader-center">
           <el-icon class="is-loading" :size="28"><Loading /></el-icon>
           <span class="center-text">{{ t('reader.loading') }}</span>
@@ -521,7 +566,7 @@ function onJump(): void {
         </div>
       </div>
 
-      <div v-if="bookmarksOpen" class="reader-bookmarks">
+      <div v-if="bookmarksOpen" class="reader-bookmarks" :class="{ 'chrome-hidden': chromeHidden }">
         <template v-if="recentSlots.length">
           <div class="panel-section-title">{{ t('reader.recentPositions') }}</div>
           <div
@@ -557,8 +602,34 @@ function onJump(): void {
         </div>
       </div>
 
-      <div v-if="!isMobile && aiOpen" class="reader-ai" :class="{ 'reader-ai-hidden': referencing || captureActive }">
-        <AiAssistantPanel :format="format" :book-id="bookId" :capture="provideCapture" :page-query="providePageQuery" />
+      <div
+        v-if="aiOpen"
+        class="reader-ai"
+        :class="{ 'reader-ai-hidden': referencing || captureActive, 'chrome-hidden': chromeHidden }"
+      >
+        <AiAssistantPanel
+          :format="format"
+          :book-id="bookId"
+          :capture="requestCapture"
+          :page-query="providePageQuery"
+          :closable="isMobile"
+          @close="aiOpen = false"
+        />
+      </div>
+
+      <div
+        v-if="notesOpen"
+        class="reader-notes"
+        :class="{ 'reader-notes-hidden': referencing || captureActive, 'chrome-hidden': chromeHidden }"
+      >
+        <ReadingNotesPanel
+          :book-id="bookId"
+          :format="format"
+          :capture="requestCapture"
+          :get-position="notePosition"
+          :locate="locateNote"
+          @close="notesOpen = false"
+        />
       </div>
 
       <div
@@ -605,7 +676,7 @@ function onJump(): void {
       </div>
     </div>
 
-    <div v-show="!chromeHidden" class="reader-footer">
+    <div ref="footerEl" class="reader-footer" :class="{ 'chrome-hidden': chromeHidden }">
       <el-button text :disabled="!state || !state.canPrev" @click="engine?.goPrev()">
         <el-icon><ArrowLeft /></el-icon>
       </el-button>
@@ -639,11 +710,31 @@ function onJump(): void {
   background: var(--el-bg-color);
 }
 .reader-toolbar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 20;
   display: flex;
   align-items: center;
   gap: 6px;
   padding: 8px 12px;
   border-bottom: 1px solid var(--el-border-color-lighter);
+  background: var(--el-bg-color);
+  transition: opacity 0.18s ease, visibility 0.18s;
+}
+/* 隐藏只切可见性：元素仍在布局中，栏高与渲染区尺寸都不变 */
+.chrome-hidden {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+/* 侧边面板跟随顶底栏一起收放：同样只切可见性，组件保持挂载（会话与滚动位置都不丢） */
+.reader-toc,
+.reader-bookmarks,
+.reader-ai,
+.reader-notes {
+  transition: opacity 0.18s ease, visibility 0.18s;
 }
 .reader-title {
   font-weight: 600;
@@ -699,8 +790,8 @@ function onJump(): void {
 }
 .reader-toc {
   position: absolute;
-  top: 0;
-  bottom: 0;
+  top: var(--bf-chrome-top, 49px);
+  bottom: var(--bf-chrome-bottom, 45px);
   left: 0;
   z-index: 5;
   width: 240px;
@@ -728,6 +819,23 @@ function onJump(): void {
   overflow: auto;
   padding: 12px;
   background: var(--el-fill-color-blank);
+}
+/* 正文首尾留白：与顶/底栏等高，属于滚动内容自身。
+   正文因此可以滚到栏下方，隐藏栏时被它盖住的部分即显露出来。 */
+.reader-viewport :deep(.pdf-content),
+.reader-viewport :deep(.txt-content) {
+  padding-top: var(--bf-chrome-top, 49px);
+  padding-bottom: var(--bf-chrome-bottom, 45px);
+}
+/* EPUB 的滚动发生在 epubjs 自建的 .epub-container 上，滚动条属于它。
+   若把 stage 按栏高内缩，滚动条两端会各空一节，所以 stage 铺满整屏，
+   首尾留白与左右内边距改做在容器的 padding 上——与 PDF/TXT 一样属于滚动内容自身。 */
+.reader-viewport :deep(.epub-stage) {
+  position: absolute;
+  inset: 0;
+}
+.reader-viewport :deep(.epub-container) {
+  padding: var(--bf-chrome-top, 49px) 12px var(--bf-chrome-bottom, 45px);
 }
 .reader-center {
   display: flex;
@@ -767,8 +875,8 @@ function onJump(): void {
 }
 .reader-bookmarks {
   position: absolute;
-  top: 0;
-  bottom: 0;
+  top: var(--bf-chrome-top, 49px);
+  bottom: var(--bf-chrome-bottom, 45px);
   right: 0;
   z-index: 5;
   width: 240px;
@@ -780,8 +888,8 @@ function onJump(): void {
 }
 .reader-ai {
   position: absolute;
-  top: 0;
-  bottom: 0;
+  top: var(--bf-chrome-top, 49px);
+  bottom: var(--bf-chrome-bottom, 45px);
   right: 0;
   z-index: 5;
   width: 320px;
@@ -793,9 +901,40 @@ function onJump(): void {
 .reader-ai-hidden {
   display: none;
 }
+.reader-notes {
+  position: absolute;
+  top: var(--bf-chrome-top, 49px);
+  bottom: var(--bf-chrome-bottom, 45px);
+  right: 0;
+  z-index: 5;
+  width: 340px;
+  border-left: 1px solid var(--el-border-color-lighter);
+  background: var(--el-bg-color);
+  overflow: hidden;
+  box-shadow: -2px 0 8px rgba(0, 0, 0, 0.06);
+}
+.reader-notes-hidden {
+  display: none;
+}
+/* 窄屏空间不够：面板横向铺满、纵向铺满「阅读区」，不再做部分悬浮遮挡，正文一点不露。
+   顶底栏必须留在面板之外且可点——用户要靠顶栏按钮关掉面板回头对照正文，盖住栏就没出口了。
+   故这里只补横向（纵向沿用桌面那套 --bf-chrome-top/bottom 内缩），
+   z-index 压在顶底栏（20）之下，即使栏高变量在首次量取前还是兜底值，栏也不会被盖住。 */
+.reader-shell.is-mobile .reader-ai,
+.reader-shell.is-mobile .reader-notes {
+  left: 0;
+  right: 0;
+  width: auto;
+  z-index: 15;
+  border-left: none;
+  box-shadow: none;
+}
 .capture-overlay {
   position: absolute;
-  inset: 0;
+  top: var(--bf-chrome-top, 49px);
+  bottom: var(--bf-chrome-bottom, 45px);
+  left: 0;
+  right: 0;
   z-index: 30;
   background: rgba(0, 0, 0, 0.05);
   cursor: crosshair;
@@ -803,7 +942,7 @@ function onJump(): void {
 }
 .reference-bar {
   position: absolute;
-  top: 12px;
+  top: calc(var(--bf-chrome-top, 49px) + 12px);
   left: 50%;
   transform: translateX(-50%);
   z-index: 30;
@@ -885,11 +1024,18 @@ function onJump(): void {
   text-align: center;
 }
 .reader-footer {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  z-index: 20;
   display: flex;
   align-items: center;
   gap: 8px;
   padding: 6px 12px;
   border-top: 1px solid var(--el-border-color-lighter);
+  background: var(--el-bg-color);
+  transition: opacity 0.18s ease, visibility 0.18s;
 }
 .jump-input {
   width: 90px;
@@ -908,11 +1054,5 @@ function onJump(): void {
 <style>
 .reader-settings-popover .el-button + .el-button {
   margin-left: 0;
-}
-.reader-ai-popover {
-  height: 70vh;
-  height: 70dvh;
-  padding: 0;
-  overflow: hidden;
 }
 </style>

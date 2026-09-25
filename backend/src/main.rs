@@ -1,3 +1,4 @@
+mod agent;
 mod ai;
 mod config;
 mod database;
@@ -218,6 +219,10 @@ async fn main() -> std::io::Result<()> {
         fulltext_enabled,
         Arc::clone(&ebook_scan_manager),
     ));
+    // Agent 子进程通过环回地址回调工具桥，地址要等端口确定后才能回填
+    app_state
+        .tool_bridge
+        .set_base_url(&agent::bridge::loopback_base_url(config.port));
     println!("AppState initialized");
 
     let pool_for_search = database.pool.clone();
@@ -287,6 +292,7 @@ async fn main() -> std::io::Result<()> {
         loop {
             actix_web::rt::time::sleep(Duration::from_secs(300)).await;
             cleanup_orphaned_attachments(&pool_cleanup);
+            ebook::reading_notes::cleanup_orphaned_note_assets(&pool_cleanup);
         }
     });
     println!("Attachment cleanup timer started");

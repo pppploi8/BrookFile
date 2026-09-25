@@ -26,7 +26,9 @@ A cloud storage system designed for personal/home users, an experimental project
 
 - **WebDAV Support** - Standard WebDAV protocol support, compatible with various clients
 
-- **E-book Reader** - Online reading for TXT / EPUB / PDF: bookshelf management with custom categories, four reading layouts (single/double page × scroll/paginated), font/size/theme/line-spacing settings, free bookmarks with 3-slot automatic progress tracking, and IndexedDB local caching (no re-download after first open); TXT encoding auto-detection (GBK/GB18030, etc.) with streaming chapter indexing for 100MB+ files
+- **E-book Reader** - Online reading for TXT / EPUB / PDF, with bookshelf management, bookmarks, and reading notes
+
+- **AI Assistant** - Chat with AI about the book you are reading, citing text, screenshots, or notes (requires `pi` installed on the host)
 
 ## Roadmap
 
@@ -43,6 +45,29 @@ A cloud storage system designed for personal/home users, an experimental project
 3. Open `http://<IP>:3000` in your browser and follow the prompts to initialize the system
 
 > **Other Platforms**: macOS, ARM Linux, ARM Windows, etc. should theoretically work, but the author doesn't have the corresponding devices to provide pre-built binaries. If needed, it's recommended to use AI assistance to compile on the target platform.
+
+### Linux Service Deployment (systemd)
+
+For long-running use, registering BrookFile as a systemd service is recommended. Reference unit file (adjust paths to your actual install location):
+
+```ini
+[Unit]
+Description=Brookfile Service
+After=network.target
+
+[Service]
+Type=simple
+User=root
+ExecStart=/bin/bash -lc "exec /root/brookfile/brookfile_linux_x86-64"
+WorkingDirectory=/root/brookfile
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target
+```
+
+> The `User=` field must not be omitted (`ExecStart` must likewise launch through a login shell), otherwise `pi` installed via nvm or similar will not be available.
 
 ### HTTPS Deployment (Recommended)
 

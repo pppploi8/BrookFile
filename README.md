@@ -26,7 +26,9 @@
 
 - **WebDAV支持** - 标准WebDAV协议支持，兼容各类客户端
 
-- **电子书阅读** - 支持 TXT / EPUB / PDF 三种格式在线阅读：书架管理与自定义分类、单页/双页与滚动/翻页四种阅读版式、字体字号主题行距等阅读设置、自由书签与 3 槽自动进度、IndexedDB 本地缓存（首次打开后免重新下载）；TXT 自动识别 GBK/GB18030 等编码并支持 100MB+ 大文件流式章节索引
+- **电子书阅读** - 支持 TXT / EPUB / PDF 在线阅读，含书架管理、书签与阅读笔记
+
+- **AI 助手** - 阅读时就书中内容与 AI 对话，可引用正文、截图与笔记（依赖宿主机安装 `pi`）
 
 ## 后续开发计划
 
@@ -43,6 +45,29 @@
 3. 浏览器访问 `http://<IP>:3000`，按提示完成系统初始化即可使用
 
 > **其他平台说明**：macOS、ARM Linux、ARM Windows 等平台理论上均可运行，但作者没有对应设备，无法提供预编译的二进制文件。如有需要，建议使用 AI 辅助在目标平台上自行编译。
+
+### Linux 服务部署（systemd）
+
+长期运行建议注册为 systemd 服务，参考单元文件（路径按实际安装位置调整）：
+
+```ini
+[Unit]
+Description=Brookfile Service
+After=network.target
+
+[Service]
+Type=simple
+User=root
+ExecStart=/bin/bash -lc "exec /root/brookfile/brookfile_linux_x86-64"
+WorkingDirectory=/root/brookfile
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target
+```
+
+> `User=` 字段不可省略（`ExecStart` 同时需经登录 shell 启动），否则通过 nvm 等方式安装的 `pi` 将不可用。
 
 ### HTTPS 部署（推荐）
 

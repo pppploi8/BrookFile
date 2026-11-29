@@ -6,6 +6,13 @@ const META_DIR: &str = ".brookfile";
 const META_DB: &str = "metadata.db";
 const SCHEMA_VERSION: i32 = 2;
 
+/// 自动进度槽数量：换来换去只保留最近 3 个位置，新的顶掉最旧的。
+/// 上限与校验都在这里，前端从 `progress/get` 的 `slots_total` 取值。
+pub const PROGRESS_SLOTS: i32 = 3;
+
+/// 进度槽在 `bookmark.bookmark_type` 里的前缀：与自由书签同表，靠它区分。
+const PROGRESS_TYPE_PREFIX: &str = "progress_";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EbookDbStatus {
     Ok,
@@ -20,6 +27,11 @@ pub fn ebook_meta_dir(root_path: &Path, relative_ebook_path: &str) -> PathBuf {
 
 pub fn ebook_meta_db_path(root_path: &Path, relative_ebook_path: &str) -> PathBuf {
     ebook_meta_dir(root_path, relative_ebook_path).join(META_DB)
+}
+
+/// TXT 转码缓存文件名：一本书一份，由 book_id 决定。
+pub fn txt_cache_file_name(book_id: &str) -> String {
+    format!("{}.txt", book_id)
 }
 
 pub fn init_ebook_metadata_db(root_path: &Path, relative_ebook_path: &str) -> Result<(), String> {
@@ -62,6 +74,7 @@ pub fn init_ebook_metadata_db(root_path: &Path, relative_ebook_path: &str) -> Re
              chapter_no INTEGER NOT NULL, \
              title TEXT, \
              location TEXT NOT NULL, \
+             hard_split INTEGER NOT NULL DEFAULT 1, \
              PRIMARY KEY(book_id, chapter_no)\
          ); \
          CREATE TABLE IF NOT EXISTS bookmark (\
@@ -90,6 +103,7 @@ pub fn init_ebook_metadata_db(root_path: &Path, relative_ebook_path: &str) -> Re
     }
 
     add_missing_columns(&conn)?;
+    add_missing_chapter_columns(&conn)?;
     Ok(())
 }
 
@@ -106,6 +120,7 @@ fn migrate_incremental(conn: &rusqlite::Connection, from: i32) -> Result<(), Str
                  chapter_no INTEGER NOT NULL, \
                  title TEXT, \
                  location TEXT NOT NULL, \
+                 hard_split INTEGER NOT NULL DEFAULT 1, \
                  PRIMARY KEY(book_id, chapter_no)\
              ); \
              CREATE TABLE IF NOT EXISTS bookmark (\
@@ -144,6 +159,25 @@ fn add_missing_columns(conn: &rusqlite::Connection) -> Result<(), String> {
             let alter_sql = format!("ALTER TABLE books ADD COLUMN {} {}", col, col_type);
             let _ = conn.execute(&alter_sql, []);
         }
+    }
+    Ok(())
+}
+
+/// chapter_index 的列迁移：存量库没有 hard_split，补一列并默认按「硬切」处理
+/// （旧数据的标题来源已无从判断，宁可少念一次标题，也不假装它是真章节）。
+fn add_missing_chapter_columns(conn: &rusqlite::Connection) -> Result<(), String> {
+    let count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('chapter_index') WHERE name='hard_split'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    if count == 0 {
+        let _ = conn.execute(
+            "ALTER TABLE chapter_index ADD COLUMN hard_split INTEGER NOT NULL DEFAULT 1",
+            [],
+        );
     }
     Ok(())
 }
@@ -214,6 +248,8 @@ pub struct ChapterRecord {
     pub chapter_no: i64,
     pub title: Option<String>,
     pub location: String,
+    /// 标题是按字数硬切出来的（没识别到章节），只作界面标识
+    pub hard_split: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -237,6 +273,9 @@ impl EbookDb {
         let db_path = ebook_meta_db_path(root_path, ebook_path);
         let conn = rusqlite::Connection::open(&db_path)
             .map_err(|e| format!("open ebook db: {}", e))?;
+        // 旧库在这里补列：init 只在库不存在时跑，已存在的库不会经过它
+        let _ = add_missing_columns(&conn);
+        let _ = add_missing_chapter_columns(&conn);
         Ok(EbookDb { conn })
     }
 
@@ -502,7 +541,7 @@ impl EbookDb {
     pub fn list_chapters(&self, book_id: &str) -> Result<Vec<ChapterRecord>, String> {
         let mut stmt = self.conn
             .prepare(
-                "SELECT chapter_no, title, location \
+                "SELECT chapter_no, title, location, hard_split \
                  FROM chapter_index WHERE book_id = ?1 ORDER BY chapter_no ASC",
             )
             .map_err(|e| e.to_string())?;
@@ -513,6 +552,7 @@ impl EbookDb {
                     chapter_no: row.get(0)?,
                     title: row.get(1)?,
                     location: row.get(2)?,
+                    hard_split: row.get::<_, i64>(3)? != 0,
                 })
             })
             .map_err(|e| e.to_string())?;
@@ -520,7 +560,12 @@ impl EbookDb {
         rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
     }
 
-    pub fn replace_chapters(&self, book_id: &str, chapters: &[(Option<String>, String)]) -> Result<(), String> {
+    pub fn replace_chapters(
+        &self,
+        book_id: &str,
+        chapters: &[(Option<String>, String)],
+        hard_split: bool,
+    ) -> Result<(), String> {
         self.conn
             .execute("DELETE FROM chapter_index WHERE book_id = ?1", params![book_id])
             .map_err(|e| e.to_string())?;
@@ -528,8 +573,9 @@ impl EbookDb {
         for (i, (title, location)) in chapters.iter().enumerate() {
             self.conn
                 .execute(
-                    "INSERT INTO chapter_index (book_id, chapter_no, title, location) VALUES (?1, ?2, ?3, ?4)",
-                    params![book_id, i as i64 + 1, title, location],
+                    "INSERT INTO chapter_index (book_id, chapter_no, title, location, hard_split) \
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![book_id, i as i64 + 1, title, location, if hard_split { 1 } else { 0 }],
                 )
                 .map_err(|e| e.to_string())?;
         }
@@ -589,7 +635,7 @@ impl EbookDb {
         content_coord: &str,
         summary: Option<&str>,
     ) -> Result<(), String> {
-        let bookmark_type = format!("progress_{}", slot);
+        let bookmark_type = format!("{}{}", PROGRESS_TYPE_PREFIX, slot);
         let existing: Option<String> = self.conn
             .query_row(
                 "SELECT id FROM bookmark WHERE book_id = ?1 AND bookmark_type = ?2",
@@ -625,16 +671,16 @@ impl EbookDb {
         let mut stmt = self.conn
             .prepare(
                 "SELECT bookmark_type, content_coord, summary, updated_at \
-                 FROM bookmark WHERE book_id = ?1 AND bookmark_type LIKE 'progress_%' \
+                 FROM bookmark WHERE book_id = ?1 AND bookmark_type LIKE ?2 \
                  ORDER BY updated_at DESC",
             )
             .map_err(|e| e.to_string())?;
 
         let rows = stmt
-            .query_map(params![book_id], |row| {
+            .query_map(params![book_id, format!("{}%", PROGRESS_TYPE_PREFIX)], |row| {
                 let bt: String = row.get(0)?;
                 let slot: i64 = bt
-                    .strip_prefix("progress_")
+                    .strip_prefix(PROGRESS_TYPE_PREFIX)
                     .and_then(|s| s.parse().ok())
                     .unwrap_or(0);
                 Ok(ProgressRecord {

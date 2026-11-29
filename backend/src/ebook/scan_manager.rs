@@ -2,12 +2,12 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::sync::atomic::{AtomicU64, AtomicBool, Ordering};
-use std::io::Read;
 
-use crate::ebook::ebook_db::EbookDb;
+use crate::ebook::ebook_db::{EbookDb, txt_cache_file_name};
 use crate::ebook::txt_parser;
 use crate::ebook::epub_parser;
 use crate::ebook::pdf_parser;
+use crate::ebook::util::file_hash_and_size;
 
 pub struct ScanTask {
     pub total: AtomicU64,
@@ -120,7 +120,7 @@ fn process_single_book(
     let db = EbookDb::open(Path::new(root_path), ebook_path)?;
     db.update_book_scan_status(book_id, "scanning")?;
 
-    let (sha256, file_size) = compute_file_hash_and_size(file_path)?;
+    let (sha256, file_size) = file_hash_and_size(file_path)?;
 
     let previews_dir = data_dir.join("previews");
     let cache_dir = data_dir.join("cache");
@@ -130,12 +130,12 @@ fn process_single_book(
     match format {
         "txt" => {
             let encoding = txt_parser::detect_encoding(file_path)?;
-            let cache_filename = format!("{}.txt", book_id);
+            let cache_filename = txt_cache_file_name(book_id);
             let cache_path = cache_dir.join(&cache_filename);
             let total_chars = txt_parser::transcode_to_utf8(file_path, &encoding, &cache_path)?;
 
             let utf8_content = std::fs::read_to_string(&cache_path).map_err(|e| e.to_string())?;
-            let chapters = txt_parser::split_chapters(&utf8_content);
+            let (chapters, hard_split) = txt_parser::split_chapters(&utf8_content);
             let chapter_data: Vec<(Option<String>, String)> = chapters
                 .iter()
                 .map(|(title, offset)| (title.clone(), offset.to_string()))
@@ -159,7 +159,7 @@ fn process_single_book(
                 Some(&encoding),
                 Some(&cache_filename),
             )?;
-            db.replace_chapters(book_id, &chapter_data)?;
+            db.replace_chapters(book_id, &chapter_data, hard_split)?;
 
             let _ = total_chars;
         }
@@ -188,14 +188,10 @@ fn process_single_book(
                 None,
                 None,
             )?;
-            db.replace_chapters(book_id, &chapter_data)?;
+            db.replace_chapters(book_id, &chapter_data, false)?;
         }
         "pdf" => {
             let result = pdf_parser::parse_pdf(file_path)?;
-            let chapter_data: Vec<(Option<String>, String)> = result.chapters
-                .iter()
-                .map(|(title, page)| (title.clone(), page.clone()))
-                .collect();
 
             // PDF 封面由前端渲染首页后上传（/api/ebook/shelf/cover），
             // 后端不生成预览图，cover_path 置空，has_preview=false。
@@ -209,7 +205,9 @@ fn process_single_book(
                 None,
                 None,
             )?;
-            db.replace_chapters(book_id, &chapter_data)?;
+            // PDF 没有章节索引：
+            // 这里清掉历史版本按文件内容猜出来的分组。
+            db.replace_chapters(book_id, &[], false)?;
         }
         _ => {
             db.update_book_scan_status(book_id, "failed")?;
@@ -218,28 +216,6 @@ fn process_single_book(
     }
 
     Ok(())
-}
-
-fn compute_file_hash_and_size(file_path: &Path) -> Result<(String, i64), String> {
-    use sha2::{Sha256, Digest};
-    use std::io::BufReader;
-
-    let file = std::fs::File::open(file_path).map_err(|e| e.to_string())?;
-    let metadata = file.metadata().map_err(|e| e.to_string())?;
-    let file_size = metadata.len() as i64;
-
-    let mut reader = BufReader::new(file);
-    let mut hasher = Sha256::new();
-    let mut buffer = [0u8; 64 * 1024];
-    loop {
-        let n = reader.read(&mut buffer).map_err(|e| e.to_string())?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buffer[..n]);
-    }
-    let hash = hasher.finalize();
-    Ok((hex::encode(hash), file_size))
 }
 
 fn generate_placeholder_png(file_path: &Path, output_path: &Path) -> Result<(), String> {

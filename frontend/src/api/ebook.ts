@@ -1,4 +1,7 @@
 import { request, requestRaw, requestWithSuccess, type ApiResponse } from './system'
+import type { ChapterItem } from '@/reader/types'
+
+export type { ChapterItem }
 
 export type EbookFormat = 'txt' | 'epub' | 'pdf'
 export type ScanStatus = 'pending' | 'scanning' | 'ready' | 'failed'
@@ -47,7 +50,14 @@ export interface ShelfDuplicateBook {
 export interface ShelfAddResponse extends ApiResponse {
   added: ShelfAddedBook[]
   duplicates: ShelfDuplicateBook[]
+  /** 没能加入的书与原因（PATH_INVALID / NOT_FOUND / FORMAT_UNSUPPORTED / READ_FAILED） */
+  rejected: ShelfRejectedBook[]
   batch_id: string | null
+}
+
+export interface ShelfRejectedBook {
+  path: string
+  reason: string
 }
 
 export interface RelinkResponse extends ApiResponse {
@@ -81,18 +91,10 @@ export interface CategoryAddResponse extends ApiResponse {
   id: string
 }
 
-export interface ChapterItem {
-  chapter_no: number
-  title: string | null
-  location: string
-}
-
 export interface BookMetaResponse extends ApiResponse {
   book: ShelfBook & {
+    /** 源文件相对用户根目录的路径（用于「原文件在哪」提示） */
     source_path: string
-    txt_encoding: string | null
-    txt_cache_filename: string | null
-    preview_filename: string | null
   }
   chapters: ChapterItem[]
   source_status: SourceStatus
@@ -107,6 +109,8 @@ export interface ProgressSlot {
 
 export interface ProgressGetResponse extends ApiResponse {
   slots: ProgressSlot[]
+  /** 进度槽总数：轮转上限由后端定义，前端按这个值轮转 */
+  slots_total: number
 }
 
 export interface BookmarkItem {
@@ -235,6 +239,14 @@ export interface NoteReadResponse extends ApiResponse {
 }
 
 export interface NoteNameResponse extends ApiResponse {
+  /** 文件名（带 .md），后续接口都用它 */
+  name: string
+  /** 界面用的标题（后端已剥掉 .md） */
+  title: string
+}
+
+export interface NoteAssetResponse extends ApiResponse {
+  /** 资产名 `{sha256 前 16 位}.{ext}`，正文里以 `assets/{名}` 引用 */
   name: string
 }
 
@@ -258,11 +270,11 @@ export async function ebookNoteDelete(bookId: string, name: string): Promise<Api
   return requestWithSuccess({ method: 'POST', url: '/ebook/note/delete', data: { book_id: bookId, name } })
 }
 
-export async function ebookNoteAssetUpload(bookId: string, blob: Blob, fileName: string): Promise<NoteNameResponse> {
+export async function ebookNoteAssetUpload(bookId: string, blob: Blob, fileName: string): Promise<NoteAssetResponse> {
   const formData = new FormData()
   formData.append('book_id', bookId)
   formData.append('file', blob, fileName)
-  return requestWithSuccess<NoteNameResponse>({
+  return requestWithSuccess<NoteAssetResponse>({
     method: 'POST',
     url: '/ebook/note/asset/upload',
     data: formData,

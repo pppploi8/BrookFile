@@ -19,6 +19,15 @@ pub fn internal_error_response(api_path: &str, message: &str) -> HttpResponse {
     })
 }
 
+/// 业务失败：HTTP 200 + `fail_code`（与未登录、参数错误同一套约定）。
+/// 各模块的错误码不同，但响应外壳只有这一个形状。
+pub fn fail_response(code: &str) -> HttpResponse {
+    HttpResponse::Ok().json(ApiResponse {
+        success: false,
+        fail_code: Some(code.to_string()),
+    })
+}
+
 pub fn get_current_user_id(http_req: &HttpRequest, app_state: &web::Data<AppState>) -> Result<String, HttpResponse> {
     let session_id = match get_session_id(http_req) {
         Some(id) => id,

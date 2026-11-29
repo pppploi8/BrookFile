@@ -134,6 +134,9 @@
   "duplicates": [
     { "path": "books/example.txt", "title": "example" }
   ],
+  "rejected": [
+    { "path": "books/notes.docx", "reason": "FORMAT_UNSUPPORTED" }
+  ],
   "batch_id": "uuid"
 }
 ```
@@ -142,7 +145,10 @@
 |-----|------|------|
 | added | array | 新增的书籍列表 |
 | duplicates | array | 重复被跳过的书籍列表 |
+| rejected | array | 没能加入的书与原因；支持的格式由后端判定，前端不维护扩展名白名单 |
 | batch_id | string\|null | 元数据扫描批次ID，用于查询进度 |
+
+`rejected[].reason` 取值：`PATH_INVALID`、`NOT_FOUND`、`FORMAT_UNSUPPORTED`、`READ_FAILED`。
 
 ## 5. 移除书架
 
@@ -299,11 +305,18 @@
   "success": true,
   "book": { ... },
   "chapters": [
-    { "chapter_no": 0, "title": "第一章", "location": "0" }
+    { "chapter_no": 1, "title": "第一章 牢狱之灾", "location": "0", "hard_split": false }
   ],
   "source_status": "ok"
 }
 ```
+
+`hard_split` 表示章节标题是否为「按字数硬切」的产物：TXT 没有识别到任何章节标记时，
+后端每 6000 字切一段，标题写成 `段落 1-6000` / `全文`，并把这个标记置为 `true`。
+这种标题只作界面标识。存量库没有这一列时按 `true` 处理（一律视为硬切）。
+
+`chapters` 只对 TXT / EPUB 有意义（`location` 是 TXT 的字符偏移或 EPUB 的 spine id）。
+**PDF 没有章节索引**：阅读器页码由 pdf.js 提供，这里返回空数组。
 
 | source_status 值 | 说明 |
 |-----------------|------|
@@ -372,9 +385,13 @@
       "summary": "位置摘要",
       "updated_at": "2026-01-15T10:30:00"
     }
-  ]
+  ],
+  "slots_total": 3
 }
 ```
+
+`slots` 已按 `updated_at` 倒序（第一条即最新位置）；`slots_total` 是进度槽总数，
+轮转上限由后端定义，前端按这个值轮转。
 
 ## 14. 书签管理
 
@@ -472,7 +489,7 @@
 
 **请求参数**：`{ "book_id": "uuid", "name": "人物关系" }`
 
-**返回值**：`{ "success": true, "name": "人物关系.md" }`
+**返回值**：`{ "success": true, "name": "人物关系.md", "title": "人物关系" }`
 
 ### 15.4 重命名笔记
 
@@ -482,7 +499,7 @@
 
 **请求参数**：`{ "book_id": "uuid", "name": "人物关系.md", "new_name": "人物" }`
 
-**返回值**：`{ "success": true, "name": "人物.md" }`
+**返回值**：`{ "success": true, "name": "人物.md", "title": "人物" }`
 
 ### 15.5 删除笔记
 
@@ -537,4 +554,3 @@
 无引用的截图由后台线程回收：挂在既有的 300s 定时器上，扫各书 `notes/{book_id}/` 下所有 `.md`
 收集 `assets/{名}` 引用，删除「未被引用且修改时间早于 24 小时」的文件（物理删除、不进回收站，
 宽限期覆盖"上传成功 → 正文落盘"窗口与"误删后立刻从回收站恢复"）。
-

@@ -1,6 +1,9 @@
 import { reactive } from 'vue'
+import { chapterLabel } from '../chapters'
+import { chapterCoord, parseCoord } from '../coord'
 import { removeBookmarkSynced, toggleBookmarkSynced } from '../persistence'
 import type {
+  ChapterItem,
   EngineOptions,
   PageLayout,
   PageTurnMode,
@@ -44,13 +47,6 @@ const THEMES = [
 
 // 字体设置下拉的可选字号（px）。
 const FONT_SIZES = [14, 16, 18, 20, 22, 24, 28, 32]
-
-// 后端提供的章节索引项（与 EngineOptions.chapters 同构）。
-interface TxtChapter {
-  chapter_no: number
-  title: string | null
-  location: string
-}
 
 interface PageMetrics {
   pageW: number
@@ -98,7 +94,7 @@ export class TxtEngine implements ReaderEngine {
 
   private opts: EngineOptions
   private text = ''
-  private chapters: TxtChapter[] = []
+  private chapters: ChapterItem[] = []
   // 各章起始字符偏移（与 chapters 一一对应，首章强制为 0）。
   private chapterStarts: number[] = []
   // 各章正文起点（跳过与标题重复的原始标题行）；章节边界仍以 chapterStarts 为准。
@@ -230,8 +226,10 @@ export class TxtEngine implements ReaderEngine {
 
   // 将后端章节按 chapter_no 排序，解析 location 为字符偏移并保证单调递增、
   // 首章从 0 开始（避免丢失正文前的内容）。无章节时退化为单章覆盖全文。
-  private normalizeChapters(input: TxtChapter[] | undefined): void {
-    const list = input && input.length > 0 ? input.slice() : [{ chapter_no: 1, title: null, location: '0' }]
+  private normalizeChapters(input: ChapterItem[] | undefined): void {
+    const list = input && input.length > 0
+      ? input.slice()
+      : [{ chapter_no: 1, title: null, location: '0', hard_split: true }]
     list.sort((a, b) => a.chapter_no - b.chapter_no)
     this.chapters = list
     this.chapterStarts = []
@@ -280,8 +278,7 @@ export class TxtEngine implements ReaderEngine {
   private chapterLabel(ci: number): string {
     const ch = this.chapters[ci]
     if (!ch) return ''
-    const t = ch.title?.trim()
-    return t ? t : `Chapter ${ch.chapter_no}`
+    return chapterLabel(ch.title, ch.chapter_no)
   }
 
   private buildToc(): void {
@@ -1132,18 +1129,16 @@ export class TxtEngine implements ReaderEngine {
     const ci = Math.min(this.currentChapter, this.chapters.length - 1)
     const no = this.chapters[ci]?.chapter_no ?? ci + 1
     const rel = Math.max(0, this.currentOffset - (this.bodyStarts[ci] ?? 0))
-    return `${no}:${rel}`
+    return chapterCoord(no, rel)
   }
 
-  // 解析 "chapterNo:charOffset" 或单独章节号 → { 章节下标, 章内相对偏移 }。
-  private parseCoord(coord: string): { ci: number; rel: number } | null {
-    const sep = coord.indexOf(':')
-    const no = parseInt(sep >= 0 ? coord.slice(0, sep) : coord, 10)
-    if (isNaN(no)) return null
-    const ci = this.chapterIndexByNo(no)
+  // 坐标 → { 章节下标, 章内相对偏移 }。拆串规则见 ../coord，这里只做章节号到下标的映射。
+  private parseChapterCoord(coord: string): { ci: number; rel: number } | null {
+    const parsed = parseCoord(coord)
+    if (!parsed) return null
+    const ci = this.chapterIndexByNo(parsed.head)
     if (ci < 0) return null
-    const rel = sep >= 0 ? parseInt(coord.slice(sep + 1), 10) : 0
-    return { ci, rel: isNaN(rel) ? 0 : Math.max(0, rel) }
+    return { ci, rel: Math.max(0, Math.trunc(parsed.tail ?? 0)) }
   }
 
   goPrev(): void {
@@ -1172,21 +1167,17 @@ export class TxtEngine implements ReaderEngine {
 
   // 解析用户输入并定位（不发位置事件，由公开导航方法决定上报语义）。
   private navigateToCoord(input: string, smooth: boolean): boolean {
-    const s = input.trim()
-    if (!s) return false
-    const sep = s.indexOf(':')
-    const head = sep >= 0 ? s.slice(0, sep) : s
-    const off = sep >= 0 ? parseInt(s.slice(sep + 1), 10) : NaN
-    const no = parseInt(head, 10)
-    if (isNaN(no)) return false
-    const ci = this.chapterIndexByNo(no)
+    const parsed = parseCoord(input)
+    if (!parsed) return false
+    const ci = this.chapterIndexByNo(parsed.head)
     if (ci < 0) return false
+    const off = Math.max(0, Math.trunc(parsed.tail ?? 0))
     if (this.turnMode === 'paginated') {
-      this.showPage(ci, this.columnForOffset(ci, isNaN(off) ? 0 : off))
+      this.showPage(ci, this.columnForOffset(ci, off))
       return true
     }
     if (this.isScrollDouble()) {
-      const col = this.columnForOffset(ci, isNaN(off) ? 0 : off)
+      const col = this.columnForOffset(ci, off)
       this.scrollToSpread(this.slabIndexForPos(ci, col), smooth)
       return true
     }
@@ -1238,8 +1229,8 @@ export class TxtEngine implements ReaderEngine {
 
   // 判断已有书签是否位于当前阅读位置：同章节内按页列（或滚动单页整章）比较。
   private sameBookmarkCoord(b: ReaderBookmark, coord: string): boolean {
-    const a = this.parseCoord(String(b.location))
-    const c = this.parseCoord(coord)
+    const a = this.parseChapterCoord(String(b.location))
+    const c = this.parseChapterCoord(coord)
     if (!a || !c) return !!a && !!c && String(b.location) === coord
     if (a.ci !== c.ci) return false
     if (this.turnMode === 'scroll' && this.layout === 'single') return true
@@ -1276,7 +1267,7 @@ export class TxtEngine implements ReaderEngine {
     }
     const token = this.bookmarkToken()
     this.state.bookmarked = this.state.bookmarks.some((b) => {
-      const parsed = this.parseCoord(String(b.location))
+      const parsed = this.parseChapterCoord(String(b.location))
       if (!parsed || parsed.ci !== token.ch) return false
       if (this.turnMode === 'scroll' && this.layout === 'single') return true
       return this.columnForOffset(parsed.ci, parsed.rel) === token.col

@@ -147,7 +147,7 @@
             v-for="entry in pickerEntries"
             :key="entry.name"
             class="picker-entry"
-            :class="{ disabled: entry.file_type !== 'directory' && (pickerMode === 'dir' || !fileFormat(entry.name)) }"
+            :class="{ disabled: entry.file_type !== 'directory' && pickerMode === 'dir' }"
             @click="handlePickerEntry(entry)"
           >
             <el-icon class="picker-icon" :class="{ 'is-folder': entry.file_type === 'directory' }">
@@ -306,6 +306,7 @@ import { useUserStore } from '@/stores/user'
 import {
   ebookPreviewGet,
   ebookBookDownload,
+  ebookBookMeta,
   ebookShelfCover,
   type ShelfBook,
   type ShelfCategory,
@@ -315,7 +316,8 @@ import {
 import { renderPdfFirstPageCover } from '@/utils/pdfCover'
 import { browseFiles, type FileItem } from '@/api/system'
 import { formatFileSize } from '@/utils/format'
-import { downloadWithProgress, getCachedBookData, cacheBookData, isBookCached } from '@/utils/ebookCache'
+import { getCachedBookData, isBookCached } from '@/utils/ebookCache'
+import { openBook } from '@/reader/openBook'
 
 const { t } = useI18n()
 const router = useRouter()
@@ -342,7 +344,7 @@ const filteredBooks = computed(() => {
   } else if (activeCategory.value !== 'all') {
     list = list.filter(b => b.category_id === activeCategory.value)
   }
-  return [...list].sort((a, b) => b.added_at.localeCompare(a.added_at))
+  return [...list]
 })
 
 const currentFilterName = computed(() => {
@@ -386,21 +388,47 @@ function blobToDataUrl(blob: Blob): Promise<string> {
   })
 }
 
-// 用 pdf.js 在浏览器端渲染 PDF 首页为压缩 JPEG，并上传给后端作为封面。
-async function generateAndUploadCover(book: ShelfBook) {
-  if (book.format !== 'pdf' || book.has_preview) return
+// 封面数据优先用已下载的本地缓存：为了封面再把整本书下一遍既慢又占内存。
+async function coverSource(book: ShelfBook): Promise<ArrayBuffer | null> {
   try {
-    const buf = await ebookBookDownload(book.id)
-    const blob = await renderPdfFirstPageCover(buf)
-    if (!blob) return
-    const dataUrl = await blobToDataUrl(blob)
-    const res = await ebookShelfCover(book.id, dataUrl)
-    if (res.success) {
-      book.has_preview = true
-      await ensurePreview(book)
+    const meta = await ebookBookMeta(book.id)
+    if (meta.success && meta.source_status === 'ok') {
+      const cached = await getCachedBookData(book.id, meta.book.sha256)
+      if (cached) return cached
     }
   } catch {
-    // 封面生成为尽力而为，失败不影响阅读
+    // 拿不到元数据就退回直接下载
+  }
+  try {
+    return await ebookBookDownload(book.id)
+  } catch {
+    return null
+  }
+}
+
+// 用 pdf.js 在浏览器端渲染 PDF 首页为压缩 JPEG，并上传给后端作为封面。
+// 失败重试：刚打开过阅读器时 worker/内存可能正忙，一次失败不代表这本没有封面。
+async function generateAndUploadCover(book: ShelfBook) {
+  if (book.format !== 'pdf' || book.has_preview) return
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const buf = await coverSource(book)
+      if (!buf) return
+      const blob = await renderPdfFirstPageCover(buf)
+      if (!blob) throw new Error('RENDER_FAILED')
+      const dataUrl = await blobToDataUrl(blob)
+      const res = await ebookShelfCover(book.id, dataUrl)
+      if (!res.success) throw new Error(res.fail_code ?? 'UPLOAD_FAILED')
+      book.has_preview = true
+      await ensurePreview(book)
+      return
+    } catch (e) {
+      if (attempt === 2) {
+        console.warn('[ebook] 封面生成失败，下次进书架再试', book.title, e)
+        return
+      }
+      await new Promise((r) => window.setTimeout(r, 1500 * (attempt + 1)))
+    }
   }
 }
 
@@ -453,14 +481,6 @@ watch(books, (newBooks) => {
   }
 })
 
-const fileFormat = (name: string): EbookFormat | null => {
-  const dot = name.lastIndexOf('.')
-  if (dot < 0) return null
-  const ext = name.slice(dot + 1).toLowerCase()
-  if (ext === 'txt' || ext === 'epub' || ext === 'pdf') return ext
-  return null
-}
-
 const progressLabels = reactive(new Map<string, string>())
 
 // 已查询过进度的书籍（无记录的书据此显示「尚未阅读」，查询中留空占位）。
@@ -479,8 +499,7 @@ async function loadProgressLabels(ids: string[]) {
       const resp = await ebookStore.getProgress(id)
       if (!resp.success) return
       progressLoaded.add(id)
-      if (resp.slots.length === 0) return
-      const latest = [...resp.slots].sort((a, b) => b.updated_at.localeCompare(a.updated_at))[0]
+      const latest = resp.slots[0]
       if (latest?.summary) progressLabels.set(id, latest.summary)
     } catch {
       // progress is optional
@@ -609,7 +628,6 @@ const handlePickerEntry = (entry: FileItem) => {
   }
   if (entry.file_type !== 'file') return
   if (pickerMode.value === 'dir') return
-  if (!fileFormat(entry.name)) return
   const full = pickerPath.value ? `${pickerPath.value}/${entry.name}` : entry.name
   pickerVisible.value = false
   pickerCallback?.(full)
@@ -631,6 +649,9 @@ const handleAddCommand = (cmd: string) => {
         } else if (resp.added.length > 0) {
           const first = resp.added[0]
           if (first) ElMessage.success({ __key: 'ebook.bookAdded', __params: { title: first.title } })
+        } else if (resp.rejected.length > 0) {
+          // 格式是否可读由后端判定，这里只转述结果
+          ElMessage.warning({ __key: 'ebook.fileUnsupported' })
         }
         if (resp.batch_id) {
           await ebookStore.waitForScan(resp.batch_id)
@@ -699,19 +720,6 @@ async function startScan(dir: string) {
   }
 }
 
-async function pollScan(batchId: string) {
-  const deadline = Date.now() + 120000
-  for (;;) {
-    const p = await ebookStore.getScanProgress(batchId)
-    scanCompleted.value = p.completed
-    scanTotal.value = p.total
-    scanCurrent.value = p.current_book ?? ''
-    if (!p.is_running) return
-    if (Date.now() > deadline) return
-    await new Promise(r => setTimeout(r, 500))
-  }
-}
-
 async function handleImport() {
   const selected = discovered.value.filter(i => i.checked)
   scanPhase.value = 'import'
@@ -725,8 +733,18 @@ async function handleImport() {
     const resp = await ebookStore.addBooks(selected.map(i => ({ path: i.path })))
     scanAddedCount.value = resp.added.length
     scanDuplicates.value = resp.duplicates.length
+    if (resp.rejected.length > 0) {
+      ElMessage.warning({
+        __key: 'ebook.importRejected',
+        __params: { count: resp.rejected.length },
+      })
+    }
     if (resp.batch_id) {
-      await pollScan(resp.batch_id)
+      await ebookStore.waitForScan(resp.batch_id, (p) => {
+        scanCompleted.value = p.completed
+        scanTotal.value = p.total
+        scanCurrent.value = p.current_book ?? ''
+      })
     }
     scanRunning.value = false
     await ebookStore.loadShelf()
@@ -753,32 +771,6 @@ const downloadPercent = computed(() => {
   return Math.min(100, Math.round((downloadLoaded.value / downloadTotal.value) * 100))
 })
 
-async function startDownload(book: ShelfBook) {
-  downloadBook.value = book
-  downloadLoaded.value = 0
-  downloadTotal.value = book.file_size
-  downloadVisible.value = true
-  downloadAbort = new AbortController()
-  try {
-    const data = await downloadWithProgress(book.id, (loaded, total) => {
-      downloadLoaded.value = loaded
-      if (total > 0) downloadTotal.value = total
-    }, downloadAbort.signal)
-    await cacheBookData(book.id, book.sha256, data)
-    ebookStore.setCached(book.id, true)
-    downloadVisible.value = false
-    ElMessage.success({ __key: 'ebook.downloadDone' })
-    router.push(`/ebooks/read/${book.id}`)
-  } catch {
-    downloadVisible.value = false
-    if (!downloadAbort?.signal.aborted) {
-      ElMessage.error({ __key: 'errors.NETWORK_ERROR' })
-    }
-  } finally {
-    downloadAbort = null
-  }
-}
-
 const cancelDownload = () => {
   downloadAbort?.abort()
   downloadVisible.value = false
@@ -787,31 +779,55 @@ const cancelDownload = () => {
 const exceptionVisible = ref(false)
 const exceptionState = ref<{ sourceStatus: SourceStatus; title: string; sourcePath: string; bookId: string } | null>(null)
 
+// 打开书籍与阅读页走同一条路径（openBook）：这里只负责把结果画成对话框或进度条
 async function handleOpenBook(book: ShelfBook) {
   if (book.scan_status === 'pending' || book.scan_status === 'scanning') {
     ElMessage.info({ __key: 'ebook.scanningMeta' })
     return
   }
+  downloadBook.value = book
+  downloadLoaded.value = 0
+  downloadTotal.value = book.file_size
+  downloadAbort = new AbortController()
+  let downloaded = false
   try {
-    const meta = await ebookStore.getBookMeta(book.id)
-    if (meta.source_status === 'file_not_found' || meta.source_status === 'content_changed') {
+    const result = await openBook(book.id, {
+      signal: downloadAbort.signal,
+      onDownloadStart: () => {
+        downloaded = true
+        downloadVisible.value = true
+      },
+      onProgress: (loaded, total) => {
+        downloadLoaded.value = loaded
+        if (total > 0) downloadTotal.value = total
+      },
+    })
+    downloadVisible.value = false
+    if (result.kind === 'source') {
       exceptionState.value = {
-        sourceStatus: meta.source_status,
-        title: book.title,
-        sourcePath: meta.book.source_path,
+        sourceStatus: result.status,
+        title: result.meta.book.title,
+        sourcePath: result.meta.book.source_path,
         bookId: book.id,
       }
       exceptionVisible.value = true
       return
     }
-    const cached = await getCachedBookData(book.id, book.sha256)
-    if (cached) {
-      router.push(`/ebooks/read/${book.id}`)
+    if (result.kind === 'failed') {
+      ElMessage.error(t('errors.' + result.code))
       return
     }
-    startDownload(book)
+    ebookStore.setCached(book.id, true)
+    // 真正下载过才提示；缓存命中的直接进阅读器
+    if (downloaded) ElMessage.success({ __key: 'ebook.downloadDone' })
+    router.push(`/ebooks/read/${book.id}`)
   } catch {
-    // error already reported
+    downloadVisible.value = false
+    if (!downloadAbort?.signal.aborted) {
+      ElMessage.error({ __key: 'errors.NETWORK_ERROR' })
+    }
+  } finally {
+    downloadAbort = null
   }
 }
 

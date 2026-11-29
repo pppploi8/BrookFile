@@ -1,11 +1,10 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, shallowRef } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { ArrowLeft, ArrowRight, List, FullScreen, Loading, Setting, CollectionTag, Close, ChatDotRound, Notebook } from '@element-plus/icons-vue'
+import { ArrowLeft, ArrowRight, List, FullScreen, Loading, Setting, CollectionTag, Close, Notebook } from '@element-plus/icons-vue'
 import { ElMessage } from '@/utils/message'
 import { createEngine } from '@/reader/engines'
 import { ProgressTracker } from '@/reader/persistence'
-import AiAssistantPanel from './AiAssistantPanel.vue'
 import ReadingNotesPanel from './ReadingNotesPanel.vue'
 import type { BookFormat, PageLayout, PageTurnMode, ReaderBookmark, ReaderEngine, TocItem } from '@/reader/types'
 import type { ChapterItem } from '@/api/ebook'
@@ -28,7 +27,6 @@ const engine = shallowRef<ReaderEngine>()
 
 const tocOpen = ref(false)
 const bookmarksOpen = ref(false)
-const aiOpen = ref(false)
 const notesOpen = ref(false)
 const settingsOpen = ref(false)
 const isMobile = ref(false)
@@ -50,6 +48,10 @@ function measureChrome(): void {
   if (toolbarEl.value) chromeTop.value = toolbarEl.value.offsetHeight
   if (footerEl.value) chromeBottom.value = footerEl.value.offsetHeight
 }
+
+// PDF 才有「页」：页图、页内位图、按框裁切、框选截图都依赖它。
+// 判断集中在这里，下面按 kind 分支时不再逐个写 format === 'pdf'。
+const pdfPages = computed(() => props.format === 'pdf')
 
 const state = computed(() => engine.value?.state)
 const actions = computed(() => engine.value?.actions ?? [])
@@ -106,12 +108,13 @@ function onResize(): void {
 async function initPersistence(eng: ReaderEngine): Promise<void> {
   tracker = new ProgressTracker(
     () => eng.getContentCoord(),
-    (slot, coord) => {
+    (slot, coord, label) => {
+      const text = label || eng.state.locationLabel || coord
       recentSlots.value = [
-        { slot, coord, label: eng.state.locationLabel || coord },
+        { slot, coord, label: text },
         ...recentSlots.value.filter((s) => s.slot !== slot),
       ]
-      return ebookStore.saveProgress(props.bookId, slot, coord, eng.state.locationLabel || null)
+      return ebookStore.saveProgress(props.bookId, slot, coord, label || eng.state.locationLabel || null)
     },
   )
   try {
@@ -128,10 +131,13 @@ async function initPersistence(eng: ReaderEngine): Promise<void> {
       }))
     }
     if (prog.success) {
-      recentSlots.value = [...prog.slots]
-        .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
-        .map((s) => ({ slot: s.slot, coord: s.content_coord, label: s.summary ?? s.content_coord }))
-      const coord = tracker.applyLoadedSlots(prog.slots)
+      // 「最近位置」按后端顺序（updated_at DESC）展示，最新的一条就是恢复点
+      recentSlots.value = prog.slots.map((s) => ({
+        slot: s.slot,
+        coord: s.content_coord,
+        label: s.summary ?? s.content_coord,
+      }))
+      const coord = tracker.applyLoadedSlots(prog)
       if (coord) eng.goToContentCoord(coord)
     }
   } catch {
@@ -178,7 +184,7 @@ onUnmounted(() => {
 // 点目录项收起目录），Vue 在「监听器执行完的微任务检查点」就把被点元素所在的子树 patch 掉了，
 // 事件冒泡到这里时 target 已脱离文档树——closest 上溯不到面板，会被误判成「点了空白」。
 // composedPath 在派发时就已固定，不受之后 DOM 变更影响。
-const PANEL_SELECTOR = '.reader-toc, .reader-bookmarks, .reader-ai, .reader-notes, .reference-bar'
+const PANEL_SELECTOR = '.reader-toc, .reader-bookmarks, .reader-notes, .reference-bar'
 function hitPanel(e: MouseEvent): boolean {
   return e.composedPath().some((node) => node instanceof Element && node.matches(PANEL_SELECTOR))
 }
@@ -203,21 +209,14 @@ function onBookmarkToggle(): void {
 }
 function toggleBookmarks(): void {
   bookmarksOpen.value = !bookmarksOpen.value
-  aiOpen.value = false
-  notesOpen.value = false
-}
-function toggleAi(): void {
-  aiOpen.value = !aiOpen.value
-  bookmarksOpen.value = false
   notesOpen.value = false
 }
 function toggleNotes(): void {
   notesOpen.value = !notesOpen.value
   bookmarksOpen.value = false
-  aiOpen.value = false
 }
 
-// —— 截图/AI 引用 —— 由 AI 侧边栏触发
+// —— 截图/引用 —— 由笔记面板触发
 // PDF：覆盖阅读区拖拽框选，截取 pdf.js 画布对应区域返回 dataURL
 // EPUB/TXT：进入文本选择模式，返回用户选中的引用文本
 const captureActive = ref(false)
@@ -248,7 +247,7 @@ function selectionText(): string {
 function requestCapture(): Promise<string | null> {
   return new Promise<string | null>((resolve) => {
     captureResolve = resolve
-    if (props.format === 'pdf') {
+    if (pdfPages.value) {
       captureActive.value = true
     } else {
       referencing.value = true
@@ -270,34 +269,6 @@ function locateNote(coord: string): boolean {
   // 窄屏面板铺满整屏，跳了也看不见，成功就顺手放下（桌面端是侧栏，留着继续写）
   if (ok && isMobile.value) notesOpen.value = false
   return ok
-}
-
-// AI 页面查询：按 kind 分发（不做用户交互，全部离屏处理）。
-// reading_position：回传界面底部显示的同一句位置标签 + 0–1 阅读比例，返回 JSON {label, progress}
-// pdf_page：渲染 PDF 页为截图，page 缺省时取当前阅读页，返回 JSON {page, total, image}
-async function providePageQuery(kind: string, params: Record<string, unknown>): Promise<string | null> {
-  const bizId = typeof params.biz_id === 'string' ? params.biz_id : null
-  if (bizId && bizId !== props.bookId) return null
-
-  if (kind === 'reading_position') {
-    const label = state.value?.locationLabel ?? ''
-    if (!label) return null
-    return JSON.stringify({ label, progress: state.value?.progress ?? 0 })
-  }
-
-  if (kind === 'pdf_page') {
-    if (props.format !== 'pdf') return null
-    let page = typeof params.page === 'number' ? Math.floor(params.page) : 0
-    if (page < 1) {
-      const coord = engine.value?.getContentCoord()
-      page = coord ? parseInt(coord.split(':')[0] ?? '', 10) : 0
-    }
-    if (page < 1) return null
-    const image = await engine.value?.renderPageImage?.(page)
-    if (!image) return null
-    return JSON.stringify({ page, total: state.value?.total ?? 0, image })
-  }
-  return null
 }
 
 function cancelCapture(): void {
@@ -479,9 +450,6 @@ function onJump(): void {
       <el-button text :title="t('reader.notes')" @click="toggleNotes">
         <el-icon><Notebook /></el-icon>
       </el-button>
-      <el-button text :title="t('reader.aiAssistant')" @click="toggleAi">
-        <el-icon><ChatDotRound /></el-icon>
-      </el-button>
       <el-popover
         v-if="state && state.ready"
         v-model:visible="settingsOpen"
@@ -603,21 +571,6 @@ function onJump(): void {
       </div>
 
       <div
-        v-if="aiOpen"
-        class="reader-ai"
-        :class="{ 'reader-ai-hidden': referencing || captureActive, 'chrome-hidden': chromeHidden }"
-      >
-        <AiAssistantPanel
-          :format="format"
-          :book-id="bookId"
-          :capture="requestCapture"
-          :page-query="providePageQuery"
-          :closable="isMobile"
-          @close="aiOpen = false"
-        />
-      </div>
-
-      <div
         v-if="notesOpen"
         class="reader-notes"
         :class="{ 'reader-notes-hidden': referencing || captureActive, 'chrome-hidden': chromeHidden }"
@@ -732,7 +685,6 @@ function onJump(): void {
 /* 侧边面板跟随顶底栏一起收放：同样只切可见性，组件保持挂载（会话与滚动位置都不丢） */
 .reader-toc,
 .reader-bookmarks,
-.reader-ai,
 .reader-notes {
   transition: opacity 0.18s ease, visibility 0.18s;
 }
@@ -886,21 +838,6 @@ function onJump(): void {
   padding: 8px;
   box-shadow: -2px 0 8px rgba(0, 0, 0, 0.06);
 }
-.reader-ai {
-  position: absolute;
-  top: var(--bf-chrome-top, 49px);
-  bottom: var(--bf-chrome-bottom, 45px);
-  right: 0;
-  z-index: 5;
-  width: 320px;
-  border-left: 1px solid var(--el-border-color-lighter);
-  background: var(--el-bg-color);
-  overflow: auto;
-  box-shadow: -2px 0 8px rgba(0, 0, 0, 0.06);
-}
-.reader-ai-hidden {
-  display: none;
-}
 .reader-notes {
   position: absolute;
   top: var(--bf-chrome-top, 49px);
@@ -920,7 +857,6 @@ function onJump(): void {
    顶底栏必须留在面板之外且可点——用户要靠顶栏按钮关掉面板回头对照正文，盖住栏就没出口了。
    故这里只补横向（纵向沿用桌面那套 --bf-chrome-top/bottom 内缩），
    z-index 压在顶底栏（20）之下，即使栏高变量在首次量取前还是兜底值，栏也不会被盖住。 */
-.reader-shell.is-mobile .reader-ai,
 .reader-shell.is-mobile .reader-notes {
   left: 0;
   right: 0;

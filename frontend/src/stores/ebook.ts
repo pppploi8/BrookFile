@@ -11,7 +11,6 @@ import {
   ebookCategoryRename,
   ebookCategoryRemove,
   ebookCategoryMoveBook,
-  ebookBookMeta,
   ebookProgressSave,
   ebookProgressGet,
   ebookBookmarkAdd,
@@ -64,17 +63,19 @@ export const useEbookStore = defineStore('ebook', () => {
     return await ebookScanDiscover(path)
   }
 
-  async function getScanProgress(batchId: string) {
-    return await ebookScanProgress(batchId)
-  }
-
-  async function waitForScan(batchId: string, timeout = 60): Promise<ScanProgressResponse | null> {
+  /** 等一批元数据扫描结束；带进度回调时可直接驱动界面，不必再写一份轮询 */
+  async function waitForScan(
+    batchId: string,
+    onProgress?: (p: ScanProgressResponse) => void,
+    timeout = 120,
+  ): Promise<ScanProgressResponse | null> {
     const deadline = Date.now() + timeout * 1000
     for (;;) {
       const resp = await ebookScanProgress(batchId)
+      onProgress?.(resp)
       if (!resp.is_running) return resp
       if (Date.now() > deadline) return resp
-      await new Promise(r => setTimeout(r, 500))
+      await new Promise((r) => setTimeout(r, 500))
     }
   }
 
@@ -99,10 +100,6 @@ export const useEbookStore = defineStore('ebook', () => {
   async function moveBook(bookId: string, categoryId: string | null) {
     await ebookCategoryMoveBook(bookId, categoryId)
     await loadShelf()
-  }
-
-  async function getBookMeta(bookId: string) {
-    return await ebookBookMeta(bookId)
   }
 
   async function saveProgress(bookId: string, slot: number, contentCoord: string, summary: string | null) {
@@ -144,13 +141,11 @@ export const useEbookStore = defineStore('ebook', () => {
     removeBook,
     relinkBook,
     discoverDirectory,
-    getScanProgress,
     waitForScan,
     addCategory,
     renameCategory,
     removeCategory,
     moveBook,
-    getBookMeta,
     saveProgress,
     getProgress,
     addBookmark,

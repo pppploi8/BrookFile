@@ -71,15 +71,23 @@ export interface ReaderState {
   layout: PageLayout
 }
 
+// 章节索引项：后端 chapter_index 的对外形状。
+// location 为引擎自定义定位令牌：txt 为字符偏移字符串，epub 为 spine id。
+export interface ChapterItem {
+  chapter_no: number
+  title: string | null
+  location: string
+  /** 标题是按字数硬切出来的（没识别到章节），只作界面标识 */
+  hard_split: boolean
+}
+
 // 创建引擎所需选项。getSource 返回文档原始字节，由外壳注入。
-// chapters 由后端章节索引提供（txt/epub 用），location 为引擎自定义定位令牌：
-// txt 为字符偏移字符串，epub 为 spine/锚点等。
 // 持久化回调由外壳注入：onPositionChange 上报位置变化（jump=true 表示跳转类动作，
-// 用于 3 槽自动进度开新槽）；addBookmark/removeBookmark 负责书签入库，addBookmark
+// 用于开新进度槽）；addBookmark/removeBookmark 负责书签入库，addBookmark
 // 返回后端生成的书签 id。回调缺省时书签仅存内存。
 export interface EngineOptions {
   getSource: () => Promise<ArrayBuffer>
-  chapters?: { chapter_no: number; title: string | null; location: string }[]
+  chapters?: ChapterItem[]
   onPositionChange?: (jump: boolean) => void
   addBookmark?: (contentCoord: string, label: string) => Promise<string>
   removeBookmark?: (id: string) => Promise<void>
@@ -96,8 +104,6 @@ export interface ReaderEngine {
   // 解析用户输入（pdf 为页码，txt/epub 可为百分比等），成功返回 true
   goToLocation(input: string): boolean
   goToToc(item: TocItem): void
-  // 渲染任意页为截图 dataURL（仅 PDF 引擎实现），失败返回 null
-  renderPageImage?(page: number): Promise<string | null>
   // 当前位置的内容坐标（字体无关，格式随格式而异：txt=章节号:章内字符偏移，
   // epub=CFI，pdf=页码:页内滚动比例），未就绪返回 null
   getContentCoord(): string | null

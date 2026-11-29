@@ -112,7 +112,9 @@ pub fn transcode_to_utf8(file_path: &Path, encoding: &str, cache_path: &Path) ->
     Ok(total_chars)
 }
 
-pub fn split_chapters(utf8_content: &str) -> Vec<(Option<String>, usize)> {
+/// 切成章节。第二个返回值表示标题是否为「按字数硬切」的产物：
+/// 没有识别到任何章节标记时为 true，这种标题只作界面标识。
+pub fn split_chapters(utf8_content: &str) -> (Vec<(Option<String>, usize)>, bool) {
     let patterns = [
         Regex::new(r"(?m)^[ \t]*第[零一二三四五六七八九十百千万0-9]+[章回节卷][\s:：、]").unwrap(),
         Regex::new(r"(?m)^[ \t]*Chapter\s+\d+").unwrap(),
@@ -145,7 +147,9 @@ pub fn split_chapters(utf8_content: &str) -> Vec<(Option<String>, usize)> {
         matches.push((Some(utf8_content[s..end].trim().to_string()), utf16));
     }
 
+    let mut hard_split = false;
     if matches.is_empty() {
+        hard_split = true;
         let chunk_size = 6000;
         let total = utf8_content.chars().count();
         let mut char_i = 0usize;
@@ -171,7 +175,7 @@ pub fn split_chapters(utf8_content: &str) -> Vec<(Option<String>, usize)> {
         matches.push((Some("全文".to_string()), 0));
     }
 
-    matches
+    (matches, hard_split)
 }
 
 #[cfg(test)]
@@ -189,7 +193,7 @@ mod tests {
     #[test]
     fn split_offsets_index_raw_text_with_crlf() {
         let text = "序\r\r\n第一章 开始\r\n\r\n正文甲\r\r\n第二章 继续\r\n正文乙";
-        let chapters = split_chapters(text);
+        let (chapters, _hard) = split_chapters(text);
         assert_eq!(chapters.len(), 2);
         assert_eq!(chapters[0].0.as_deref(), Some("第一章 开始"));
         assert_eq!(chapters[1].0.as_deref(), Some("第二章 继续"));
@@ -200,7 +204,7 @@ mod tests {
     #[test]
     fn split_indented_heading_after_blank_lines() {
         let text = "《书》\n\r\n\r\n    第一章 甲\r\n\r\n    正文内容\r\n\r\n    第二章 乙\r\n    内容";
-        let chapters = split_chapters(text);
+        let (chapters, _hard) = split_chapters(text);
         assert_eq!(chapters.len(), 2);
         assert_eq!(chapters[0].0.as_deref(), Some("第一章 甲"));
         assert_eq!(chapters[1].0.as_deref(), Some("第二章 乙"));
@@ -216,7 +220,7 @@ mod tests {
     #[test]
     fn split_offsets_are_utf16_units() {
         let text = "🎉\r\n第一章 一\r\n正文";
-        let chapters = split_chapters(text);
+        let (chapters, _hard) = split_chapters(text);
         assert_eq!(chapters.len(), 1);
         assert_eq!(chapters[0].1, "🎉\r\n".encode_utf16().count());
     }
@@ -224,7 +228,8 @@ mod tests {
     #[test]
     fn split_forced_chunks_cover_whole_text() {
         let text = "甲".repeat(15000);
-        let chapters = split_chapters(&text);
+        let (chapters, hard_split) = split_chapters(&text);
+        assert!(hard_split, "没有章节标记时应标记为硬切");
         assert_eq!(chapters.len(), 3);
         assert_eq!(chapters[0].0.as_deref(), Some("段落 1-6000"));
         assert_eq!(chapters[1].0.as_deref(), Some("段落 6001-12000"));
@@ -286,3 +291,4 @@ mod tests {
         assert!(!looks_like_gb18030(b"plain ascii text only"));
     }
 }
+

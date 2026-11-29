@@ -1,11 +1,9 @@
 use actix_web::{web, HttpRequest, HttpResponse, Responder};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use sha2::{Sha256, Digest};
-use std::io::BufReader;
-use std::io::Read;
 use crate::app_state::AppState;
-use crate::handlers::{ApiResponse, internal_error_response, get_current_user_id, get_user_root_path, is_safe_path, is_path_under_root};
+use crate::handlers::{fail_response, is_safe_name, ApiResponse, internal_error_response, get_current_user_id, get_user_root_path, is_safe_path, is_path_under_root};
+use crate::ebook::util::file_hash_and_size;
 use crate::ebook::EbookDb;
 
 pub async fn test_pdf(http_req: HttpRequest) -> impl Responder {
@@ -37,23 +35,42 @@ pub async fn test_pdf(http_req: HttpRequest) -> impl Responder {
     })
 }
 
-fn compute_file_hash_and_size(file_path: &Path) -> Result<(String, i64), String> {
-    let file = std::fs::File::open(file_path).map_err(|e| e.to_string())?;
-    let metadata = file.metadata().map_err(|e| e.to_string())?;
-    let file_size = metadata.len() as i64;
+/// 一次电子书请求的公共前置：登录用户 → 用户根目录 → 电子书数据目录 → 元数据库与书籍记录。
+///
+/// `book_id` 会拼进文件路径，所以先做文件名级校验，再确认书籍确实在书架上；
+/// 笔记接口从这里进入，不再各自重复一遍「取用户、开库、查书」。
+pub(crate) struct EbookBookCtx {
+    pub root_path: String,
+    pub ebook_path: String,
+}
 
-    let mut reader = BufReader::new(file);
-    let mut hasher = Sha256::new();
-    let mut buffer = [0u8; 64 * 1024];
-    loop {
-        let n = reader.read(&mut buffer).map_err(|e| e.to_string())?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buffer[..n]);
+pub(crate) fn open_ebook_book(
+    http_req: &HttpRequest,
+    app_state: &web::Data<AppState>,
+    book_id: &str,
+    api: &str,
+) -> Result<(EbookDb, EbookBookCtx), HttpResponse> {
+    let user_id = get_current_user_id(http_req, app_state)?;
+    let root_path = get_user_root_path(http_req, app_state)?;
+    let ebook_path = get_ebook_path(app_state, &user_id)?;
+
+    if !is_safe_name(book_id) {
+        return Err(fail_response("BOOK_NOT_FOUND"));
     }
-    let hash = hasher.finalize();
-    Ok((hex::encode(hash), file_size))
+    let db = EbookDb::open(Path::new(&root_path), &ebook_path)
+        .map_err(|e| internal_error_response(api, &e))?;
+    match db.get_book(book_id) {
+        Ok(Some(_)) => {}
+        Ok(None) => return Err(fail_response("BOOK_NOT_FOUND")),
+        Err(e) => return Err(internal_error_response(api, &e)),
+    }
+    Ok((
+        db,
+        EbookBookCtx {
+            root_path,
+            ebook_path,
+        },
+    ))
 }
 
 pub(crate) fn get_ebook_path(app_state: &web::Data<AppState>, user_id: &str) -> Result<String, HttpResponse> {
@@ -320,6 +337,8 @@ pub struct ShelfAddResponse {
     pub fail_code: Option<String>,
     pub added: Vec<ShelfAddedBook>,
     pub duplicates: Vec<ShelfDuplicateBook>,
+    /// 没能加入的书与原因。支持的格式只有后端知道，前端不再自己维护扩展名白名单。
+    pub rejected: Vec<ShelfRejectedBook>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub batch_id: Option<String>,
 }
@@ -335,6 +354,13 @@ pub struct ShelfAddedBook {
 pub struct ShelfDuplicateBook {
     pub path: String,
     pub title: String,
+}
+
+#[derive(Serialize)]
+pub struct ShelfRejectedBook {
+    pub path: String,
+    /// `PATH_INVALID` / `NOT_FOUND` / `FORMAT_UNSUPPORTED` / `READ_FAILED`
+    pub reason: String,
 }
 
 pub async fn ebook_shelf_add(
@@ -365,27 +391,39 @@ pub async fn ebook_shelf_add(
 
     let mut added = Vec::new();
     let mut duplicates = Vec::new();
+    let mut rejected = Vec::new();
     let mut scan_books: Vec<(String, String, String)> = Vec::new();
 
     for item in &req.items {
         let trimmed = item.path.trim().trim_start_matches('/').to_string();
         if !is_safe_path(&trimmed) {
+            rejected.push(ShelfRejectedBook { path: trimmed, reason: "PATH_INVALID".to_string() });
             continue;
         }
         let abs_path = root_path_obj.join(&trimmed);
         if !is_path_under_root(&abs_path, root_path_obj) || !abs_path.exists() || !abs_path.is_file() {
+            rejected.push(ShelfRejectedBook { path: trimmed, reason: "NOT_FOUND".to_string() });
             continue;
         }
 
         let filename = abs_path.file_name().and_then(|n| n.to_str()).unwrap_or("");
         let format = match detect_format(filename) {
             Some(f) => f,
-            None => continue,
+            None => {
+                rejected.push(ShelfRejectedBook {
+                    path: trimmed,
+                    reason: "FORMAT_UNSUPPORTED".to_string(),
+                });
+                continue;
+            }
         };
 
-        let (sha256, file_size) = match compute_file_hash_and_size(&abs_path) {
+        let (sha256, file_size) = match file_hash_and_size(&abs_path) {
             Ok(v) => v,
-            Err(_) => continue,
+            Err(_) => {
+                rejected.push(ShelfRejectedBook { path: trimmed, reason: "READ_FAILED".to_string() });
+                continue;
+            }
         };
 
         if let Ok(Some(existing)) = db.find_duplicate(&trimmed, file_size, &sha256) {
@@ -411,7 +449,10 @@ pub async fn ebook_shelf_add(
                 });
                 scan_books.push((book_id, abs_path.to_string_lossy().to_string(), format.to_string()));
             }
-            Err(_) => continue,
+            Err(_) => {
+                rejected.push(ShelfRejectedBook { path: trimmed, reason: "READ_FAILED".to_string() });
+                continue;
+            }
         }
     }
 
@@ -435,6 +476,7 @@ pub async fn ebook_shelf_add(
         fail_code: None,
         added,
         duplicates,
+        rejected,
         batch_id,
     })
 }
@@ -551,7 +593,7 @@ pub async fn ebook_shelf_relink(
     };
 
     let abs_path = root_path_obj.join(&new_rel_path);
-    let (_sha256, _file_size) = match compute_file_hash_and_size(&abs_path) {
+    let (_sha256, _file_size) = match file_hash_and_size(&abs_path) {
         Ok(v) => v,
         Err(e) => return internal_error_response("/api/ebook/shelf/relink", &e),
     };
@@ -955,6 +997,8 @@ pub struct BookMetaChapter {
     pub chapter_no: i64,
     pub title: Option<String>,
     pub location: String,
+    /// 标题是按字数硬切出来的（TXT 没识别到章节），只作界面标识
+    pub hard_split: bool,
 }
 
 #[derive(Serialize)]
@@ -963,10 +1007,18 @@ pub struct BookMetaResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fail_code: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub book: Option<ShelfBookItem>,
+    pub book: Option<BookMetaBook>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chapters: Option<Vec<BookMetaChapter>>,
     pub source_status: String,
+}
+
+/// `book/meta` 里的书籍信息：书架条目 + 源文件相对路径（界面要显示「原文件在哪」）。
+#[derive(Serialize)]
+pub struct BookMetaBook {
+    #[serde(flatten)]
+    pub base: ShelfBookItem,
+    pub source_path: String,
 }
 
 pub async fn ebook_book_meta(
@@ -1010,7 +1062,7 @@ pub async fn ebook_book_meta(
     let source_status = if !abs_path.exists() || !abs_path.is_file() {
         "file_not_found".to_string()
     } else {
-        match compute_file_hash_and_size(&abs_path) {
+        match file_hash_and_size(&abs_path) {
             Ok((current_sha256, current_size)) => {
                 if current_sha256 != book.sha256 || current_size != book.file_size {
                     "content_changed".to_string()
@@ -1027,6 +1079,7 @@ pub async fn ebook_book_meta(
             chapter_no: c.chapter_no,
             title: c.title.clone(),
             location: c.location.clone(),
+            hard_split: c.hard_split,
         }).collect(),
         Err(_) => Vec::new(),
     };
@@ -1046,7 +1099,10 @@ pub async fn ebook_book_meta(
     HttpResponse::Ok().json(BookMetaResponse {
         success: true,
         fail_code: None,
-        book: Some(book_item),
+        book: Some(BookMetaBook {
+            base: book_item,
+            source_path: book.source_path.clone(),
+        }),
         chapters: Some(chapters),
         source_status,
     })
@@ -1345,7 +1401,7 @@ pub async fn ebook_progress_save(
         Err(resp) => return resp,
     };
 
-    if req.slot < 1 || req.slot > 3 {
+    if req.slot < 1 || req.slot > crate::ebook::ebook_db::PROGRESS_SLOTS {
         return HttpResponse::Ok().json(ApiResponse {
             success: false,
             fail_code: Some("INVALID_PARAM".to_string()),
@@ -1380,6 +1436,8 @@ pub struct ProgressSlotItem {
 pub struct ProgressGetResponse {
     pub success: bool,
     pub slots: Vec<ProgressSlotItem>,
+    /// 进度槽总数：轮转规则与上限都由后端定义，前端按这个值轮转，不再自己写死 3
+    pub slots_total: i32,
 }
 
 pub async fn ebook_progress_get(
@@ -1420,6 +1478,7 @@ pub async fn ebook_progress_get(
     HttpResponse::Ok().json(ProgressGetResponse {
         success: true,
         slots,
+        slots_total: crate::ebook::ebook_db::PROGRESS_SLOTS,
     })
 }
 

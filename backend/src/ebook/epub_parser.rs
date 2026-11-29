@@ -294,3 +294,4 @@ fn parse_opf(opf_content: &str) -> Result<
 
     Ok((title, author, spine_ids, manifest_id_to_href, cover_href))
 }
+

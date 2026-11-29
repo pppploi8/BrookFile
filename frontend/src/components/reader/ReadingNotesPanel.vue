@@ -19,7 +19,6 @@ import {
   defaultNoteName,
   deleteReadingNote,
   listReadingNotes,
-  noteTitle,
   readReadingNote,
   renameReadingNote,
   resolveReadingNoteAsset,
@@ -30,7 +29,7 @@ import {
 const props = defineProps<{
   bookId: string
   format: BookFormat
-  /** 复用阅读器外壳的截图/引用取数（与 AI 面板同一个函数） */
+  /** 复用阅读器外壳的截图/引用取数 */
   capture?: () => Promise<string | null>
   /** 当前阅读位置：标签用于标记文案，coord 用于回跳 */
   getPosition?: () => { label: string; coord: string | null }
@@ -45,6 +44,7 @@ const userStore = useUserStore()
 const notes = ref<ReadingNote[]>([])
 const keyword = ref('')
 const currentName = ref('')
+const currentTitle = ref('')
 const tab = ref<'edit' | 'preview'>('edit')
 /**
  * 正文只有一份真相：yText 的镜像。yCollab 不做初始同步，编辑器挂载时的 `doc`
@@ -63,7 +63,6 @@ const provider = shallowRef<NoteCollabProvider | null>(null)
 const collabStatus = ref<CollabStatus | null>(null)
 let renderTimer: ReturnType<typeof setTimeout> | null = null
 
-const currentTitle = computed(() => noteTitle(currentName.value))
 const canCapture = computed(() => !!props.capture)
 const editorExtensions = computed<Extension[]>(() => {
   const doc = ydoc.value
@@ -110,8 +109,9 @@ function destroyCollab(skipSnapshot = false): void {
 }
 
 /** 打开（或刚建好）一篇笔记：接上实时同步，正文由 yText 回灌到界面 */
-async function enterNote(name: string, initial: string): Promise<void> {
+async function enterNote(name: string, title: string, initial: string): Promise<void> {
   currentName.value = name
+  currentTitle.value = title
   tab.value = 'edit'
   // 清空后再挂载编辑器：此时 yText 也是空的，两边从同一个空文档起步，
   // 服务端快照或本地播种随后经 observer 把正文推进编辑器（不会重复插入）
@@ -140,33 +140,30 @@ async function enterNote(name: string, initial: string): Promise<void> {
   rendered.value = renderPreview(content.value)
 }
 
-async function openNote(name: string): Promise<void> {
+async function openNote(note: ReadingNote): Promise<void> {
   destroyCollab()
   let initial = ''
   try {
-    initial = await readReadingNote(props.bookId, name)
+    initial = await readReadingNote(props.bookId, note.name)
   } catch {
     return
   }
-  await enterNote(name, initial)
+  await enterNote(note.name, note.title, initial)
 }
 
 async function backToList(): Promise<void> {
   destroyCollab()
   currentName.value = ''
+  currentTitle.value = ''
   content.value = ''
   rendered.value = ''
   await refreshList()
 }
 
-// 命名规则与后端一致：非空、不含路径字符、不超长、不重名
+// 这里只挡「什么都没填」：命名规则（长度、非法字符、首尾空格、重名）由后端判定，
+// 失败时按 fail_code 提示，前端不再维护一份可能与后端分叉的副本。
 function validateNoteName(value: string): boolean | string {
-  const name = value.trim()
-  if (!name) return t('reader.notesNameRequired')
-  if (/[\\/:*?"<>|]/.test(name)) return t('reader.notesNameInvalid')
-  if (name.length > 80) return t('reader.notesNameTooLong')
-  if (notes.value.some((n) => n.title === name)) return t('reader.notesNameExists')
-  return true
+  return value.trim() ? true : t('reader.notesNameRequired')
 }
 
 async function createNote(): Promise<void> {
@@ -180,19 +177,19 @@ async function createNote(): Promise<void> {
       cancelButtonText: t('common.cancel'),
       inputValidator: validateNoteName,
     })) as { value: string }
-    name = (res.value ?? '').trim()
+    name = res.value ?? ''
   } catch {
     return
   }
   destroyCollab()
-  let created: string
+  let created: { name: string; title: string }
   try {
     created = await createReadingNote(props.bookId, name)
   } catch {
     // 失败原因（重名 / 非法名）已由请求层按 fail_code 提示，这里只需留在列表
     return
   }
-  await enterNote(created, '')
+  await enterNote(created.name, created.title, '')
   await refreshList()
 }
 
@@ -202,25 +199,25 @@ async function onRename(): Promise<void> {
   let input: string
   try {
     const res = await ElMessageBox.prompt(t('reader.notesRenameMessage'), t('common.rename'), {
-      inputValue: noteTitle(oldName),
+      inputValue: currentTitle.value,
       inputPlaceholder: t('notes.noteNamePlaceholder'),
       confirmButtonText: t('common.confirm'),
       cancelButtonText: t('common.cancel'),
     }) as { value: string }
-    input = (res.value ?? '').trim()
+    input = res.value ?? ''
   } catch {
     return
   }
-  if (!input || input === noteTitle(oldName)) return
+  if (!input || input === currentTitle.value) return
 
   // 改名后旧路径的会话必须掐掉，否则补发的快照会把旧文件写回来
   const text = ydoc.value?.getText('content').toString() ?? content.value
   destroyCollab(true)
   try {
     const renamed = await renameReadingNote(props.bookId, oldName, input)
-    await enterNote(renamed, text)
+    await enterNote(renamed.name, renamed.title, text)
   } catch {
-    await enterNote(oldName, text)
+    await enterNote(oldName, currentTitle.value, text)
   }
   await refreshList()
 }
@@ -228,7 +225,7 @@ async function onRename(): Promise<void> {
 // 列表态与编辑态共用：二次确认后删除（文案按回收站开关分流）
 async function deleteByName(name: string): Promise<void> {
   if (!name) return
-  const target = noteTitle(name)
+  const target = notes.value.find((n) => n.name === name)?.title ?? currentTitle.value
   const message = userStore.user?.recycle_bin_enabled
     ? t('reader.notesDeleteMessageRecycle', { name: target })
     : t('reader.notesDeleteMessageForever', { name: target })
@@ -395,7 +392,7 @@ onMounted(() => {
         </el-button>
       </div>
       <div class="np-list">
-        <div v-for="n in filteredNotes" :key="n.name" class="np-item" @click="openNote(n.name)">
+        <div v-for="n in filteredNotes" :key="n.name" class="np-item" @click="openNote(n)">
           <div class="np-item-main">
             <span class="np-item-title" :title="n.title">{{ n.title }}</span>
             <span class="np-item-meta">{{ formatTime(n.updatedAt) }} · {{ formatFileSize(n.size) }}</span>

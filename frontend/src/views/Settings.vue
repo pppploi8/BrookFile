@@ -76,11 +76,6 @@
             </div>
           </div>
         </el-tab-pane>
-        <el-tab-pane :label="t('ai.title')" name="ai">
-          <div class="tab-content">
-            <AiConfigPanel />
-          </div>
-        </el-tab-pane>
       </el-tabs>
     </div>
   </div>
@@ -91,7 +86,6 @@ import { ref, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useUserStore } from '@/stores/user'
-import AiConfigPanel from '@/components/AiConfigPanel.vue'
 import {
   getSystemSettings,
   updateSystemSettings,

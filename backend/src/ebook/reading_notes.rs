@@ -309,28 +309,6 @@ pub fn cleanup_orphaned_note_assets(pool: &crate::database::Pool) -> usize {
     removed
 }
 
-/// 单轮对话可引用的笔记条数上限（消息里只是一行声明，超过这个量没有实际意义）
-pub const MAX_NOTE_REFS: usize = 20;
-
-/// 本轮引用的笔记文件名：规范化、去重、丢掉非法名（它会被拼进路径）、限制条数
-pub fn sanitize_note_refs(names: &[String]) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for name in names {
-        if !is_valid_note_name(name) {
-            continue;
-        }
-        let file_name = note_file_name(name);
-        if out.contains(&file_name) {
-            continue;
-        }
-        out.push(file_name);
-        if out.len() >= MAX_NOTE_REFS {
-            break;
-        }
-    }
-    out
-}
-
 fn is_markdown(path: &Path) -> bool {
     path.extension()
         .map(|e| e.eq_ignore_ascii_case("md"))

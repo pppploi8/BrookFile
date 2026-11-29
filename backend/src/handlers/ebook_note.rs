@@ -18,10 +18,9 @@ use crate::ebook::reading_notes::{
     extract_asset_refs, is_valid_asset_name, is_valid_note_name, list_note_files, note_file_name,
     note_relative_path, note_title, ASSET_STEM_LEN,
 };
-use crate::ebook::EbookDb;
 use crate::handlers::{
-    delete_file_with_recycle, get_current_user_id, get_ebook_path, get_recycle_bin_path,
-    get_user_root_path, internal_error_response, is_safe_name, ApiResponse,
+    delete_file_with_recycle, fail_response, get_current_user_id, get_recycle_bin_path,
+    internal_error_response, open_ebook_book, ApiResponse,
 };
 
 const NOTE_LIST_API: &str = "/api/ebook/note/list";
@@ -31,13 +30,6 @@ const NOTE_RENAME_API: &str = "/api/ebook/note/rename";
 const NOTE_DELETE_API: &str = "/api/ebook/note/delete";
 const ASSET_UPLOAD_API: &str = "/api/ebook/note/asset/upload";
 const ASSET_GET_API: &str = "/api/ebook/note/asset";
-
-fn fail(code: &str) -> HttpResponse {
-    HttpResponse::Ok().json(ApiResponse {
-        success: false,
-        fail_code: Some(code.to_string()),
-    })
-}
 
 /// 一次笔记请求的公共上下文：已确认用户、电子书目录与书籍存在
 struct NoteCtx {
@@ -60,29 +52,13 @@ fn resolve_ctx(
     book_id: &str,
     api: &str,
 ) -> Result<NoteCtx, HttpResponse> {
-    let user_id = get_current_user_id(http_req, app_state)?;
-    let root_path = get_user_root_path(http_req, app_state)?;
-    let ebook_path = get_ebook_path(app_state, &user_id)?;
-
-    if !is_safe_name(book_id) {
-        return Err(fail("BOOK_NOT_FOUND"));
-    }
-
-    let db = EbookDb::open(Path::new(&root_path), &ebook_path)
-        .map_err(|e| internal_error_response(api, &e))?;
-    match db.get_book(book_id) {
-        Ok(Some(_)) => {}
-        Ok(None) => return Err(fail("BOOK_NOT_FOUND")),
-        Err(e) => return Err(internal_error_response(api, &e)),
-    }
-
-    let notes_dir = book_notes_dir(Path::new(&root_path), &ebook_path, book_id);
-    let assets_dir = book_assets_dir(Path::new(&root_path), &ebook_path, book_id);
+    let (_db, book) = open_ebook_book(http_req, app_state, book_id, api)?;
+    let root = Path::new(&book.root_path);
     Ok(NoteCtx {
-        ebook_path,
+        notes_dir: book_notes_dir(root, &book.ebook_path, book_id),
+        assets_dir: book_assets_dir(root, &book.ebook_path, book_id),
+        ebook_path: book.ebook_path,
         book_id: book_id.to_string(),
-        notes_dir,
-        assets_dir,
     })
 }
 
@@ -165,12 +141,12 @@ pub async fn ebook_note_read(
     };
 
     if !is_valid_note_name(&req.name) {
-        return fail("INVALID_NOTE_NAME");
+        return fail_response("INVALID_NOTE_NAME");
     }
     let file_name = note_file_name(&req.name);
     let path = ctx.note_path(&file_name);
     if !path.is_file() {
-        return fail("NOTE_NOT_FOUND");
+        return fail_response("NOTE_NOT_FOUND");
     }
 
     match std::fs::read_to_string(&path) {
@@ -191,9 +167,19 @@ pub struct NoteCreateRequest {
 }
 
 #[derive(Serialize)]
+pub struct NoteAssetResponse {
+    pub success: bool,
+    /// 资产名（`{sha256 前 16 位}.{ext}`），正文里以 `assets/{名}` 引用
+    pub name: String,
+}
+
+#[derive(Serialize)]
 pub struct NoteNameResponse {
     pub success: bool,
+    /// 文件名（带 .md），后续接口都用它
     pub name: String,
+    /// 界面显示用的标题（去掉 .md），由后端统一剥离，前端不再自己处理
+    pub title: String,
 }
 
 pub async fn ebook_note_create(
@@ -207,13 +193,13 @@ pub async fn ebook_note_create(
     };
 
     if !is_valid_note_name(&req.name) {
-        return fail("INVALID_NOTE_NAME");
+        return fail_response("INVALID_NOTE_NAME");
     }
     let file_name = note_file_name(&req.name);
     let path = ctx.note_path(&file_name);
     // 重名不静默加后缀：用户按这个名字找笔记，改了名他会找不到刚建的那篇
     if path.exists() {
-        return fail("NOTE_ALREADY_EXISTS");
+        return fail_response("NOTE_ALREADY_EXISTS");
     }
     if let Err(e) = std::fs::create_dir_all(&ctx.notes_dir) {
         return internal_error_response(NOTE_CREATE_API, &e.to_string());
@@ -225,6 +211,7 @@ pub async fn ebook_note_create(
 
     HttpResponse::Ok().json(NoteNameResponse {
         success: true,
+        title: note_title(&file_name),
         name: file_name,
     })
 }
@@ -249,27 +236,28 @@ pub async fn ebook_note_rename(
     };
 
     if !is_valid_note_name(&req.name) {
-        return fail("INVALID_NOTE_NAME");
+        return fail_response("INVALID_NOTE_NAME");
     }
     if !is_valid_note_name(&req.new_name) {
-        return fail("INVALID_NOTE_NAME");
+        return fail_response("INVALID_NOTE_NAME");
     }
 
     let old_name = note_file_name(&req.name);
     let new_name = note_file_name(&req.new_name);
     let old_path = ctx.note_path(&old_name);
     if !old_path.is_file() {
-        return fail("NOTE_NOT_FOUND");
+        return fail_response("NOTE_NOT_FOUND");
     }
     if new_name == old_name {
         return HttpResponse::Ok().json(NoteNameResponse {
             success: true,
+            title: note_title(&new_name),
             name: new_name,
         });
     }
     let new_path = ctx.note_path(&new_name);
     if new_path.exists() {
-        return fail("NOTE_ALREADY_EXISTS");
+        return fail_response("NOTE_ALREADY_EXISTS");
     }
 
     if let Err(e) = std::fs::rename(&old_path, &new_path) {
@@ -286,6 +274,7 @@ pub async fn ebook_note_rename(
 
     HttpResponse::Ok().json(NoteNameResponse {
         success: true,
+        title: note_title(&new_name),
         name: new_name,
     })
 }
@@ -317,12 +306,12 @@ pub async fn ebook_note_delete(
     };
 
     if !is_valid_note_name(&req.name) {
-        return fail("INVALID_NOTE_NAME");
+        return fail_response("INVALID_NOTE_NAME");
     }
     let file_name = note_file_name(&req.name);
     let note_path = ctx.note_path(&file_name);
     if !note_path.is_file() {
-        return fail("NOTE_NOT_FOUND");
+        return fail_response("NOTE_NOT_FOUND");
     }
 
     // 该笔记独占引用的截图随行：不带走的截图会在宽限期后被回收线程清掉，
@@ -346,7 +335,7 @@ pub async fn ebook_note_delete(
         recycle_bin_path.as_deref(),
         &app_state,
     ) {
-        return fail(&code);
+        return fail_response(&code);
     }
 
     let yjs_path = note_path.with_extension("yjs");
@@ -413,7 +402,7 @@ pub async fn ebook_note_asset_upload(
     while let Some(item) = payload.next().await {
         let mut field = match item {
             Ok(f) => f,
-            Err(_) => return fail("MULTIPART_PARSE_ERROR"),
+            Err(_) => return fail_response("MULTIPART_PARSE_ERROR"),
         };
         let field_name = field
             .content_disposition()
@@ -438,7 +427,7 @@ pub async fn ebook_note_asset_upload(
                             data.extend_from_slice(&c);
                             // 单张截图压缩后 ≤ 200KB，留足余量后直接拒绝异常体积
                             if data.len() > 16 * 1024 * 1024 {
-                                return fail("FILE_TOO_LARGE");
+                                return fail_response("FILE_TOO_LARGE");
                             }
                         }
                         Err(_) => break,
@@ -455,13 +444,13 @@ pub async fn ebook_note_asset_upload(
     }
 
     let Some(book_id) = book_id else {
-        return fail("INVALID_PARAM");
+        return fail_response("INVALID_PARAM");
     };
     let Some(bytes) = file_data else {
-        return fail("INVALID_PARAM");
+        return fail_response("INVALID_PARAM");
     };
     if bytes.is_empty() {
-        return fail("INVALID_PARAM");
+        return fail_response("INVALID_PARAM");
     }
 
     let ctx = match resolve_ctx(&http_req, &app_state, &book_id, ASSET_UPLOAD_API) {
@@ -483,7 +472,7 @@ pub async fn ebook_note_asset_upload(
         }
     }
 
-    HttpResponse::Ok().json(NoteNameResponse {
+    HttpResponse::Ok().json(NoteAssetResponse {
         success: true,
         name,
     })
@@ -506,7 +495,7 @@ pub async fn ebook_note_asset(
 ) -> impl Responder {
     // 资产名是白名单校验过的形状，先挡一道再碰文件系统
     if !is_valid_asset_name(&query.name) {
-        return fail("INVALID_ASSET_NAME");
+        return fail_response("INVALID_ASSET_NAME");
     }
     let ctx = match resolve_ctx(&http_req, &app_state, &query.book_id, ASSET_GET_API) {
         Ok(ctx) => ctx,
@@ -515,7 +504,7 @@ pub async fn ebook_note_asset(
 
     let path = ctx.assets_dir.join(&query.name);
     if !path.is_file() {
-        return fail("NOTE_ASSET_NOT_FOUND");
+        return fail_response("NOTE_ASSET_NOT_FOUND");
     }
 
     match std::fs::read(&path) {

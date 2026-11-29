@@ -19,10 +19,6 @@ export interface ReadingNote {
   size: number
 }
 
-export function noteTitle(name: string): string {
-  return name.replace(/\.md$/i, '')
-}
-
 /** 新建笔记的默认名字：yyyy-MM-dd HH-mm（被占用时由调用方留空） */
 export function defaultNoteName(): string {
   const d = new Date()
@@ -46,14 +42,21 @@ export async function readReadingNote(bookId: string, name: string): Promise<str
 }
 
 /** 新建只收名字，先建空文件（ws 要求文件已存在）；重名由后端以 NOTE_ALREADY_EXISTS 拒绝 */
-export async function createReadingNote(bookId: string, name: string): Promise<string> {
+export async function createReadingNote(
+  bookId: string,
+  name: string,
+): Promise<{ name: string; title: string }> {
   const res = await ebookNoteCreate(bookId, name)
-  return res.name
+  return { name: res.name, title: res.title }
 }
 
-export async function renameReadingNote(bookId: string, name: string, newName: string): Promise<string> {
+export async function renameReadingNote(
+  bookId: string,
+  name: string,
+  newName: string,
+): Promise<{ name: string; title: string }> {
   const res = await ebookNoteRename(bookId, name, newName)
-  return res.name
+  return { name: res.name, title: res.title }
 }
 
 export async function deleteReadingNote(bookId: string, name: string): Promise<void> {

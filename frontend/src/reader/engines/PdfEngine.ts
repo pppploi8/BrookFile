@@ -1,6 +1,7 @@
 import * as pdfjsLib from 'pdfjs-dist'
 import PdfWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 import { reactive } from 'vue'
+import { pageCoord, parseCoord } from '../coord'
 import { removeBookmarkSynced, toggleBookmarkSynced } from '../persistence'
 import type {
   EngineOptions,
@@ -539,10 +540,10 @@ export class PdfEngine implements ReaderEngine {
     return Math.min(1, Math.max(0, scrolled / over))
   }
 
-  // 内容坐标："页码:页内滚动比例"（比例保留 4 位小数）。
+  // 内容坐标："页码:页内滚动比例"，拼装规则见 ../coord。
   getContentCoord(): string | null {
     if (this.state.total === 0) return null
-    return `${this.currentPage}:${this.inPageRatio().toFixed(4)}`
+    return pageCoord(this.currentPage, this.inPageRatio())
   }
 
   // 待应用的目标页内滚动比例（goToContentCoord 定位到页后异步应用）。
@@ -550,13 +551,11 @@ export class PdfEngine implements ReaderEngine {
 
   // 解析 "页码[:页内比例]" 或单独页码并定位（不发位置事件）。
   private navigateToCoord(input: string, smooth: boolean): boolean {
-    const s = input.trim()
-    if (!s) return false
-    const sep = s.indexOf(':')
-    const n = parseInt(sep >= 0 ? s.slice(0, sep) : s, 10)
-    if (isNaN(n) || n < 1 || n > this.state.total) return false
-    const ratio = sep >= 0 ? parseFloat(s.slice(sep + 1)) : NaN
-    this.pendingRatio = isNaN(ratio) ? null : Math.min(1, Math.max(0, ratio))
+    const parsed = parseCoord(input)
+    if (!parsed) return false
+    const n = parsed.head
+    if (n < 1 || n > this.state.total) return false
+    this.pendingRatio = parsed.tail === null ? null : Math.min(1, Math.max(0, parsed.tail))
     const idx = this.spreadIndexForPage(n)
     this.scrollToSpread(idx, smooth)
     // 目标 spread 可能距当前很远，观察器之外也直接渲染，确保 applyPendingRatio 能等到它
@@ -606,29 +605,6 @@ export class PdfEngine implements ReaderEngine {
 
   goToToc(_item: TocItem): void {
     // PDF 大纲（索引）暂未实现，预留接口
-  }
-
-  // 渲染任意页为 JPEG dataURL（AI 页面查看工具用，独立于阅读画布）。
-  // 输出宽度收敛到 1000px，控制截图体积。
-  async renderPageImage(page: number): Promise<string | null> {
-    if (!this.pdfDoc || page < 1 || page > this.state.total) return null
-    try {
-      const pg = await this.pdfDoc.getPage(page)
-      const base = pg.getViewport({ scale: 1 })
-      const scale = Math.min(2, Math.max(0.5, 1000 / base.width))
-      const viewport = pg.getViewport({ scale })
-      const canvas = document.createElement('canvas')
-      canvas.width = Math.floor(viewport.width)
-      canvas.height = Math.floor(viewport.height)
-      const ctx = canvas.getContext('2d')
-      if (!ctx) return null
-      ctx.fillStyle = '#fff'
-      ctx.fillRect(0, 0, canvas.width, canvas.height)
-      await pg.render({ canvasContext: ctx, viewport }).promise
-      return canvas.toDataURL('image/jpeg', 0.85)
-    } catch {
-      return null
-    }
   }
 
   // ---- 书签 ----

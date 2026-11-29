@@ -28,8 +28,6 @@ A cloud storage system designed for personal/home users, an experimental project
 
 - **E-book Reader** - Online reading for TXT / EPUB / PDF, with bookshelf management, bookmarks, and reading notes
 
-- **AI Assistant** - Chat with AI about the book you are reading, citing text, screenshots, or notes (requires `pi` installed on the host)
-
 ## Roadmap
 
 - **Music Library** - Online music management and streaming playback
@@ -66,8 +64,6 @@ RestartSec=5s
 [Install]
 WantedBy=multi-user.target
 ```
-
-> The `User=` field must not be omitted (`ExecStart` must likewise launch through a login shell), otherwise `pi` installed via nvm or similar will not be available.
 
 ### HTTPS Deployment (Recommended)
 

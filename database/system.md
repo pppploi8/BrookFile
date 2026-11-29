@@ -16,4 +16,3 @@
 | system_name | 系统名称，显示在登录页和主页标题 |
 | session_timeout_days | 会话有效期（天），默认 7 |
 | max_login_devices | 最大登录设备数，默认 3 |
-| ai_enabled | AI 助手是否启用，见 database/ai.md |

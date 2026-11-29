@@ -110,6 +110,72 @@ def port_open(port):
         return False
 
 
+JOB_ESCAPE_ENV = "BROOKFILE_DEV_ESCAPED"
+
+
+def in_job():
+    if not IS_WINDOWS:
+        return False
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.OpenProcess.restype = ctypes.c_void_p
+    k32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+    k32.IsProcessInJob.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_int)]
+    k32.CloseHandle.argtypes = [ctypes.c_void_p]
+    handle = k32.OpenProcess(0x1000, 0, os.getpid())
+    if not handle:
+        return False
+    result = ctypes.c_int(0)
+    k32.IsProcessInJob(ctypes.c_void_p(handle), None, ctypes.byref(result))
+    k32.CloseHandle(ctypes.c_void_p(handle))
+    return result.value != 0
+
+
+def relaunch_outside_job():
+    """宿主会话退出会回收整个 Job，服务必须由 Job 外的进程拉起才活得下来。"""
+    inner = (
+        f'cmd /c set {JOB_ESCAPE_ENV}=1&& set PYTHONIOENCODING=utf-8&&'
+        f' "{sys.executable}" "{Path(__file__).resolve()}" start >> ".dev\\start.log" 2>&1'
+    )
+    script = (
+        "$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments "
+        "@{CommandLine='" + inner.replace("'", "''") + "';"
+        "CurrentDirectory='" + str(ROOT).replace("'", "''") + "'};"
+        "$r.ReturnValue"
+    )
+    try:
+        out = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+            capture_output=True,
+            text=True,
+            timeout=90,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f"启动失败: {exc}")
+        return False
+    if out.stdout.strip() != "0":
+        detail = (out.stdout + out.stderr).strip().replace("\n", " ")[:200]
+        print(f"启动失败: {detail}")
+        return False
+    return True
+
+
+def launch(cmd, kwargs):
+    if not IS_WINDOWS:
+        return subprocess.Popen(cmd, start_new_session=True, **kwargs)
+    try:
+        return subprocess.Popen(
+            cmd,
+            creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP,
+            **kwargs,
+        )
+    except OSError:
+        return subprocess.Popen(
+            cmd,
+            creationflags=subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW,
+            **kwargs,
+        )
+
+
 def start_one(name, state):
     conf = COMPONENTS[name]
     record = state.get(name)
@@ -135,12 +201,8 @@ def start_one(name, state):
         "stdout": log_file,
         "stderr": subprocess.STDOUT,
     }
-    if IS_WINDOWS:
-        kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
-    else:
-        kwargs["start_new_session"] = True
     try:
-        proc = subprocess.Popen(cmd, **kwargs)
+        proc = launch(cmd, kwargs)
     except OSError as exc:
         print(f"[{name}] 启动失败: {exc}")
         return False
@@ -285,6 +347,9 @@ def main():
     parser.add_argument("command", choices=["start", "status", "restart", "stop"],
                         help="start=后台启动 status=查看状态 restart=重启 stop=停止")
     args = parser.parse_args()
+    if args.command in ("start", "restart") and os.environ.get(JOB_ESCAPE_ENV) != "1" and in_job():
+        print("当前进程在宿主 Job 内，转交系统服务启动…")
+        sys.exit(0 if relaunch_outside_job() else 1)
     sys.exit({
         "start": cmd_start,
         "stop": cmd_stop,

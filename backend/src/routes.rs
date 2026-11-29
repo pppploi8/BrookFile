@@ -72,30 +72,6 @@ pub fn configure(app: &mut web::ServiceConfig, app_state: web::Data<AppState>) {
         )
         .route("/api/auth/login", web::post().to(handlers::login))
         .route("/api/auth/logout", web::post().to(handlers::logout))
-        .route("/api/ai/agent/status", web::post().to(handlers::agent_status))
-        .route("/api/ai/agent/enable", web::post().to(handlers::agent_enable))
-        .route("/api/ai/agent/detect", web::post().to(handlers::agent_detect))
-        .route("/api/ai/agent/models", web::post().to(handlers::agent_models))
-        .route(
-            "/api/ai/agent/models/refresh",
-            web::post().to(handlers::agent_models_refresh),
-        )
-        .route("/api/ai/session/list", web::post().to(handlers::session_list))
-        .route(
-            "/api/ai/session/history",
-            web::post().to(handlers::session_history),
-        )
-        .route(
-            "/api/ai/session/delete",
-            web::post().to(handlers::session_delete),
-        )
-        .route("/api/ai/chat/send", web::post().to(handlers::chat_send))
-        .route(
-            "/api/ai/page_query_result",
-            web::post().to(handlers::ai_page_query_result),
-        )
-        .route("/api/ai/tool/list", web::post().to(handlers::tool_list))
-        .route("/api/ai/tool/call", web::post().to(handlers::tool_call))
         .route(
             "/api/ebook/test_pdf",
             web::post().to(handlers::test_pdf),

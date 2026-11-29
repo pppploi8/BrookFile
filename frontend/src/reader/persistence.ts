@@ -56,39 +56,42 @@ export function toggleBookmarkSynced(
   }
 }
 
-// 3 槽自动进度追踪：
+// 自动进度追踪：
 // - 位置变化（滚动/翻页）→ 500ms 防抖后保存到当前槽位；
-// - 跳转类动作（目录/书签/跳转输入/最近位置点击）→ 立即轮转指针到下一槽
-//   （1→2→3→1，替换最旧槽），再防抖写入新位置；
+// - 跳转类动作（目录/书签/跳转输入/最近位置点击）→ 立即轮转指针到下一槽，再防抖写入新位置；
 // - 打开书籍时由外壳加载进度槽：applyLoadedSlots 返回最新槽坐标用于恢复，
 //   指针指向最新槽，后续滚动直接刷新该槽。
+//
+// 槽位总数由后端下发（`slots_total`），前端不写死。拿到之前按 1 槽处理：
+// 宁可暂时只有一个槽，也不去猜一个可能比后端更大的数字。
 export class ProgressTracker {
   private slot = 1
+  private slotsTotal = 1
   private timer = 0
   private getContentCoord: () => string | null
-  private save: (slot: number, coord: string) => Promise<void>
+  private save: (slot: number, coord: string, label: string | null) => Promise<void>
 
   constructor(
     getContentCoord: () => string | null,
-    save: (slot: number, coord: string) => Promise<void>,
+    save: (slot: number, coord: string, label: string | null) => Promise<void>,
   ) {
     this.getContentCoord = getContentCoord
     this.save = save
   }
 
   // 外壳加载进度槽后调用，返回应恢复的内容坐标（无记录返回 null）。
-  applyLoadedSlots(slots: { slot: number; content_coord: string; updated_at: string }[]): string | null {
-    if (slots.length === 0) {
-      this.slot = 1
-      return null
-    }
-    const latest = slots[0]!
-    this.slot = latest.slot
-    return latest.content_coord
+  applyLoadedSlots(loaded: {
+    slots: { slot: number; content_coord: string; updated_at: string }[]
+    slots_total: number
+  }): string | null {
+    this.slotsTotal = Math.max(1, loaded.slots_total || 1)
+    const latest = loaded.slots[0]
+    this.slot = latest?.slot ?? 1
+    return latest?.content_coord ?? null
   }
 
   onPositionChange(jump: boolean): void {
-    if (jump) this.slot = (this.slot % 3) + 1
+    if (jump) this.slot = (this.slot % this.slotsTotal) + 1
     this.scheduleSave()
   }
 
@@ -98,7 +101,7 @@ export class ProgressTracker {
       this.timer = 0
       const coord = this.getContentCoord()
       if (!coord) return
-      void this.save(this.slot, coord)
+      void this.save(this.slot, coord, null)
     }, 500)
   }
 

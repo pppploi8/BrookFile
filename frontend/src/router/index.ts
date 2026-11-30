@@ -43,6 +43,41 @@ const routes: RouteRecordRaw[] = [
         component: () => import('@/views/categories/Ebooks.vue'),
       },
       {
+        path: 'ai-apps',
+        name: 'AiApps',
+        component: () => import('@/views/ai/AiApps.vue'),
+      },
+      {
+        path: 'ai-apps/:id',
+        name: 'AiAppRunnerEmbedded',
+        component: () => import('@/views/ai/AiAppRunner.vue'),
+      },
+      {
+        path: 'notifications',
+        name: 'Notifications',
+        component: () => import('@/views/ai/Notifications.vue'),
+      },
+      {
+        path: 'ai/guide',
+        name: 'AiGuide',
+        component: () => import('@/views/ai/AiGuide.vue'),
+      },
+      {
+        path: 'ai/connections',
+        name: 'AiConnections',
+        component: () => import('@/views/ai/AiConnections.vue'),
+      },
+      {
+        path: 'ai/admin',
+        name: 'AiAppsAdmin',
+        component: () => import('@/views/ai/AiAppsAdmin.vue'),
+      },
+      {
+        path: 'ai/manage',
+        name: 'AiManage',
+        component: () => import('@/views/ai/AiManage.vue'),
+      },
+      {
         path: 'recycle-bin',
         name: 'RecycleBin',
         component: () => import('@/views/categories/RecycleBin.vue'),
@@ -80,6 +115,24 @@ const routes: RouteRecordRaw[] = [
     name: 'EbookReader',
     component: () => import('@/views/reader/Reader.vue'),
     meta: { requiresAuth: true },
+  },
+  {
+    path: '/ai/app/:id',
+    name: 'AiAppRunnerFullscreen',
+    component: () => import('@/views/ai/AiAppRunner.vue'),
+    props: { fullscreen: true },
+    meta: { requiresAuth: true },
+  },
+  {
+    path: '/ai/authorize',
+    name: 'Authorize',
+    component: () => import('@/views/ai/Authorize.vue'),
+    meta: { requiresAuth: true },
+  },
+  {
+    path: '/ai/skill',
+    name: 'SkillDoc',
+    component: () => import('@/views/ai/SkillDoc.vue'),
   },
   { path: '/:pathMatch(.*)*', redirect: '/' },
 ]

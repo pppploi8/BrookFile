@@ -51,6 +51,7 @@
 
         <div class="header-right">
           <div class="header-actions">
+            <NotificationBell />
             <el-dropdown trigger="click" @command="handleLangCommand">
               <div class="action-btn lang-btn">
                 <svg class="action-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -84,6 +85,14 @@
             </div>
             <template #dropdown>
               <el-dropdown-menu class="custom-dropdown">
+                <el-dropdown-item command="aiManage">
+                  <el-icon><MagicStick /></el-icon>
+                  <span>{{ t('aiOpen.manage') }}</span>
+                </el-dropdown-item>
+                <el-dropdown-item command="appAdmin" v-if="userStore.user?.is_admin">
+                  <el-icon><Grid /></el-icon>
+                  <span>{{ t('aiOpen.appAdmin') }}</span>
+                </el-dropdown-item>
                 <el-dropdown-item command="profile">
                   <el-icon><UserFilled /></el-icon>
                   <span>{{ t('home.profileCenter') }}</span>
@@ -118,6 +127,7 @@
           <h2 class="mobile-title">{{ currentCategoryLabel }}</h2>
 
           <div class="mobile-actions">
+            <NotificationBell />
             <div class="mobile-action-btn" @click="themeStore.toggleTheme">
               <el-icon :size="20"><Sunny v-if="themeStore.isDark" /><Moon v-else /></el-icon>
             </div>
@@ -125,7 +135,7 @@
         </div>
       </header>
 
-      <main class="content-area">
+      <main class="content-area" :class="{ 'content-area-full': isRunnerEmbedded }">
         <div v-if="routeLoading" class="route-loading">
           <div class="route-loading-spinner"></div>
         </div>
@@ -199,6 +209,14 @@
         </div>
 
         <div class="drawer-menu">
+          <div class="drawer-menu-item" @click="handleDrawerCommand('aiManage')">
+            <el-icon><MagicStick /></el-icon>
+            <span>{{ t('aiOpen.manage') }}</span>
+          </div>
+          <div class="drawer-menu-item" v-if="userStore.user?.is_admin" @click="handleDrawerCommand('appAdmin')">
+            <el-icon><Grid /></el-icon>
+            <span>{{ t('aiOpen.appAdmin') }}</span>
+          </div>
           <div class="drawer-menu-item" @click="handleDrawerCommand('profile')">
             <el-icon><UserFilled /></el-icon>
             <span>{{ t('home.profileCenter') }}</span>
@@ -254,10 +272,14 @@ import {
   Share,
   Delete,
   Reading,
+  MagicStick,
+  Grid,
 } from '@element-plus/icons-vue'
 import { logout, fetchAvatar } from '@/api'
 import { useUserStore } from '@/stores/user'
 import { useThemeStore } from '@/stores/theme'
+import NotificationBell from '@/components/ai/NotificationBell.vue'
+import { apps } from '@/mock/aiOpen'
 
 const { t, locale } = useI18n()
 const route = useRoute()
@@ -331,6 +353,10 @@ const menuItems = computed(() => {
     allItems.push({ key: 'ebook', path: '/ebooks', label: t('home.categories.ebooks'), icon: Reading, fixed: false })
   }
 
+  if (apps.some(a => a.status === 'active') || userStore.user?.is_admin) {
+    allItems.push({ key: 'ai', path: '/ai-apps', label: t('aiOpen.apps'), icon: MagicStick, fixed: false })
+  }
+
   const featureOrder = userStore.user?.feature_order
   if (featureOrder) {
     const order = featureOrder.split(',')
@@ -366,6 +392,8 @@ const menuItems = computed(() => {
 const mobileNavItems = computed(() => menuItems.value.slice(0, 3))
 const moreMenuItems = computed(() => menuItems.value.slice(3))
 
+const isRunnerEmbedded = computed(() => route.name === 'AiAppRunnerEmbedded')
+
 const currentCategoryLabel = computed(() => {
   const currentPath = pendingPath.value || route.path
   if (currentPath === '/account-management') {
@@ -376,6 +404,21 @@ const currentCategoryLabel = computed(() => {
   }
   if (currentPath === '/settings') {
     return t('home.settings')
+  }
+  if (currentPath.startsWith('/notifications')) {
+    return t('aiOpen.notifications')
+  }
+  if (currentPath.startsWith('/ai/guide')) {
+    return t('aiOpen.guide')
+  }
+  if (currentPath.startsWith('/ai/connections')) {
+    return t('aiOpen.connections')
+  }
+  if (currentPath.startsWith('/ai/admin')) {
+    return t('aiOpen.appAdmin')
+  }
+  if (currentPath.startsWith('/ai/manage')) {
+    return t('aiOpen.manage')
   }
   if (currentPath === '/recycle-bin') {
     return t('home.categories.recycleBin')
@@ -415,6 +458,10 @@ const handleCommand = async (command: string) => {
     router.push('/account-management')
   } else if (command === 'profile') {
     router.push('/profile')
+  } else if (command === 'aiManage') {
+    router.push('/ai/manage')
+  } else if (command === 'appAdmin') {
+    router.push('/ai/admin')
   }
 }
 
@@ -788,6 +835,9 @@ onMounted(() => {
   padding: 0 12px;
   display: flex;
   flex-direction: column;
+}
+.content-area-full {
+  padding: 0;
 }
 
 .content-area::-webkit-scrollbar {

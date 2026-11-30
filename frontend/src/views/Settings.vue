@@ -52,6 +52,16 @@
                 </div>
 
                 <div class="form-item">
+                  <label class="form-label">{{ t('aiOpen.noticeRetentionDays') }}</label>
+                  <el-input-number v-model="aiSettings.noticeRetentionDays" :min="1" />
+                </div>
+
+                <div class="form-item">
+                  <label class="form-label">{{ t('aiOpen.activityRetentionDays') }}</label>
+                  <el-input-number v-model="aiSettings.activityRetentionDays" :min="1" />
+                </div>
+
+                <div class="form-item">
                   <label class="form-label">{{ t('settings.fulltextSearch') }} <span class="restart-hint">{{ t('settings.restartRequired') }}</span></label>
                   <div class="switch-row">
                     <el-switch v-model="form.notebook_fulltext_search" />
@@ -76,6 +86,11 @@
             </div>
           </div>
         </el-tab-pane>
+        <el-tab-pane v-if="userStore.user?.is_admin" :label="t('aiOpen.mailServer')" name="mailServer">
+          <div class="tab-content">
+            <MailServerSettings />
+          </div>
+        </el-tab-pane>
       </el-tabs>
     </div>
   </div>
@@ -83,9 +98,12 @@
 
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
+import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useUserStore } from '@/stores/user'
+import { aiSettings } from '@/mock/aiOpen'
+import MailServerSettings from '@/components/ai/MailServerSettings.vue'
 import {
   getSystemSettings,
   updateSystemSettings,
@@ -95,8 +113,9 @@ import {
 } from '@/api/system'
 
 const { t } = useI18n()
+const route = useRoute()
 const userStore = useUserStore()
-const activeTab = ref('settings')
+const activeTab = ref(route.query.tab === 'mailServer' ? 'mailServer' : 'settings')
 
 const form = ref({
   system_name: '',

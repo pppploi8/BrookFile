@@ -290,6 +290,12 @@
             </div>
           </div>
         </el-tab-pane>
+
+        <el-tab-pane :label="t('aiOpen.settingsPush')" name="push">
+          <div class="tab-content">
+            <MessagePushSettings />
+          </div>
+        </el-tab-pane>
       </el-tabs>
     </div>
 
@@ -518,6 +524,7 @@ import { useUserStore } from '@/stores/user'
 import BackupLogDrawer from '@/components/BackupLogDrawer.vue'
 import RestoreDrawer from '@/components/RestoreDrawer.vue'
 import FolderSelect from '@/components/FolderSelect.vue'
+import MessagePushSettings from '@/components/ai/MessagePushSettings.vue'
 import { uploadAvatar, fetchAvatar, deleteAvatar, changePassword, listBackupRules, getBackupRule, createBackupRule, updateBackupRule, deleteBackupRule, updateFeatureOrder, setEbookPath, listWebDavConfigs, createWebDavConfig, updateWebDavConfig, deleteWebDavConfig, listWebDavCors, saveWebDavCors, listSessions, updateSessionName, revokeSession } from '@/api/system'
 import type { SessionInfo } from '@/api/system'
 import router from '@/router'

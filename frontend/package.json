@@ -7,6 +7,10 @@
     "dev": "vite",
     "check": "vue-tsc -b",
     "build": "vue-tsc -b && vite build",
+    "build:apps:ebooks": "vite build --config apps/ebooks/vite.config.ts",
+    "build:apps:notes": "vite build --config apps/notes/vite.config.ts",
+    "build:apps:passwords": "vite build --config apps/passwords/vite.config.ts",
+    "build:apps": "npm run build:apps:ebooks && npm run build:apps:notes && npm run build:apps:passwords",
     "preview": "vite preview"
   },
   "dependencies": {

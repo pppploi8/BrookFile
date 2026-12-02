@@ -2,7 +2,7 @@ use r2d2_sqlite::SqliteConnectionManager;
 
 pub type Pool = r2d2::Pool<SqliteConnectionManager>;
 
-const SCHEMA_VERSION: i32 = 10;
+const SCHEMA_VERSION: i32 = 12;
 
 pub struct Database {
     pub pool: Pool,
@@ -36,8 +36,50 @@ impl Database {
             conn.execute(&format!("PRAGMA user_version = {}", SCHEMA_VERSION), [])?;
         }
 
+        Self::init_app_dev_tables(&conn)?;
+
         Ok(())
     }
+
+    fn init_app_dev_tables(conn: &r2d2::PooledConnection<SqliteConnectionManager>) -> Result<(), Box<dyn std::error::Error>> {
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS app_dev_sessions (
+                app_id TEXT PRIMARY KEY,
+                owner_user_id TEXT NOT NULL REFERENCES users(id),
+                connection_id TEXT,
+                target TEXT NOT NULL DEFAULT 'root',
+                revision TEXT,
+                ttl_minutes INTEGER NOT NULL DEFAULT 10,
+                running INTEGER NOT NULL DEFAULT 1,
+                last_access_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )",
+            [],
+        )?;
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS app_dev_bindings (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL REFERENCES users(id),
+                app_id TEXT NOT NULL,
+                dir_key TEXT NOT NULL,
+                path TEXT NOT NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )",
+            [],
+        )?;
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_app_dev_bindings_user_app_key ON app_dev_bindings(user_id, app_id, dir_key)",
+            [],
+        )?;
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_app_dev_bindings_app ON app_dev_bindings(app_id)",
+            [],
+        )?;
+        Ok(())
+    }
+
 
     fn create_all_tables(conn: &r2d2::PooledConnection<SqliteConnectionManager>) -> Result<(), Box<dyn std::error::Error>> {
         conn.execute(
@@ -58,10 +100,11 @@ impl Database {
                 is_admin INTEGER DEFAULT 0,
                 expire_at TIMESTAMP,
                 remark TEXT,
-                feature_order TEXT DEFAULT 'file,note,password',
+                feature_order TEXT DEFAULT 'file,ai',
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                 updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                ebook_path TEXT
+                mail_address TEXT,
+                mail_enabled INTEGER NOT NULL DEFAULT 1
             )",
             [],
         )?;
@@ -133,49 +176,6 @@ impl Database {
 
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_recycle_bin_user_deleted ON recycle_bin(user_id, deleted_at)",
-            [],
-        )?;
-
-        conn.execute(
-            "CREATE TABLE IF NOT EXISTS vaults (
-                id TEXT PRIMARY KEY,
-                user_id TEXT NOT NULL REFERENCES users(id),
-                name TEXT NOT NULL,
-                description TEXT DEFAULT '',
-                path TEXT NOT NULL,
-                filename TEXT NOT NULL,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            )",
-            [],
-        )?;
-
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_vaults_user_id ON vaults(user_id)",
-            [],
-        )?;
-
-        conn.execute(
-            "CREATE TABLE IF NOT EXISTS notebooks (
-                id TEXT PRIMARY KEY,
-                user_id TEXT NOT NULL REFERENCES users(id),
-                name TEXT NOT NULL,
-                description TEXT DEFAULT '',
-                path TEXT NOT NULL,
-                encrypted INTEGER DEFAULT 0,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            )",
-            [],
-        )?;
-
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_notebooks_user_id ON notebooks(user_id)",
-            [],
-        )?;
-
-        conn.execute(
-            "CREATE UNIQUE INDEX IF NOT EXISTS idx_notebooks_user_path ON notebooks(user_id, path)",
             [],
         )?;
 
@@ -265,6 +265,10 @@ impl Database {
             [],
         )?;
 
+        Self::create_ai_open_tables(conn)?;
+        Self::create_user_mail_columns(conn)?;
+        Self::seed_ai_config_defaults(conn)?;
+
         Ok(())
     }
 
@@ -319,10 +323,6 @@ impl Database {
             conn.execute("CREATE INDEX idx_sessions_last_access ON sessions(last_access_time)", [])?;
         }
 
-        if from < 5 {
-            let _ = conn.execute("ALTER TABLE users ADD COLUMN ebook_path TEXT", []);
-        }
-
         if from < 6 {
             let _ = conn.execute("ALTER TABLE users ADD COLUMN ai_chat_path TEXT", []);
             let _ = conn.execute(
@@ -368,6 +368,78 @@ impl Database {
             Self::drop_legacy_ai_tables(conn)?;
         }
 
+        if from < 11 {
+            Self::create_ai_open_tables(conn)?;
+            Self::create_user_mail_columns(conn)?;
+            Self::seed_ai_config_defaults(conn)?;
+        }
+
+        if from < 12 {
+            Self::upgrade_app_logs_v12(conn)?;
+        }
+
+        Ok(())
+    }
+
+    /// 12：应用日志增加 debug 级别；source 不再限制枚举，兼容调试运行时来源。
+    /// 历史 info 日志属于成功操作噪音，迁移时一次性清理。
+    fn upgrade_app_logs_v12(conn: &r2d2::PooledConnection<SqliteConnectionManager>) -> Result<(), Box<dyn std::error::Error>> {
+        let exists: bool = conn.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'app_logs'",
+            [],
+            |row| row.get::<_, i64>(0),
+        )? > 0;
+        if !exists {
+            return Ok(());
+        }
+
+        for index in [
+            "idx_app_logs_app_created",
+            "idx_app_logs_app_user_created",
+            "idx_app_logs_app_level_created",
+            "idx_app_logs_created",
+        ] {
+            conn.execute(&format!("DROP INDEX IF EXISTS {}", index), [])?;
+        }
+        conn.execute("ALTER TABLE app_logs RENAME TO app_logs_v11", [])?;
+        conn.execute(
+            "CREATE TABLE app_logs (
+                id TEXT PRIMARY KEY,
+                app_id TEXT NOT NULL,
+                user_id TEXT NOT NULL REFERENCES users(id),
+                source TEXT NOT NULL,
+                source_name TEXT,
+                level TEXT NOT NULL CHECK (level IN ('debug','info','warn','error')),
+                message TEXT NOT NULL,
+                duration_ms INTEGER,
+                detail TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )",
+            [],
+        )?;
+        conn.execute(
+            "INSERT INTO app_logs (id, app_id, user_id, source, source_name, level, message, duration_ms, detail, created_at)
+             SELECT id, app_id, user_id, source, source_name, level, message, duration_ms, detail, created_at
+             FROM app_logs_v11 WHERE level <> 'info'",
+            [],
+        )?;
+        conn.execute("DROP TABLE app_logs_v11", [])?;
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_app_logs_app_created ON app_logs(app_id, created_at)",
+            [],
+        )?;
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_app_logs_app_user_created ON app_logs(app_id, user_id, created_at)",
+            [],
+        )?;
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_app_logs_app_level_created ON app_logs(app_id, level, created_at)",
+            [],
+        )?;
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_app_logs_created ON app_logs(created_at)",
+            [],
+        )?;
         Ok(())
     }
 
@@ -388,6 +460,249 @@ impl Database {
         Ok(())
     }
 
+    /// 11：AI 开放与轻应用。9 张新表全部 `IF NOT EXISTS`，可在旧库上重复执行。
+    fn create_ai_open_tables(conn: &r2d2::PooledConnection<SqliteConnectionManager>) -> Result<(), Box<dyn std::error::Error>> {
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS ai_connections (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL REFERENCES users(id),
+                client_name TEXT NOT NULL,
+                token_hash TEXT,
+                status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','active','expired')),
+                expires_at TIMESTAMP,
+                last_seen_at TIMESTAMP,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                expired_at TIMESTAMP
+            )",
+            [],
+        )?;
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_ai_connections_token_hash ON ai_connections(token_hash)",
+            [],
+        )?;
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_ai_connections_user ON ai_connections(user_id, created_at)",
+            [],
+        )?;
+
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS ai_activities (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL REFERENCES users(id),
+                connection_id TEXT REFERENCES ai_connections(id) ON DELETE CASCADE,
+                app_id TEXT,
+                action TEXT NOT NULL,
+                path TEXT,
+                result TEXT NOT NULL CHECK (result IN ('success','denied','failed')),
+                reason TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )",
+            [],
+        )?;
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_ai_activities_user_created ON ai_activities(user_id, created_at)",
+            [],
+        )?;
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_ai_activities_conn_created ON ai_activities(connection_id, created_at)",
+            [],
+        )?;
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_ai_activities_app_created ON ai_activities(app_id, created_at)",
+            [],
+        )?;
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_ai_activities_created ON ai_activities(created_at)",
+            [],
+        )?;
+
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS ai_user_dirs (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL REFERENCES users(id),
+                path TEXT NOT NULL,
+                permission TEXT NOT NULL CHECK (permission IN ('readonly','readwrite','all')),
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )",
+            [],
+        )?;
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_ai_user_dirs_user_path ON ai_user_dirs(user_id, path)",
+            [],
+        )?;
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_ai_user_dirs_user ON ai_user_dirs(user_id)",
+            [],
+        )?;
+
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS ai_user_config (
+                user_id TEXT PRIMARY KEY REFERENCES users(id),
+                memory_dir TEXT,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )",
+            [],
+        )?;
+
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS notifications (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL REFERENCES users(id),
+                source_kind TEXT NOT NULL CHECK (source_kind IN ('client','app','system')),
+                source_id TEXT,
+                source_name TEXT NOT NULL,
+                level TEXT NOT NULL DEFAULT 'info' CHECK (level IN ('info','warn','error')),
+                title TEXT NOT NULL,
+                body TEXT NOT NULL,
+                link TEXT,
+                read_at TIMESTAMP,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )",
+            [],
+        )?;
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_notifications_user_created ON notifications(user_id, created_at)",
+            [],
+        )?;
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_notifications_user_read ON notifications(user_id, read_at)",
+            [],
+        )?;
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_notifications_created ON notifications(created_at)",
+            [],
+        )?;
+
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS app_states (
+                app_id TEXT PRIMARY KEY,
+                status TEXT NOT NULL CHECK (status IN ('active','offline')),
+                published_at TIMESTAMP,
+                offline_at TIMESTAMP,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )",
+            [],
+        )?;
+
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS app_bindings (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL REFERENCES users(id),
+                app_id TEXT NOT NULL,
+                dir_key TEXT NOT NULL,
+                path TEXT NOT NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )",
+            [],
+        )?;
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_app_bindings_user_app_key ON app_bindings(user_id, app_id, dir_key)",
+            [],
+        )?;
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_app_bindings_user_app ON app_bindings(user_id, app_id)",
+            [],
+        )?;
+
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS app_user_prefs (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL REFERENCES users(id),
+                app_id TEXT NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 0,
+                sort_order INTEGER NOT NULL DEFAULT 0,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )",
+            [],
+        )?;
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_app_user_prefs_user_app ON app_user_prefs(user_id, app_id)",
+            [],
+        )?;
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_app_user_prefs_order ON app_user_prefs(user_id, sort_order)",
+            [],
+        )?;
+
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS app_logs (
+                id TEXT PRIMARY KEY,
+                app_id TEXT NOT NULL,
+                user_id TEXT NOT NULL REFERENCES users(id),
+                source TEXT NOT NULL,
+                source_name TEXT,
+                level TEXT NOT NULL CHECK (level IN ('debug','info','warn','error')),
+                message TEXT NOT NULL,
+                duration_ms INTEGER,
+                detail TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )",
+            [],
+        )?;
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_app_logs_app_created ON app_logs(app_id, created_at)",
+            [],
+        )?;
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_app_logs_app_user_created ON app_logs(app_id, user_id, created_at)",
+            [],
+        )?;
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_app_logs_app_level_created ON app_logs(app_id, level, created_at)",
+            [],
+        )?;
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_app_logs_created ON app_logs(created_at)",
+            [],
+        )?;
+
+        Ok(())
+    }
+
+    fn create_user_mail_columns(conn: &r2d2::PooledConnection<SqliteConnectionManager>) -> Result<(), Box<dyn std::error::Error>> {
+        let has_mail_address: bool = conn.query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('users') WHERE name = 'mail_address'",
+            [],
+            |row| row.get::<_, i32>(0),
+        )? > 0;
+        if !has_mail_address {
+            conn.execute("ALTER TABLE users ADD COLUMN mail_address TEXT", [])?;
+        }
+
+        let has_mail_enabled: bool = conn.query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('users') WHERE name = 'mail_enabled'",
+            [],
+            |row| row.get::<_, i32>(0),
+        )? > 0;
+        if !has_mail_enabled {
+            conn.execute("ALTER TABLE users ADD COLUMN mail_enabled INTEGER NOT NULL DEFAULT 1", [])?;
+        }
+
+        Ok(())
+    }
+
+    fn seed_ai_config_defaults(conn: &r2d2::PooledConnection<SqliteConnectionManager>) -> Result<(), Box<dyn std::error::Error>> {
+        for (key, value) in [
+            ("mail_smtp_host", ""),
+            ("mail_smtp_port", "465"),
+            ("mail_smtp_security", "ssl"),
+            ("mail_smtp_user", ""),
+            ("mail_smtp_password", ""),
+            ("mail_from_name", "网盘通知"),
+            ("mail_from_address", ""),
+            ("notice_retention_days", "30"),
+            ("ai_activity_retention_days", "30"),
+        ] {
+            conn.execute(
+                "INSERT OR IGNORE INTO system_config (key, value) VALUES (?1, ?2)",
+                rusqlite::params![key, value],
+            )?;
+        }
+        Ok(())
+    }
+
     fn drop_password_salt_if_exists(conn: &r2d2::PooledConnection<SqliteConnectionManager>) -> Result<(), Box<dyn std::error::Error>> {
         let has_password_salt: bool = conn.query_row(
             "SELECT COUNT(*) FROM pragma_table_info('users') WHERE name = 'password_salt'",
@@ -404,7 +719,7 @@ impl Database {
     /// 10：AI 改造为「接宿主机 Agent CLI」后，网盘不再自持供应商 / 模型与会话存储路径。
     /// `ai_providers` / `ai_models` 直接删除；`users.ai_chat_path` 用 `DROP COLUMN` 移除。
     ///
-    /// 这里**不能**用「建新表 → 拷数据 → 换名」的常规做法：`users` 被 notebooks / shares /
+    /// 这里**不能**用「建新表 → 拷数据 → 换名」的常规做法：`users` 被 shares /
     /// recycle_bin 等多个表以 `REFERENCES users(id)` 引用，且连接初始化时开了
     /// `PRAGMA foreign_keys = ON`，`DROP TABLE users` 会触发外键约束失败。
     /// `DROP COLUMN` 是元数据操作、不重建表，因此不受该限制。

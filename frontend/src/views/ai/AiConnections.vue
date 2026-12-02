@@ -19,7 +19,7 @@
       </div>
     </div>
 
-    <el-drawer v-model="editVisible" :title="t('aiOpen.connEditTitle')" size="440px">
+    <el-drawer v-model="editVisible" :title="t('aiOpen.connEditTitle')" :size="drawerSize">
       <div v-if="editing">
         <div class="auth-field">
           <label>{{ t('aiOpen.connClient') }}</label>
@@ -47,15 +47,35 @@
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessageBox } from 'element-plus'
-import { connections, type Connection } from '@/mock/aiOpen'
+import { connectionsState, deleteConnection, listConnections, updateConnection, type Connection } from '@/api/ai'
 
 defineProps<{ embedded?: boolean }>()
 
 const { t } = useI18n()
-const list = ref(connections.map(c => ({ ...c })))
+const list = ref<Connection[]>(connectionsState.map(c => ({ ...c })))
+
+const isMobile = ref(false)
+const drawerSize = computed(() => (isMobile.value ? '100%' : '440px'))
+
+function syncViewport(): void {
+  isMobile.value = window.innerWidth <= 768
+}
+
+onMounted(async () => {
+  syncViewport()
+  window.addEventListener('resize', syncViewport)
+  try {
+    const items = await listConnections()
+    list.value = items.map(c => ({ ...c }))
+  } catch {}
+})
+
+onUnmounted(() => {
+  window.removeEventListener('resize', syncViewport)
+})
 
 const editVisible = ref(false)
 const editing = ref<Connection | null>(null)
@@ -72,15 +92,19 @@ function openEdit(conn: Connection): void {
   editVisible.value = true
 }
 
-function saveEdit(): void {
+async function saveEdit(): Promise<void> {
   if (!editing.value) return
-  editing.value.expiresDays = editExpiry.value === 0 ? null : editExpiry.value
-  editVisible.value = false
+  try {
+    await updateConnection(editing.value.id, editExpiry.value === 0 ? null : editExpiry.value)
+    editing.value.expiresDays = editExpiry.value === 0 ? null : editExpiry.value
+    editVisible.value = false
+  } catch {}
 }
 
 async function remove(conn: Connection): Promise<void> {
   try {
     await ElMessageBox.confirm(t('aiOpen.connDelete'), t('common.confirm'), { type: 'warning' })
+    await deleteConnection(conn.id)
     list.value = list.value.filter(c => c.id !== conn.id)
   } catch {
     // 用户取消
@@ -154,5 +178,53 @@ async function remove(conn: Connection): Promise<void> {
 }
 .drawer-footer {
   text-align: right;
+}
+@media (max-width: 768px) {
+  .conn-page {
+    padding: 12px;
+  }
+  .conn-head {
+    display: none;
+  }
+  .conn-table {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    border: 0;
+    background: transparent;
+    overflow: visible;
+  }
+  .conn-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 6px 10px;
+    padding: 14px;
+    border: 1px solid var(--el-border-color-lighter);
+    border-radius: 12px;
+    background: var(--el-bg-color);
+  }
+  .conn-row:first-child {
+    border-top: 1px solid var(--el-border-color-lighter);
+  }
+  .conn-name {
+    grid-column: 1 / -1;
+    font-size: 15px;
+  }
+  .conn-actions {
+    grid-column: 1 / -1;
+    justify-content: flex-start;
+    gap: 16px;
+    margin-top: 4px;
+  }
+  .field-input {
+    max-width: none;
+  }
+  .drawer-footer {
+    display: flex;
+    gap: 8px;
+  }
+  .drawer-footer .el-button {
+    flex: 1;
+    margin-left: 0;
+  }
 }
 </style>

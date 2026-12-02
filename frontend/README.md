@@ -1,5 +1,21 @@
-# Vue 3 + TypeScript + Vite
+# BrookFile Frontend
 
-This template should help get you started developing with Vue 3 and TypeScript in Vite. The template uses Vue 3 `<script setup>` SFCs, check out the [script setup docs](https://v3.vuejs.org/api/sfc-script-setup.html#sfc-script-setup) to learn more.
+BrookFile 的宿主前端，以及内置轻应用的独立 SPA 源码。
 
-Learn more about the recommended Project Setup and IDE Support in the [Vue Docs TypeScript Guide](https://vuejs.org/guide/typescript/overview.html#project-setup).
+- `src/`：宿主页面、文件管理、AI 接入、轻应用列表/管理/运行器/调试预览
+- `apps/notes`、`apps/passwords`、`apps/ebooks`：三个内置轻应用的独立 SPA
+- `apps/shared`：内置应用共用的启动壳
+
+## 常用命令
+
+```bash
+npm install
+npm run check       # vue-tsc 类型检查
+npm run dev         # 开发服务器，0.0.0.0:8080，/api 代理到 localhost:3000
+npm run build       # 类型检查 + 宿主生产构建
+npm run build:apps  # 构建三个内置轻应用到 backend/builtin-apps/*/site
+```
+
+`backend/builtin-apps/*/site` 是生成物，已被 git 忽略。新克隆仓库后先执行一次 `npm run build:apps`，再编译后端。
+
+完整项目说明、部署方式和 AI 轻应用开发流程见根目录 [README](../README.md)。

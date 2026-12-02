@@ -32,18 +32,26 @@
 </template>
 
 <script setup lang="ts">
-import { reactive, ref } from 'vue'
+import { onMounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
 import { Delete, Plus } from '@element-plus/icons-vue'
 import FolderSelect from '@/components/FolderSelect.vue'
-import { accessDirs, aiAccess, type AccessDir } from '@/mock/aiOpen'
+import { accessState, getAccess, saveAccess, type AccessDir } from '@/api/ai'
 
 const { t } = useI18n()
 
-const dirs = reactive<AccessDir[]>(accessDirs.map(d => ({ ...d })))
-const memoryDir = ref(aiAccess.memoryDir)
+const dirs = reactive<AccessDir[]>(accessState.dirs.map(d => ({ ...d })))
+const memoryDir = ref(accessState.memoryDir)
 const saving = ref(false)
+
+onMounted(async () => {
+  try {
+    const data = await getAccess()
+    dirs.splice(0, dirs.length, ...data.dirs.map(d => ({ ...d })))
+    memoryDir.value = data.memoryDir
+  } catch {}
+})
 
 function addRow(): void {
   dirs.push({ path: '', permission: 'readonly' })
@@ -66,11 +74,10 @@ async function handleSave(): Promise<void> {
   saving.value = true
   try {
     const rows = dirs.filter(d => d.path)
-    accessDirs.splice(0, accessDirs.length, ...rows.map(d => ({ ...d })))
+    await saveAccess(rows.map(d => ({ ...d })), memoryDir.value)
     if (dirs.length !== rows.length) dirs.splice(0, dirs.length, ...rows.map(d => ({ ...d })))
-    aiAccess.memoryDir = memoryDir.value
     ElMessage.success(t('aiOpen.accessSaved'))
-  } finally {
+  } catch {} finally {
     saving.value = false
   }
 }
@@ -116,5 +123,22 @@ async function handleSave(): Promise<void> {
 }
 .form-save {
   display: flex;
+}
+@media (max-width: 768px) {
+  .access-form {
+    max-width: none;
+    gap: 24px;
+  }
+  .dir-row {
+    flex-wrap: wrap;
+  }
+  .dir-input {
+    flex-basis: calc(100% - 44px);
+  }
+  .dir-perm {
+    width: auto;
+    flex: 1;
+    min-width: 120px;
+  }
 }
 </style>

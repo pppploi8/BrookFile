@@ -1,0 +1,184 @@
+# AI 开放与轻应用数据表
+
+数据库版本：`11`。本次迁移只追加表与列，旧版本可忽略新结构运行。
+
+## AI 连接表 (ai_connections)
+
+| 字段名 | 数据类型 | 约束 | 描述 |
+| --- | --- | --- | --- |
+| id | TEXT | PRIMARY KEY | 连接ID，UUID |
+| user_id | TEXT | NOT NULL REFERENCES users(id) | 授权用户 |
+| client_name | TEXT | NOT NULL | 客户端名称，用于通知来源与连接列表 |
+| token_hash | TEXT | UNIQUE | 访问令牌的 SHA-256，明文只在签发时返回一次 |
+| status | TEXT | NOT NULL DEFAULT 'pending' CHECK IN ('pending','active','expired') | 待授权 / 有效 / 已过期 |
+| expires_at | TIMESTAMP | NULL | 有效期；为空表示长期有效 |
+| last_seen_at | TIMESTAMP | NULL | 最近调用时间 |
+| created_at | TIMESTAMP | DEFAULT CURRENT_TIMESTAMP | 创建时间 |
+| expired_at | TIMESTAMP | NULL | 过期时间 |
+
+索引：`idx_ai_connections_token_hash (token_hash)`、`idx_ai_connections_user (user_id, created_at)`。
+
+## AI 活动记录表 (ai_activities)
+
+| 字段名 | 数据类型 | 约束 | 描述 |
+| --- | --- | --- | --- |
+| id | TEXT | PRIMARY KEY | 记录ID |
+| user_id | TEXT | NOT NULL REFERENCES users(id) | 用户 |
+| connection_id | TEXT | REFERENCES ai_connections(id) ON DELETE CASCADE | 来源连接；轻应用可为空 |
+| app_id | TEXT | NULL | 来源轻应用 |
+| action | TEXT | NOT NULL | 动作：`list` / `upload` / `download` / `delete` / `rename` / `notify` / `submitApp` 等 |
+| path | TEXT | NULL | 涉及路径，相对用户根目录 |
+| result | TEXT | NOT NULL CHECK IN ('success','denied','failed') | 结果 |
+| reason | TEXT | NULL | 拒绝或失败原因 |
+| created_at | TIMESTAMP | DEFAULT CURRENT_TIMESTAMP | 时间 |
+
+索引：`(user_id, created_at)`、`(connection_id, created_at)`、`(app_id, created_at)`、`(created_at)`。
+
+## AI 目录授权表 (ai_user_dirs)
+
+| 字段名 | 数据类型 | 约束 | 描述 |
+| --- | --- | --- | --- |
+| id | TEXT | PRIMARY KEY | 授权ID |
+| user_id | TEXT | NOT NULL REFERENCES users(id) | 用户 |
+| path | TEXT | NOT NULL | 相对用户根目录的路径 |
+| permission | TEXT | NOT NULL CHECK IN ('readonly','readwrite','all') | 只读 / 读写 / 读写且可删除 |
+| created_at | TIMESTAMP | DEFAULT CURRENT_TIMESTAMP | 创建时间 |
+
+索引：唯一 `(user_id, path)`、普通 `(user_id)`。
+
+## AI 用户配置表 (ai_user_config)
+
+| 字段名 | 数据类型 | 约束 | 描述 |
+| --- | --- | --- | --- |
+| user_id | TEXT | PRIMARY KEY REFERENCES users(id) | 用户 |
+| memory_dir | TEXT | NULL | 记忆目录，独立于目录授权，仅需位于用户根目录内 |
+| updated_at | TIMESTAMP | DEFAULT CURRENT_TIMESTAMP | 更新时间 |
+
+## 通知表 (notifications)
+
+| 字段名 | 数据类型 | 约束 | 描述 |
+| --- | --- | --- | --- |
+| id | TEXT | PRIMARY KEY | 通知ID |
+| user_id | TEXT | NOT NULL REFERENCES users(id) | 收件人 |
+| source_kind | TEXT | NOT NULL CHECK IN ('client','app','system') | 来源类型 |
+| source_id | TEXT | NULL | 连接ID或应用ID |
+| source_name | TEXT | NOT NULL | 展示用来源名 |
+| level | TEXT | NOT NULL DEFAULT 'info' CHECK IN ('info','warn','error') | 提示 / 警告 / 异常 |
+| title | TEXT | NOT NULL | 标题 |
+| body | TEXT | NOT NULL | 纯文本正文 |
+| link | TEXT | NULL | 站内打开路由；由服务端按来源生成 |
+| read_at | TIMESTAMP | NULL | 已读时间，空表示未读 |
+| created_at | TIMESTAMP | DEFAULT CURRENT_TIMESTAMP | 创建时间 |
+
+索引：`(user_id, created_at)`、`(user_id, read_at)`、`(created_at)`。
+
+## 应用状态表 (app_states)
+
+| 字段名 | 数据类型 | 约束 | 描述 |
+| --- | --- | --- | --- |
+| app_id | TEXT | PRIMARY KEY | 应用ID |
+| status | TEXT | NOT NULL CHECK IN ('active','offline') | 上架 / 下架 |
+| published_at | TIMESTAMP | NULL | 上架时间 |
+| offline_at | TIMESTAMP | NULL | 下架时间 |
+| updated_at | TIMESTAMP | DEFAULT CURRENT_TIMESTAMP | 更新时间 |
+
+## 应用目录绑定表 (app_bindings)
+
+| 字段名 | 数据类型 | 约束 | 描述 |
+| --- | --- | --- | --- |
+| id | TEXT | PRIMARY KEY | 绑定ID |
+| user_id | TEXT | NOT NULL REFERENCES users(id) | 用户 |
+| app_id | TEXT | NOT NULL | 应用ID |
+| dir_key | TEXT | NOT NULL | 清单中的目录键 |
+| path | TEXT | NOT NULL | 相对用户根目录的目录路径 |
+| created_at | TIMESTAMP | DEFAULT CURRENT_TIMESTAMP | 创建时间 |
+| updated_at | TIMESTAMP | DEFAULT CURRENT_TIMESTAMP | 更新时间 |
+
+索引：唯一 `(user_id, app_id, dir_key)`、普通 `(user_id, app_id)`。
+
+## 应用调试会话表 (app_dev_sessions)
+
+| 字段名 | 数据类型 | 约束 | 描述 |
+| --- | --- | --- | --- |
+| app_id | TEXT | PRIMARY KEY | 应用ID |
+| owner_user_id | TEXT | NOT NULL REFERENCES users(id) | 创建调试会话的用户 |
+| connection_id | TEXT | NULL | 创建会话的 CLI 连接 |
+| target | TEXT | NOT NULL DEFAULT 'root' | `root` 调试主包，`pending` 调试待确认更新包 |
+| revision | TEXT | NULL | 本次上传的版本标识 |
+| ttl_minutes | INTEGER | NOT NULL DEFAULT 10 | 无访问休眠时间，范围 1–1440 |
+| running | INTEGER | NOT NULL DEFAULT 1 | 接口是否可访问 |
+| last_access_at | TIMESTAMP | NOT NULL DEFAULT CURRENT_TIMESTAMP | 最近一次运行访问 |
+| created_at | TIMESTAMP | DEFAULT CURRENT_TIMESTAMP | 创建时间 |
+| updated_at | TIMESTAMP | DEFAULT CURRENT_TIMESTAMP | 更新时间 |
+
+TTL 到期只把 `running` 置 0，不删除包、绑定、日志或用户数据。
+
+## 应用调试目录绑定表 (app_dev_bindings)
+
+| 字段名 | 数据类型 | 约束 | 描述 |
+| --- | --- | --- | --- |
+| id | TEXT | PRIMARY KEY | 绑定ID |
+| user_id | TEXT | NOT NULL REFERENCES users(id) | 用户 |
+| app_id | TEXT | NOT NULL | 应用ID |
+| dir_key | TEXT | NOT NULL | 清单中的目录键 |
+| path | TEXT | NOT NULL | Agent 通过 `app dev bind` 显式提供的目录路径；必须落在 AI 授权（`all`）目录内，后端不设置默认路径 |
+| created_at | TIMESTAMP | DEFAULT CURRENT_TIMESTAMP | 创建时间 |
+| updated_at | TIMESTAMP | DEFAULT CURRENT_TIMESTAMP | 更新时间 |
+
+索引：唯一 `(user_id, app_id, dir_key)`、普通 `(app_id)`。
+
+## 用户应用偏好表 (app_user_prefs)
+
+| 字段名 | 数据类型 | 约束 | 描述 |
+| --- | --- | --- | --- |
+| id | TEXT | PRIMARY KEY | 偏好ID |
+| user_id | TEXT | NOT NULL REFERENCES users(id) | 用户 |
+| app_id | TEXT | NOT NULL | 应用ID |
+| enabled | INTEGER | NOT NULL DEFAULT 0 | 是否启用；启用才运行定时任务与后台脚本 |
+| sort_order | INTEGER | NOT NULL DEFAULT 0 | 列表排序 |
+| created_at | TIMESTAMP | DEFAULT CURRENT_TIMESTAMP | 创建时间 |
+| updated_at | TIMESTAMP | DEFAULT CURRENT_TIMESTAMP | 更新时间 |
+
+索引：唯一 `(user_id, app_id)`、排序 `(user_id, sort_order)`。
+
+## 应用执行日志表 (app_logs)
+
+| 字段名 | 数据类型 | 约束 | 描述 |
+| --- | --- | --- | --- |
+| id | TEXT | PRIMARY KEY | 日志ID |
+| app_id | TEXT | NOT NULL | 应用ID |
+| user_id | TEXT | NOT NULL REFERENCES users(id) | 触发用户 |
+| source | TEXT | NOT NULL CHECK IN ('http','timer','background','lifecycle') | 来源 |
+| source_name | TEXT | NULL | 定时任务名或隧道名 |
+| level | TEXT | NOT NULL CHECK IN ('info','warn','error') | 级别 |
+| message | TEXT | NOT NULL | 一行摘要 |
+| duration_ms | INTEGER | NULL | 调用耗时 |
+| detail | TEXT | NULL | JSON 详情，单条截断到 16 KB |
+| created_at | TIMESTAMP | DEFAULT CURRENT_TIMESTAMP | 创建时间 |
+
+索引：`(app_id, created_at)`、`(app_id, user_id, created_at)`、`(app_id, level, created_at)`、`(created_at)`。
+
+## users 表新增列
+
+| 字段名 | 数据类型 | 约束 | 描述 |
+| --- | --- | --- | --- |
+| mail_address | TEXT | NULL | 收件邮箱；为空表示未配置 |
+| mail_enabled | INTEGER | NOT NULL DEFAULT 1 | 关闭后只落站内消息 |
+
+迁移通过 `pragma_table_info('users')` 判断缺列后 `ALTER TABLE`，可重复执行。
+
+## system_config 新增键
+
+| key | 默认值 | 说明 |
+| --- | --- | --- |
+| mail_smtp_host | 空 | SMTP 主机 |
+| mail_smtp_port | 465 | SMTP 端口 |
+| mail_smtp_security | ssl | ssl / starttls / none |
+| mail_smtp_user | 空 | 发信账号 |
+| mail_smtp_password | 空 | 发信密码 |
+| mail_from_name | 网盘通知 | 发件人名称 |
+| mail_from_address | 空 | 发件地址 |
+| notice_retention_days | 30 | 通知保留天数 |
+| ai_activity_retention_days | 30 | 活动记录与应用执行日志保留天数 |
+
+清理由 `AiHub::maintenance()` 每 60 秒分批执行；备份失败通知在任务结束时写入，不依赖清理。

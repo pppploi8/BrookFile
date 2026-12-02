@@ -19,7 +19,7 @@ import {
   type ShelfBook,
   type ShelfCategory,
   type ScanProgressResponse,
-} from '@/api/ebook'
+} from '../../apps/ebooks/src/ebook'
 import { removeCachedBook } from '@/utils/ebookCache'
 
 export const useEbookStore = defineStore('ebook', () => {

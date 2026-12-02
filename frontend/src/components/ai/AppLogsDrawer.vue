@@ -1,8 +1,8 @@
 <template>
-  <el-drawer v-model="visible" size="560px">
+  <el-drawer v-model="visible" :size="drawerSize">
     <template #header>
       <div class="logs-header">
-        <span>{{ t('aiOpen.logsOf', { app: app?.name ?? '' }) }}</span>
+        <span>{{ t('aiOpen.logsOf', { app: props.app ? appDisplayName(props.app) : '' }) }}</span>
         <el-button v-if="scoped.length > 0" text type="danger" size="small" @click="clearLogs">
           {{ t('aiOpen.logsClear') }}
         </el-button>
@@ -49,7 +49,7 @@
       </div>
     </div>
 
-    <el-drawer v-model="detailVisible" :title="t('aiOpen.logsDetail')" size="480px" append-to-body>
+    <el-drawer v-model="detailVisible" :title="t('aiOpen.logsDetail')" :size="detailSize" append-to-body>
       <div v-if="current" class="detail">
         <div class="detail-grid">
           <span class="detail-label">{{ t('aiOpen.logsTime') }}</span>
@@ -85,11 +85,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { type AiApp } from '@/mock/aiOpen'
-import { clearLogsOf, logs, type AppLog, type LogLevel, type LogSource } from '@/mock/aiLogs'
+import { clearAppLogs, listAppLogs, listApps, type AiApp, type AppLog, type LogLevel, type LogSource } from '@/api/ai'
+import { appDisplayName } from '@/utils/appI18n'
 
 const props = defineProps<{ app: AiApp | null }>()
 const visible = defineModel<boolean>({ required: true })
@@ -100,13 +100,17 @@ const sourceFilter = ref('')
 const keyword = ref('')
 const page = ref(1)
 const pageSize = 10
+const isMobile = ref(window.innerWidth <= 768)
+const drawerSize = computed(() => isMobile.value ? '100%' : '560px')
+const detailSize = computed(() => isMobile.value ? '100%' : '480px')
 const detailVisible = ref(false)
 const current = ref<AppLog | null>(null)
+const logs = ref<AppLog[]>([])
 
-const levelOptions: LogLevel[] = ['info', 'warn', 'error']
+const levelOptions: LogLevel[] = ['debug', 'info', 'warn', 'error']
 const sourceOptions: LogSource[] = ['http', 'timer', 'background', 'lifecycle']
 
-const scoped = computed(() => props.app ? logs.filter(l => l.app === props.app!.name) : [])
+const scoped = computed(() => logs.value)
 const filtered = computed(() => scoped.value.filter(l =>
   (!levelFilter.value || l.level === levelFilter.value) &&
   (!sourceFilter.value || l.source === sourceFilter.value) &&
@@ -114,17 +118,40 @@ const filtered = computed(() => scoped.value.filter(l =>
 ))
 const pageRows = computed(() => filtered.value.slice((page.value - 1) * pageSize, page.value * pageSize))
 
+function checkLayout(): void {
+  isMobile.value = window.innerWidth <= 768
+}
+
+onMounted(() => {
+  checkLayout()
+  window.addEventListener('resize', checkLayout)
+})
+
+onUnmounted(() => {
+  window.removeEventListener('resize', checkLayout)
+})
+
+async function loadLogs(): Promise<void> {
+  if (!props.app) return
+  try {
+    const data = await listAppLogs({ id: props.app.id, page_size: 100 })
+    logs.value = data.items.map(item => ({ ...item, app: props.app ? appDisplayName(props.app) : '' }))
+  } catch {}
+}
+
 watch(visible, (open) => {
   if (!open) return
   levelFilter.value = ''
   sourceFilter.value = ''
   keyword.value = ''
   page.value = 1
+  void loadLogs()
 })
 watch([levelFilter, sourceFilter, keyword], () => { page.value = 1 })
 
 function levelLabel(level: LogLevel): string {
   const map: Record<LogLevel, string> = {
+    debug: t('aiOpen.logsLevelDebug'),
     info: t('aiOpen.logsLevelInfo'),
     warn: t('aiOpen.logsLevelWarn'),
     error: t('aiOpen.logsLevelError'),
@@ -148,8 +175,9 @@ function open(row: AppLog): void {
 }
 
 async function clearLogs(): Promise<void> {
-  const appName = props.app?.name
-  if (!appName) return
+  const appId = props.app?.id
+  const appName = props.app ? appDisplayName(props.app) : ''
+  if (!appId || !appName) return
   try {
     await ElMessageBox.confirm(t('aiOpen.logsClearConfirm', { app: appName }), t('aiOpen.logsClear'), {
       type: 'warning',
@@ -159,11 +187,16 @@ async function clearLogs(): Promise<void> {
   } catch {
     return
   }
-  clearLogsOf(appName)
-  detailVisible.value = false
-  current.value = null
-  page.value = 1
-  ElMessage.success(t('aiOpen.logsCleared'))
+  try {
+    await clearAppLogs(appId)
+    logs.value = []
+    if (props.app) props.app.lastLogLevel = ''
+    detailVisible.value = false
+    current.value = null
+    page.value = 1
+    await listApps().catch(() => {})
+    ElMessage.success(t('aiOpen.logsCleared'))
+  } catch {}
 }
 </script>
 
@@ -253,6 +286,9 @@ async function clearLogs(): Promise<void> {
   border-radius: 50%;
   background: currentColor;
 }
+.level.debug {
+  color: var(--el-color-info);
+}
 .level.info {
   color: var(--el-text-color-secondary);
 }
@@ -304,5 +340,71 @@ pre {
   white-space: pre-wrap;
   word-break: break-all;
   overflow-x: auto;
+}
+@media (max-width: 768px) {
+  .logs-header {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .logs-header > span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .log-filters {
+    flex-wrap: wrap;
+  }
+  .filter {
+    width: calc(50% - 4px);
+  }
+  .filter.keyword {
+    width: 100%;
+  }
+  .log-head {
+    display: none;
+  }
+  .log-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      'time level'
+      'source source'
+      'message message'
+      'duration duration';
+    gap: 4px 10px;
+    padding: 12px;
+    align-items: start;
+  }
+  .log-row .mono {
+    grid-area: time;
+    font-size: 12px;
+  }
+  .log-row .source {
+    grid-area: source;
+    font-size: 12px;
+  }
+  .log-row .level {
+    grid-area: level;
+    justify-self: end;
+    font-size: 12px;
+  }
+  .log-row .message {
+    grid-area: message;
+    white-space: normal;
+    word-break: break-word;
+    font-size: 13px;
+    line-height: 1.5;
+  }
+  .log-row .duration {
+    grid-area: duration;
+    text-align: left;
+    font-size: 12px;
+  }
+  .detail-grid {
+    grid-template-columns: 72px minmax(0, 1fr);
+  }
+  .log-bottom {
+    justify-content: center;
+  }
 }
 </style>

@@ -1,17 +1,10 @@
 <template>
   <div class="binding-wrap">
-    <template v-if="rows.length > 0">
-      <div class="binding-head">
-        <span>{{ t('aiOpen.drawerPurpose') }}</span>
-        <span>{{ t('aiOpen.drawerDir') }}</span>
-      </div>
-      <div v-for="row in rows" :key="row.purpose" class="binding-row">
-        <div class="binding-purpose">{{ row.purpose }}</div>
-        <div class="binding-controls">
-          <FolderSelect v-model="row.path" :placeholder="t('aiOpen.drawerSelect')" />
-        </div>
-      </div>
-    </template>
+    <el-form v-if="rows.length > 0" label-position="top" class="binding-form">
+      <el-form-item v-for="row in rows" :key="row.key" :label="row.purpose">
+        <FolderSelect v-model="row.path" :placeholder="t('aiOpen.drawerSelect')" class="binding-select" />
+      </el-form-item>
+    </el-form>
     <div v-else class="binding-zero">{{ t('aiOpen.drawerZero') }}</div>
   </div>
 </template>
@@ -20,7 +13,7 @@
 import { computed, reactive, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import FolderSelect from '@/components/FolderSelect.vue'
-import type { AiApp } from '@/mock/aiOpen'
+import type { AiApp } from '@/api/ai'
 
 const props = defineProps<{ app: AiApp }>()
 const emit = defineEmits<{
@@ -29,20 +22,24 @@ const emit = defineEmits<{
 }>()
 const { t } = useI18n()
 
-type Row = { purpose: string; path: string }
-const rows = reactive<Row[]>(
-  props.app.dirNeeds.map((need, i) => ({
-    purpose: need.purpose,
-    path: props.app.bindings[i]?.path ?? '',
-  })),
-)
+type Row = { key: string; purpose: string; path: string }
+const rows = reactive<Row[]>([])
 
-const canSave = computed(() => rows.every(r => r.path.trim().length > 0))
+watch(() => props.app, (app) => {
+  rows.splice(0, rows.length, ...app.dirNeeds.map((need) => ({
+    key: need.key,
+    purpose: need.purpose,
+    path: app.bindings.find((binding) => binding.dirKey === need.key)?.path ?? '',
+  })))
+}, { immediate: true })
+
+const canSave = computed(() => rows.length > 0 && rows.every(r => r.path.trim().length > 0))
 
 watch(canSave, value => emit('canSaveChange', value), { immediate: true })
 
 function save(): void {
-  emit('saved', rows.map(r => ({ dirKey: props.app.dirNeeds.find(n => n.purpose === r.purpose)?.key ?? r.purpose, path: r.path })))
+  if (!canSave.value) return
+  emit('saved', rows.map(r => ({ dirKey: r.key, path: r.path })))
 }
 
 defineExpose({ save })
@@ -53,25 +50,15 @@ defineExpose({ save })
   display: flex;
   flex-direction: column;
   gap: 16px;
+  min-width: 0;
 }
-.binding-head, .binding-row {
-  display: grid;
-  grid-template-columns: 100px 1fr;
-  gap: 12px;
-  align-items: center;
+.binding-form {
+  width: 100%;
+  min-width: 0;
 }
-.binding-head {
-  font-size: 12px;
-  color: var(--el-text-color-secondary);
-  border-bottom: 1px solid var(--el-border-color-lighter);
-  padding-bottom: 8px;
-}
-.binding-purpose {
-  font-size: 13px;
-}
-.binding-controls {
-  display: flex;
-  gap: 8px;
+.binding-select {
+  width: 100%;
+  min-width: 0;
 }
 .binding-zero {
   font-size: 13px;

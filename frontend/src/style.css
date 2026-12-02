@@ -29,6 +29,15 @@ body {
   margin-left: 10px;
 }
 
+.runner-toolbar .el-button + .el-button {
+  margin-left: 0;
+}
+
+.header .embedded-title .el-button + .el-button,
+.header .runner-header-actions .el-button + .el-button {
+  margin-left: 0;
+}
+
 .el-button .el-icon,
 .el-link .el-icon {
   margin-right: 5px;

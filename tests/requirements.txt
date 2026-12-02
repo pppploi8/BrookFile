@@ -2,3 +2,4 @@ playwright
 pillow
 requests
 websocket-client
+websockets

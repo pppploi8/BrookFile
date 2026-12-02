@@ -4,7 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { Loading } from '@element-plus/icons-vue'
 import ReaderShell from '@/components/reader/ReaderShell.vue'
-import type { BookMetaResponse } from '@/api/ebook'
+import type { BookMetaResponse } from '../../../apps/ebooks/src/ebook'
 import { openBook } from '@/reader/openBook'
 import type { BookFormat } from '@/reader/types'
 

@@ -6,155 +6,6 @@ use uuid::Uuid;
 use crate::app_state::AppState;
 use crate::handlers::{ApiResponse, get_current_user_id, get_user_root_path, is_path_under_root, is_safe_name, is_safe_path, internal_error_response, move_recursive};
 
-struct NotebookPathMatch {
-    notebook_id: String,
-    relative_path: String,
-}
-
-fn find_matching_notebook(file_path: &str, user_id: &str, app_state: &web::Data<AppState>) -> Option<NotebookPathMatch> {
-    let notebooks = app_state.notebook_model.list_by_user(user_id).ok()?;
-    let mut best: Option<(NotebookPathMatch, usize)> = None;
-    for nb in notebooks {
-        if nb.encrypted {
-            continue;
-        }
-        let nb_path = nb.path.trim_end_matches('/');
-        if file_path == nb_path {
-            continue;
-        }
-        let prefix = format!("{}/", nb_path);
-        if file_path.starts_with(&prefix) {
-            let len = nb_path.len();
-            if best.as_ref().map_or(true, |(_, l)| len > *l) {
-                let relative = file_path[len + 1..].to_string();
-                best = Some((NotebookPathMatch {
-                    notebook_id: nb.id,
-                    relative_path: relative,
-                }, len));
-            }
-        }
-    }
-    best.map(|(m, _)| m)
-}
-
-fn collect_md_files_recursive(dir: &Path, base_relative: &str) -> Vec<(String, std::path::PathBuf)> {
-    let mut results = Vec::new();
-    if let Ok(entries) = std::fs::read_dir(dir) {
-        for entry in entries.flatten() {
-            let p = entry.path();
-            if p.is_dir() {
-                let dir_name = p.file_name().unwrap_or_default().to_string_lossy();
-                let sub_relative = if base_relative.is_empty() {
-                    dir_name.to_string()
-                } else {
-                    format!("{}/{}", base_relative, dir_name)
-                };
-                results.extend(collect_md_files_recursive(&p, &sub_relative));
-            } else if p.extension().and_then(|e| e.to_str()) == Some("md") {
-                let file_name = p.file_name().unwrap_or_default().to_string_lossy();
-                let note_rel_path = if base_relative.is_empty() {
-                    file_name.to_string()
-                } else {
-                    format!("{}/{}", base_relative, file_name)
-                };
-                results.push((note_rel_path, p));
-            }
-        }
-    }
-    results
-}
-
-pub fn cleanup_search_index_on_delete(file_path: &str, user_id: &str, app_state: &web::Data<AppState>) {
-    if let Some(match_info) = find_matching_notebook(file_path, user_id, app_state) {
-        if match_info.relative_path.is_empty() {
-            return;
-        }
-        let _ = app_state.search_manager.remove_note_index_with_children(&match_info.notebook_id, &match_info.relative_path);
-    }
-}
-
-pub fn cleanup_search_index_on_move(
-    old_file_path: &str,
-    new_file_path: &str,
-    user_id: &str,
-    app_state: &web::Data<AppState>,
-) {
-    let root_path = match get_user_root_from_state(app_state, user_id) {
-        Some(p) => p,
-        None => return,
-    };
-    let full_new = Path::new(&root_path).join(new_file_path);
-
-    if let Some(old_match) = find_matching_notebook(old_file_path, user_id, app_state) {
-        if !old_match.relative_path.is_empty() {
-            let _ = app_state.search_manager.remove_note_index_with_children(&old_match.notebook_id, &old_match.relative_path);
-        }
-    }
-
-    reindex_notebook_path(&full_new, new_file_path, user_id, app_state);
-}
-
-pub fn cleanup_search_index_on_restore(
-    file_path: &str,
-    user_id: &str,
-    app_state: &web::Data<AppState>,
-) {
-    let root_path = match get_user_root_from_state(app_state, user_id) {
-        Some(p) => p,
-        None => return,
-    };
-    let full_path = Path::new(&root_path).join(file_path);
-    reindex_notebook_path(&full_path, file_path, user_id, app_state);
-}
-
-fn reindex_notebook_path(
-    full_path: &Path,
-    relative_path: &str,
-    user_id: &str,
-    app_state: &web::Data<AppState>,
-) {
-    let root_path = match get_user_root_from_state(app_state, user_id) {
-        Some(p) => p,
-        None => return,
-    };
-
-    if let Some(match_info) = find_matching_notebook(relative_path, user_id, app_state) {
-        if match_info.relative_path.is_empty() {
-            return;
-        }
-        let notebooks = match app_state.notebook_model.list_by_user(user_id) {
-            Ok(nbs) => nbs,
-            Err(_) => return,
-        };
-        let nb_path = match notebooks.iter().find(|nb| nb.id == match_info.notebook_id) {
-            Some(nb) => nb.path.clone(),
-            None => return,
-        };
-        let notebook_root = Path::new(&root_path).join(&nb_path);
-        let notebook_root_str = notebook_root.to_string_lossy().to_string();
-
-        if full_path.is_dir() {
-            for (new_rel, md_path) in collect_md_files_recursive(full_path, &match_info.relative_path) {
-                if let Ok(content) = std::fs::read_to_string(&md_path) {
-                    let _ = app_state.search_manager.index_note(
-                        &match_info.notebook_id, &new_rel, &content, &notebook_root_str,
-                    );
-                }
-            }
-        } else if full_path.extension().and_then(|e| e.to_str()) == Some("md") {
-            if let Ok(content) = std::fs::read_to_string(full_path) {
-                let _ = app_state.search_manager.index_note(
-                    &match_info.notebook_id, &match_info.relative_path, &content, &notebook_root_str,
-                );
-            }
-        }
-    }
-}
-
-fn get_user_root_from_state(app_state: &web::Data<AppState>, user_id: &str) -> Option<String> {
-    app_state.user_model.get_user_full(user_id).ok().flatten().and_then(|u| u.root_path)
-}
-
 #[derive(Debug, Serialize)]
 pub struct FileBrowseResponse {
     pub success: bool,
@@ -708,96 +559,27 @@ pub async fn move_files(
     }
 
     let mut failed_files: Vec<String> = Vec::new();
-    let mut moved_items: Vec<(String, String)> = Vec::new();
     for (source, dest, name) in &move_items {
         if source.is_dir() {
             if std::fs::rename(source, dest).is_err() {
-                if let Err(_) = std::fs::create_dir_all(dest) {
+                if std::fs::create_dir_all(dest).is_err() {
                     failed_files.push(name.clone());
                 } else {
-                    let mut ok = true;
-                    if let Err(_) = copy_dir_recursive(source, dest) {
-                        ok = false;
-                    }
-                    if !ok {
+                    if copy_dir_recursive(source, dest).is_err() {
                         let _ = std::fs::remove_dir_all(dest);
                         failed_files.push(name.clone());
                     } else if std::fs::remove_dir_all(source).is_err() {
                         let _ = std::fs::remove_dir_all(dest);
                         failed_files.push(name.clone());
-                    } else {
-                        let current_dir = body.current_path.as_deref().unwrap_or("");
-                        let old_relative = if current_dir.is_empty() {
-                            name.clone()
-                        } else {
-                            format!("{}/{}", current_dir, name)
-                        };
-                        let new_relative = if body.target_path.is_empty() {
-                            name.clone()
-                        } else {
-                            format!("{}/{}", body.target_path, name)
-                        };
-                        moved_items.push((old_relative, new_relative));
                     }
                 }
-            } else {
-                let current_dir = body.current_path.as_deref().unwrap_or("");
-                let old_relative = if current_dir.is_empty() {
-                    name.clone()
-                } else {
-                    format!("{}/{}", current_dir, name)
-                };
-                let new_relative = if body.target_path.is_empty() {
-                    name.clone()
-                } else {
-                    format!("{}/{}", body.target_path, name)
-                };
-                moved_items.push((old_relative, new_relative));
             }
-        } else {
-            if std::fs::rename(source, dest).is_err() {
-                if std::fs::copy(source, dest).is_err() {
-                    failed_files.push(name.clone());
-                } else {
-                    if std::fs::remove_file(source).is_err() {
-                        let _ = std::fs::remove_file(dest);
-                        failed_files.push(name.clone());
-                    } else {
-                        let current_dir = body.current_path.as_deref().unwrap_or("");
-                        let old_relative = if current_dir.is_empty() {
-                            name.clone()
-                        } else {
-                            format!("{}/{}", current_dir, name)
-                        };
-                        let new_relative = if body.target_path.is_empty() {
-                            name.clone()
-                        } else {
-                            format!("{}/{}", body.target_path, name)
-                        };
-                        moved_items.push((old_relative, new_relative));
-                    }
-                }
-            } else {
-                let current_dir = body.current_path.as_deref().unwrap_or("");
-                let old_relative = if current_dir.is_empty() {
-                    name.clone()
-                } else {
-                    format!("{}/{}", current_dir, name)
-                };
-                let new_relative = if body.target_path.is_empty() {
-                    name.clone()
-                } else {
-                    format!("{}/{}", body.target_path, name)
-                };
-                moved_items.push((old_relative, new_relative));
-            }
-        }
-    }
-
-    if !moved_items.is_empty() {
-        if let Ok(user_id) = get_current_user_id(&http_req, &app_state) {
-            for (old_relative, new_relative) in &moved_items {
-                cleanup_search_index_on_move(old_relative, new_relative, &user_id, &app_state);
+        } else if std::fs::rename(source, dest).is_err() {
+            if std::fs::copy(source, dest).is_err() {
+                failed_files.push(name.clone());
+            } else if std::fs::remove_file(source).is_err() {
+                let _ = std::fs::remove_file(dest);
+                failed_files.push(name.clone());
             }
         }
     }
@@ -898,16 +680,6 @@ pub async fn rename_file(
             success: false,
             fail_code: Some("RENAME_FAILED".to_string()),
         });
-    }
-
-    if let Ok(user_id) = get_current_user_id(&http_req, &app_state) {
-        let parent_str = body.path.rfind('/').map(|i| &body.path[..i]).unwrap_or("");
-        let new_relative = if parent_str.is_empty() {
-            body.new_name.clone()
-        } else {
-            format!("{}/{}", parent_str, body.new_name)
-        };
-        cleanup_search_index_on_move(&body.path, &new_relative, &user_id, &app_state);
     }
 
     HttpResponse::Ok().json(ApiResponse {
@@ -1087,8 +859,7 @@ pub fn delete_file_with_recycle(
             return Err("RECYCLE_MOVE_FAILED".to_string());
         }
 
-        cleanup_search_index_on_delete(relative_path, user_id, app_state);
-        return Ok(());
+            return Ok(());
     }
 
     let delete_result = if target_path.is_dir() {
@@ -1098,6 +869,5 @@ pub fn delete_file_with_recycle(
     };
 
     delete_result.map_err(|_| "DELETE_FAILED".to_string())?;
-    cleanup_search_index_on_delete(relative_path, user_id, app_state);
     Ok(())
 }

@@ -12,7 +12,8 @@
 | expire_at | TIMESTAMP | NULL | 到期时间，null表示永久有效 |
 | remark | TEXT | NULL | 备注信息 |
 | recycle_bin_path | TEXT | | 回收站路径 |
-| feature_order | TEXT | DEFAULT 'file,photo,music,video,book,note,password' | 功能排序，逗号分隔 |
+| feature_order | TEXT | DEFAULT 'file,ai' | 侧边栏功能排序，逗号分隔 |
 | created_at | TIMESTAMP | DEFAULT CURRENT_TIMESTAMP | 创建时间 |
 | updated_at | TIMESTAMP | DEFAULT CURRENT_TIMESTAMP | 更新时间 |
-| ebook_path | TEXT | NULL | 电子书数据存储目录（相对/绝对路径），用于存放电子书元数据；非空即表示已启用电子书模块 |
+| mail_address | TEXT | NULL | 通知收件邮箱；为空表示未配置 |
+| mail_enabled | INTEGER | NOT NULL DEFAULT 1 | 是否接收邮件通知；关闭后只落站内消息 |

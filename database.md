@@ -10,7 +10,15 @@
 | compress_cache | 压缩缓存表，记录文件夹压缩任务的临时状态 |
 | backup_rules | 备份规则表，存储用户的备份配置 |
 | backup_logs | 备份日志表，记录备份任务的执行历史 |
-| vaults | 密码库表，存储密码库的元信息 |
+| ai_connections | AI 连接与设备授权令牌 |
+| ai_activities | AI 与轻应用的文件/通知活动记录 |
+| ai_user_dirs | AI 目录授权 |
+| ai_user_config | AI 用户配置（记忆目录） |
+| notifications | 站内通知 |
+| app_states | 轻应用上下架状态 |
+| app_bindings | 用户与应用数据目录绑定 |
+| app_user_prefs | 用户应用启用与排序 |
+| app_logs | 轻应用执行日志 |
 
 ## 表详情
 
@@ -19,4 +27,4 @@
 - [用户模块数据表](database/user.md)
 - [文件模块数据表](database/file.md)
 - [备份模块数据表](database/backup.md)
-- [密码库模块数据表](database/vault.md)
+- [AI 开放与轻应用数据表](database/ai_open.md)

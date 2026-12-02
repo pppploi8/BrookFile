@@ -15,10 +15,10 @@ jobs:
         include:
           - os: ubuntu-latest
             artifact: brookfile_linux_x86-64
-            binary: output/backend
+            binary: output/brookfile_linux_x86-64
           - os: windows-latest
             artifact: brookfile_windows_x86-64.exe
-            binary: output/backend.exe
+            binary: output/brookfile_windows_x86-64.exe
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -39,10 +39,6 @@ jobs:
 
       - name: Build
         run: python build.py
-
-      - name: Rename artifact
-        shell: bash
-        run: mv ${{ matrix.binary }} output/${{ matrix.artifact }}
 
       - uses: actions/upload-artifact@v4
         with:

@@ -33,13 +33,13 @@ def test_session_api(session, root_path):
     original_timeout_days = data['session_timeout_days']
     original_max_devices = data['max_login_devices']
     original_system_name = data['system_name']
-    original_fulltext = data.get('notebook_fulltext_search', True)
+    original_fulltext = data.get('fulltext_search_enabled', True)
 
     resp = session.post(f'{BASE_URL}/api/system/update_settings', json={
         'system_name': original_system_name,
         'session_timeout_days': 0,
         'max_login_devices': 3,
-        'notebook_fulltext_search': original_fulltext,
+        'fulltext_search_enabled': original_fulltext,
     })
     assert resp.json()['success'] is False
     assert resp.json()['fail_code'] == 'INVALID_PARAM'
@@ -48,7 +48,7 @@ def test_session_api(session, root_path):
         'system_name': original_system_name,
         'session_timeout_days': 3,
         'max_login_devices': 0,
-        'notebook_fulltext_search': original_fulltext,
+        'fulltext_search_enabled': original_fulltext,
     })
     assert resp.json()['success'] is False
     assert resp.json()['fail_code'] == 'INVALID_PARAM'
@@ -57,7 +57,7 @@ def test_session_api(session, root_path):
         'system_name': original_system_name,
         'session_timeout_days': 5,
         'max_login_devices': 2,
-        'notebook_fulltext_search': original_fulltext,
+        'fulltext_search_enabled': original_fulltext,
     })
     assert resp.json()['success'] is True
 
@@ -70,7 +70,7 @@ def test_session_api(session, root_path):
         'system_name': original_system_name,
         'session_timeout_days': original_timeout_days,
         'max_login_devices': original_max_devices,
-        'notebook_fulltext_search': original_fulltext,
+        'fulltext_search_enabled': original_fulltext,
     })
 
     # ================================================================
@@ -95,7 +95,7 @@ def test_session_api(session, root_path):
         'system_name': original_system_name,
         'session_timeout_days': original_timeout_days,
         'max_login_devices': 2,
-        'notebook_fulltext_search': original_fulltext,
+        'fulltext_search_enabled': original_fulltext,
     })
 
     sess_b = requests.Session()
@@ -122,7 +122,7 @@ def test_session_api(session, root_path):
         'system_name': original_system_name,
         'session_timeout_days': original_timeout_days,
         'max_login_devices': original_max_devices,
-        'notebook_fulltext_search': original_fulltext,
+        'fulltext_search_enabled': original_fulltext,
     })
 
     # ================================================================

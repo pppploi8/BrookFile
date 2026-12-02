@@ -35,12 +35,20 @@
 </template>
 
 <script setup lang="ts">
-import { reactive } from 'vue'
+import { onMounted, reactive } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
+import { getMailConfig, saveMailConfig, testMailConfig } from '@/api/ai'
 
 const { t } = useI18n()
-const form = reactive({
+const form = reactive<{
+  sender: string
+  host: string
+  port: number
+  security: 'starttls' | 'ssl' | 'none'
+  account: string
+  password: string
+}>({
   sender: '',
   host: '',
   port: 587,
@@ -49,12 +57,30 @@ const form = reactive({
   password: '',
 })
 
-function testConnection(): void {
-  ElMessage.success(t('aiOpen.serverTest'))
+onMounted(async () => {
+  try {
+    const data = await getMailConfig()
+    form.sender = data.sender
+    form.host = data.host
+    form.port = data.port
+    form.security = data.security
+    form.account = data.account
+    form.password = data.password
+  } catch {}
+})
+
+async function testConnection(): Promise<void> {
+  try {
+    await testMailConfig({ ...form })
+    ElMessage.success(t('aiOpen.serverTestOk'))
+  } catch {}
 }
 
-function save(): void {
-  ElMessage.success(t('common.submit'))
+async function save(): Promise<void> {
+  try {
+    await saveMailConfig({ ...form })
+    ElMessage.success(t('common.submit'))
+  } catch {}
 }
 </script>
 

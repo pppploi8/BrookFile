@@ -1,7 +1,10 @@
 # API 文档
 
 ## 接口概述
-本项目提供以下接口：
+
+> AI 授权与轻应用管理、运行时、Skill CLI 分别见 [AI 开放接口](api/ai_open.md)、[轻应用运行时接口](api/apps.md)、[Skill CLI 接口](api/skill.md)。
+
+本项目提供以下核心接口：
 1. **系统信息接口**：POST /api/system/info
 2. **初始化接口**：POST /api/system/init
 3. **文件夹浏览接口**：POST /api/system/browse
@@ -36,53 +39,28 @@
 32. **取消备份任务接口**：POST /api/backup/cancel
 33. **获取任务进度接口**：POST /api/backup/progress
 34. **获取历史备份日志接口**：POST /api/backup/logs
-35. **获取密码库列表接口**：POST /api/vault/list
-36. **创建密码库接口**：POST /api/vault/create
-37. **编辑密码库接口**：POST /api/vault/update
-38. **删除密码库接口**：POST /api/vault/delete
-39. **导入密码库接口**：POST /api/vault/import
-40. **单文件上传接口**：POST /api/vault/upload_single
-41. **更新密码库元数据接口**：POST /api/vault/update_meta
-42. **笔记本列表接口**：POST /api/notebook/list
-43. **创建笔记本接口**：POST /api/notebook/create
-44. **打开笔记本接口**：POST /api/notebook/open
-45. **更新笔记本接口**：POST /api/notebook/update
-46. **删除笔记本接口**：POST /api/notebook/delete
-47. **读取笔记接口**：POST /api/notebook/read_note
-48. **创建文件夹接口**：POST /api/notebook/create_folder
-49. **保存笔记接口**：POST /api/notebook/save_note
-50. **保存冲突接口**：POST /api/notebook/save_conflict
-51. **文件树接口**：POST /api/notebook/file_tree
-52. **重命名接口**：POST /api/notebook/rename
-53. **移动接口**：POST /api/notebook/move
-54. **获取附件接口**：GET /api/notebook/attachment
-55. **获取附件令牌接口**：POST /api/notebook/attachment_token
-56. **搜索笔记接口**：POST /api/notebook/search
-57. **上传附件接口**：POST /api/notebook/upload_attachment
-58. **删除文件夹接口**：POST /api/notebook/delete_folder
-59. **批量删除接口**：POST /api/notebook/batch_delete
-60. **获取分享信息接口**：POST /api/share/info
-61. **获取下载令牌接口**：POST /api/share/get_download_token
-62. **下载分享文件接口**：GET /api/share/file/{code}
-63. **创建分享接口**：POST /api/share/create
-64. **查询文件分享接口**：POST /api/share/get_by_path
-65. **分享列表接口**：POST /api/share/list
-66. **删除分享接口**：POST /api/share/delete
-67. **检查恢复目标接口**：POST /api/restore/check
-68. **启动恢复接口**：POST /api/restore/start
-69. **恢复进度接口**：POST /api/restore/progress
-70. **取消恢复接口**：POST /api/restore/cancel
-71. **重试文件接口**：POST /api/restore/retry_file
-72. **WebDAV配置列表接口**：POST /api/webdav/list
-73. **创建WebDAV配置接口**：POST /api/webdav/create
-74. **更新WebDAV配置接口**：POST /api/webdav/update
-75. **删除WebDAV配置接口**：POST /api/webdav/delete
-76. **回收站列表接口**：POST /api/recycle/list
-77. **恢复回收站项目接口**：POST /api/recycle/restore
-78. **批量恢复回收站项目接口**：POST /api/recycle/batch_restore
-79. **删除回收站项目接口**：POST /api/recycle/delete
-80. **批量删除回收站项目接口**：POST /api/recycle/batch_delete
-81. **清空回收站接口**：POST /api/recycle/empty
+35. **获取分享信息接口**：POST /api/share/info
+36. **获取下载令牌接口**：POST /api/share/get_download_token
+37. **下载分享文件接口**：GET /api/share/file/{code}
+38. **创建分享接口**：POST /api/share/create
+39. **查询文件分享接口**：POST /api/share/get_by_path
+40. **分享列表接口**：POST /api/share/list
+41. **删除分享接口**：POST /api/share/delete
+42. **检查恢复目标接口**：POST /api/restore/check
+43. **启动恢复接口**：POST /api/restore/start
+44. **恢复进度接口**：POST /api/restore/progress
+45. **取消恢复接口**：POST /api/restore/cancel
+46. **重试文件接口**：POST /api/restore/retry_file
+47. **WebDAV配置列表接口**：POST /api/webdav/list
+48. **创建WebDAV配置接口**：POST /api/webdav/create
+49. **更新WebDAV配置接口**：POST /api/webdav/update
+50. **删除WebDAV配置接口**：POST /api/webdav/delete
+51. **回收站列表接口**：POST /api/recycle/list
+52. **恢复回收站项目接口**：POST /api/recycle/restore
+53. **批量恢复回收站项目接口**：POST /api/recycle/batch_restore
+54. **删除回收站项目接口**：POST /api/recycle/delete
+55. **批量删除回收站项目接口**：POST /api/recycle/batch_delete
+56. **清空回收站接口**：POST /api/recycle/empty
 
 ## 系统全局错误编码
 
@@ -102,9 +80,10 @@
 - [文件模块接口](api/file.md)
 - [用户模块接口](api/user.md)
 - [备份模块接口](api/backup.md)
-- [密码库模块接口](api/vault.md)
-- [笔记本模块接口](api/notebook.md)
 - [分享模块接口](api/share.md)
 - [恢复模块接口](api/restore.md)
 - [WebDAV模块接口](api/webdav.md)
 - [回收站模块接口](api/recycle.md)
+- [AI 开放接口](api/ai_open.md)
+- [轻应用运行时接口](api/apps.md)
+- [Skill CLI 接口](api/skill.md)

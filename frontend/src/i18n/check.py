@@ -1,6 +1,8 @@
 import re
-zh = open(r'C:\Users\pppploi8\Documents\Code\RustFile\frontend\src\i18n\locales\zh.ts', encoding='utf-8').read()
-en = open(r'C:\Users\pppploi8\Documents\Code\RustFile\frontend\src\i18n\locales\en.ts', encoding='utf-8').read()
+from pathlib import Path
+locales = Path(__file__).resolve().parent / 'locales'
+zh = (locales / 'zh.ts').read_text(encoding='utf-8')
+en = (locales / 'en.ts').read_text(encoding='utf-8')
 def extract_keys(content):
     keys = set()
     for m in re.finditer(r"'([a-zA-Z0-9_]+)'\s*:", content):

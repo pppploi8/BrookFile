@@ -1,0 +1,306 @@
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::path::Path;
+
+pub const APP_API_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct TunnelDecl {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub r#type: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct DirDecl {
+    #[serde(default)]
+    pub key: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default = "default_true")]
+    pub required: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct EntryDecl {
+    #[serde(default)]
+    pub script: String,
+    #[serde(default)]
+    pub method: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct LifecycleDecl {
+    #[serde(default)]
+    pub start: String,
+    #[serde(default)]
+    pub stop: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct BackgroundDecl {
+    #[serde(default)]
+    pub script: String,
+    #[serde(default)]
+    pub module: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct TimerDecl {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub schedule: String,
+    #[serde(default)]
+    pub script: String,
+    #[serde(default)]
+    pub method: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct CliDecl {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub input: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct Permissions {
+    #[serde(default)]
+    pub notify: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct Manifest {
+    #[serde(default)]
+    pub api: u32,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub version: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub icon: String,
+    /// 值域：`static`（页面）/ `tunnel`（通道）
+    #[serde(default)]
+    pub form: String,
+    #[serde(default)]
+    pub tunnels: Vec<TunnelDecl>,
+    #[serde(default)]
+    pub dirs: Vec<DirDecl>,
+    #[serde(default)]
+    pub entry: EntryDecl,
+    #[serde(default)]
+    pub page: String,
+    /// 值域：`full`（全屏）/ `embedded`（局部）
+    #[serde(default)]
+    pub render: String,
+    #[serde(default)]
+    pub lifecycle: Option<LifecycleDecl>,
+    #[serde(default)]
+    pub background: Option<BackgroundDecl>,
+    #[serde(default)]
+    pub timers: Vec<TimerDecl>,
+    #[serde(default)]
+    pub cli: Vec<CliDecl>,
+    #[serde(default)]
+    pub requires: Vec<String>,
+    #[serde(default)]
+    pub permissions: Permissions,
+}
+
+fn relative_ok(path: &str) -> bool {
+    !path.is_empty()
+        && !path.starts_with('/')
+        && !path.contains("..")
+        && !path.contains('\\')
+        && !path.contains('\0')
+}
+
+fn valid_identifier(value: &str) -> bool {
+    let mut chars = value.chars();
+    match chars.next() {
+        Some(c) if c.is_ascii_alphabetic() => {}
+        _ => return false,
+    }
+    chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn valid_key(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 32
+        && value.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+}
+
+impl Manifest {
+    pub fn render_mode(&self) -> &str {
+        if self.render == "full" {
+            "full"
+        } else {
+            "embedded"
+        }
+    }
+
+    /// 校验 app.json；返回全部错误，便于 CLI 一次报全。
+    pub fn validate(&self, app_dir: &Path) -> Vec<String> {
+        let mut errors: Vec<String> = Vec::new();
+        if self.api != APP_API_VERSION {
+            errors.push(format!("api 必须为 {}", APP_API_VERSION));
+        }
+        if self.name.trim().is_empty() || self.name.chars().count() > 32 {
+            errors.push("name 必填且不超过 32 个字符".to_string());
+        }
+        if !is_semver(&self.version) {
+            errors.push("version 必须形如 1.0.0".to_string());
+        }
+        if self.form != "static" && self.form != "tunnel" {
+            errors.push("form 只能是 static 或 tunnel".to_string());
+        }
+        if !self.render.is_empty() && self.render != "full" && self.render != "embedded" {
+            errors.push("render 只能是 full 或 embedded".to_string());
+        }
+        if !self.page.is_empty() && !relative_ok(&self.page) {
+            errors.push("page 必须是包内相对路径".to_string());
+        }
+        if self.icon.trim().is_empty() {
+            errors.push("icon 必填".to_string());
+        } else if !relative_ok(&self.icon) || !self.icon.to_ascii_lowercase().ends_with(".svg") {
+            errors.push("icon 必须是包内 SVG 相对路径".to_string());
+        } else if !app_dir.join(&self.icon).is_file() {
+            errors.push(format!("icon 不存在：{}", self.icon));
+        }
+        if self.form == "static" {
+            if self.page.is_empty() {
+                errors.push("页面形态必须声明 page".to_string());
+            } else if !app_dir.join(&self.page).is_file() {
+                errors.push(format!("page 不存在：{}", self.page));
+            }
+        }
+        if self.entry.script.is_empty() || self.entry.method.is_empty() {
+            errors.push("entry.script 与 entry.method 必填".to_string());
+        } else if !relative_ok(&self.entry.script) {
+            errors.push("entry.script 必须是包内相对路径".to_string());
+        } else if !app_dir.join(&self.entry.script).is_file() {
+            errors.push(format!("entry.script 不存在：{}", self.entry.script));
+        }
+        if !valid_identifier(&self.entry.method) {
+            errors.push("entry.method 必须是合法函数名".to_string());
+        }
+
+        let mut dir_keys: HashSet<&str> = HashSet::new();
+        if self.dirs.len() > 8 {
+            errors.push("dirs 最多 8 项".to_string());
+        }
+        for dir in &self.dirs {
+            if !valid_key(&dir.key) {
+                errors.push(format!("dirs.key 非法：{}", dir.key));
+            }
+            if dir.name.trim().is_empty() || dir.name.chars().count() > 16 {
+                errors.push(format!("dirs.name 必填且不超过 16 字：{}", dir.key));
+            }
+            if !dir_keys.insert(&dir.key) {
+                errors.push(format!("dirs.key 重复：{}", dir.key));
+            }
+        }
+
+        let mut tunnel_names: HashSet<&str> = HashSet::new();
+        if self.form == "tunnel" && self.tunnels.is_empty() {
+            errors.push("通道形态必须至少声明一个 tunnel".to_string());
+        }
+        for tunnel in &self.tunnels {
+            if !valid_key(&tunnel.name) {
+                errors.push(format!("tunnels.name 非法：{}", tunnel.name));
+            }
+            if !tunnel_names.insert(&tunnel.name) {
+                errors.push(format!("tunnels.name 重复：{}", tunnel.name));
+            }
+            if !matches!(tunnel.r#type.as_str(), "http" | "ws" | "tcp") {
+                errors.push(format!("tunnels.type 只能是 http/ws/tcp：{}", tunnel.name));
+            }
+        }
+
+        if let Some(lifecycle) = &self.lifecycle {
+            for (field, value) in [("start", &lifecycle.start), ("stop", &lifecycle.stop)] {
+                if !value.is_empty() && !valid_identifier(value) {
+                    errors.push(format!("lifecycle.{} 必须是合法函数名", field));
+                }
+            }
+        }
+
+        if let Some(background) = &self.background {
+            if background.script.is_empty() || !relative_ok(&background.script) {
+                errors.push("background.script 必须是包内相对路径".to_string());
+            } else if !app_dir.join(&background.script).is_file() {
+                errors.push(format!("background.script 不存在：{}", background.script));
+            }
+        }
+
+        let mut timer_names: HashSet<&str> = HashSet::new();
+        if self.timers.len() > 16 {
+            errors.push("timers 最多 16 项".to_string());
+        }
+        for timer in &self.timers {
+            if !valid_key(&timer.name) {
+                errors.push(format!("timers.name 非法：{}", timer.name));
+            }
+            if !timer_names.insert(&timer.name) {
+                errors.push(format!("timers.name 重复：{}", timer.name));
+            }
+            if crate::apps::cron::Cron::parse(&timer.schedule).is_none() {
+                errors.push(format!("timers.schedule 非法（六段 cron）：{}", timer.schedule));
+            }
+            if timer.script.is_empty() || !relative_ok(&timer.script) {
+                errors.push(format!("timers.script 必须是包内相对路径：{}", timer.name));
+            } else if !app_dir.join(&timer.script).is_file() {
+                errors.push(format!("timers.script 不存在：{}", timer.script));
+            }
+            if !valid_identifier(&timer.method) {
+                errors.push(format!("timers.method 必须是合法函数名：{}", timer.name));
+            }
+        }
+
+        let mut cli_names: HashSet<&str> = HashSet::new();
+        if self.cli.len() > 32 {
+            errors.push("cli 最多 32 项".to_string());
+        }
+        for item in &self.cli {
+            if !valid_identifier(&item.name) {
+                errors.push(format!("cli.name 必须是合法函数名：{}", item.name));
+            }
+            if !cli_names.insert(&item.name) {
+                errors.push(format!("cli.name 重复：{}", item.name));
+            }
+            if item.description.trim().is_empty() || item.description.chars().count() > 120 {
+                errors.push(format!("cli.description 必填且不超过 120 字：{}", item.name));
+            }
+            if item.input.chars().count() > 400 {
+                errors.push(format!("cli.input 不超过 400 字：{}", item.name));
+            }
+        }
+
+        for module in &self.requires {
+            if !matches!(module.as_str(), "fs" | "sqlite" | "text" | "http" | "notify" | "push" | "channel" | "background" | "hash" | "log" | "ws") {
+                errors.push(format!("requires 含未定义模块：{}", module));
+            }
+        }
+
+        errors
+    }
+}
+
+fn is_semver(value: &str) -> bool {
+    let parts: Vec<&str> = value.split('.').collect();
+    if parts.len() != 3 {
+        return false;
+    }
+    parts.iter().all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+}

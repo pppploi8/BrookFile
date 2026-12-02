@@ -3,7 +3,13 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 use crate::app_state::AppState;
 use crate::handlers::{ApiResponse, get_current_user_id, get_user_root_path, internal_error_response, is_path_under_root, move_recursive};
-use crate::handlers::file::{get_recycle_bin_path, cleanup_search_index_on_restore};
+use crate::handlers::file::get_recycle_bin_path;
+
+fn restore_relative_path(original: &str) -> String {
+    original
+        .trim_start_matches(|c| c == '/' || c == '\\')
+        .to_string()
+}
 
 #[derive(Debug, Deserialize)]
 pub struct RecycleListRequest {
@@ -168,7 +174,8 @@ pub async fn restore_recycle_item(
         Err(e) => return internal_error_response("/api/recycle/restore", &e),
     };
 
-    let target_path = Path::new(&root_path).join(&item.original_path);
+    let relative_path = restore_relative_path(&item.original_path);
+    let target_path = Path::new(&root_path).join(&relative_path);
     if !is_path_under_root(&target_path, Path::new(&root_path)) {
         return HttpResponse::Ok().json(ApiResponse {
             success: false,
@@ -207,8 +214,6 @@ pub async fn restore_recycle_item(
 
     let record_dir = Path::new(&recycle_bin_path).join(&item.id);
     let _ = std::fs::remove_dir_all(&record_dir);
-
-    cleanup_search_index_on_restore(&item.original_path, &user_id, &app_state);
 
     HttpResponse::Ok().json(ApiResponse {
         success: true,
@@ -278,7 +283,8 @@ pub async fn batch_restore_recycle_items(
             }
         }
         for item in &items {
-            let target_path = Path::new(&root_path).join(&item.original_path);
+            let relative_path = restore_relative_path(&item.original_path);
+            let target_path = Path::new(&root_path).join(&relative_path);
             if is_path_under_root(&target_path, Path::new(&root_path)) && target_path.exists() {
                 if !conflict_items.iter().any(|c| c.id == item.id) {
                     conflict_items.push(ConflictItem {
@@ -306,7 +312,8 @@ pub async fn batch_restore_recycle_items(
     let mut failed_paths: Vec<String> = Vec::new();
 
     for item in &items {
-        let target_path = Path::new(&root_path).join(&item.original_path);
+        let relative_path = restore_relative_path(&item.original_path);
+        let target_path = Path::new(&root_path).join(&relative_path);
 
         if !is_path_under_root(&target_path, Path::new(&root_path)) {
             failed_paths.push(item.original_path.clone());
@@ -334,8 +341,6 @@ pub async fn batch_restore_recycle_items(
 
         let record_dir = Path::new(&recycle_bin_path).join(&item.id);
         let _ = std::fs::remove_dir_all(&record_dir);
-
-        cleanup_search_index_on_restore(&item.original_path, &user_id, &app_state);
     }
 
     if !failed_paths.is_empty() {

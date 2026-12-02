@@ -1,0 +1,15 @@
+{
+  "api": 1,
+  "name": "密码库",
+  "version": "1.3.0",
+  "description": "端到端加密的密码保险箱",
+  "icon": "assets/vault.svg",
+  "form": "static",
+  "page": "site/index.html",
+  "render": "embedded",
+  "dirs": [
+    { "key": "vault", "name": "密码库目录", "required": true }
+  ],
+  "entry": { "script": "scripts/main.js", "method": "vaultList" },
+  "requires": ["fs", "log"]
+}

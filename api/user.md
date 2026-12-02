@@ -21,7 +21,7 @@
     "is_admin": true,
     "expire_at": "2025-12-31T23:59:59Z",
     "remark": "管理员",
-    "feature_order": "file,music,video,book,note,password",
+    "feature_order": "file,ai",
     "created_at": "2024-01-01T00:00:00Z",
     "updated_at": "2024-01-01T00:00:00Z"
   }
@@ -76,7 +76,7 @@
   "is_admin": true,
   "expire_at": "2025-12-31T23:59:59Z",
   "remark": "管理员",
-  "feature_order": "file,music,video,book,note,password",
+  "feature_order": "file,ai",
   "created_at": "2024-01-01T00:00:00Z",
   "updated_at": "2024-01-01T00:00:00Z"
 }
@@ -417,13 +417,13 @@
 **请求参数**：
 ```json
 {
-  "feature_order": "file,music,video,book,note,password"
+  "feature_order": "file,ai"
 }
 ```
 
 | 字段 | 类型 | 必填 | 说明 |
 |-----|------|------|------|
-| feature_order | string | 是 | 功能排序，逗号分隔，必须包含 file/photo/music/video/book/note/password |
+| feature_order | string | 是 | 功能排序，逗号分隔，必须包含 file/ai |
 
 **返回值**：
 
@@ -448,4 +448,3 @@
 | `NOT_LOGGED_IN` | 用户未登录 |
 | `INVALID_FEATURE_ORDER` | 排序格式无效 |
 | `INTERNAL_ERROR` | 内部错误 |
-

@@ -48,7 +48,11 @@ function handleNotLoggedIn() {
   userStore.logout()
   // 跳转也每次都执行：用户可能在提示冷却期内从登录页退回受保护页
   if (router.currentRoute.value.path !== '/login') {
-    router.push('/login')
+    router.push({
+      path: '/login',
+      query: { redirect: router.currentRoute.value.fullPath },
+      replace: true,
+    })
   }
   if (Date.now() - notLoggedInHandledAt < NOT_LOGGED_IN_COOLDOWN_MS) return
   notLoggedInHandledAt = Date.now()
@@ -164,9 +168,6 @@ export interface UserInfo {
   feature_order?: string
   recycle_bin_enabled?: boolean
   has_shares?: boolean
-  ebook_path?: string
-  ebook_enabled?: boolean
-  ebook_db_status?: string
 }
 
 export interface InitRequest {
@@ -320,21 +321,35 @@ export async function updateFeatureOrder(featureOrder: string): Promise<ApiRespo
   return requestWithSuccess({ method: 'POST', url: '/user/update_feature_order', data: { feature_order: featureOrder } })
 }
 
-export async function setEbookPath(path: string): Promise<ApiResponse> {
-  return requestWithSuccess({ method: 'POST', url: '/user/set_ebook_path', data: { ebook_path: path } })
-}
-
 export async function browseFolders(path?: string): Promise<BrowseResponse> {
   const data = path ? { path } : {}
   return request({ method: 'POST', url: '/system/browse', data })
 }
 
 export async function browseFiles(path?: string): Promise<FileBrowseResponse> {
+  const bridge = (window as any).bf
+  if (bridge && typeof bridge.call === 'function') {
+    const result = await bridge.call('browse', { path: path || '' })
+    return { files: Array.isArray(result && result.files) ? result.files : [] }
+  }
   const data = path ? { path } : {}
   return request({ method: 'POST', url: '/file/browse', data })
 }
 
 export async function fetchDownloadFile(path: string, signal?: AbortSignal): Promise<Response> {
+  const bridge = (window as any).bf
+  if (bridge && typeof bridge.file === 'function') {
+    if (signal && signal.aborted) throw Object.assign(new Error('aborted'), { fail_code: 'ABORTED' })
+    const blob: Blob = await bridge.file('readFile', { path })
+    if (signal && signal.aborted) throw Object.assign(new Error('aborted'), { fail_code: 'ABORTED' })
+    return new Response(blob, {
+      status: 200,
+      headers: {
+        'Content-Type': blob.type || 'application/octet-stream',
+        'Content-Length': String(blob.size),
+      },
+    })
+  }
   return requestRaw({ url: '/file/download', data: { path }, signal })
 }
 
@@ -768,358 +783,6 @@ export async function emptyRecycleBin(): Promise<ApiResponse> {
   return requestWithSuccess({ method: 'POST', url: '/recycle/empty', data: {} })
 }
 
-export interface VaultListItem {
-  id: string
-  name: string
-  description: string
-  path: string
-  filename: string
-  created_at: string | null
-  updated_at: string | null
-}
-
-export interface VaultListResponse {
-  vaults: VaultListItem[]
-}
-
-export interface CreateVaultRequest {
-  name: string
-  description?: string
-  path: string
-  filename: string
-  file_data: string
-}
-
-export interface CreateVaultResponse {
-  success: boolean
-  fail_code?: string
-  id?: string
-}
-
-export interface UpdateVaultRequest {
-  id: string
-  file_data?: string
-}
-
-export interface ImportVaultRequest {
-  name: string
-  description?: string
-  file_path: string
-}
-
-export interface ImportVaultResponse {
-  success: boolean
-  fail_code?: string
-  id?: string
-}
-
-export async function listVaults(): Promise<VaultListResponse> {
-  const response = await request<VaultListResponse>({ method: 'POST', url: '/vault/list' })
-  return response
-}
-
-export async function createVault(data: CreateVaultRequest): Promise<CreateVaultResponse> {
-  return request<CreateVaultResponse>({ method: 'POST', url: '/vault/create', data, skipErrorMessage: true, rawResponse: true })
-}
-
-export async function updateVault(data: UpdateVaultRequest): Promise<ApiResponse> {
-  return requestWithSuccess({ method: 'POST', url: '/vault/update', data })
-}
-
-export interface UpdateVaultMetaRequest {
-  id: string
-  name?: string
-  description?: string
-}
-
-export async function updateVaultMeta(data: UpdateVaultMetaRequest): Promise<ApiResponse> {
-  return requestWithSuccess({ method: 'POST', url: '/vault/update_meta', data })
-}
-
-export async function deleteVault(id: string): Promise<ApiResponse> {
-  return requestWithSuccess({ method: 'POST', url: '/vault/delete', data: { id } })
-}
-
-export async function importVault(data: ImportVaultRequest): Promise<ImportVaultResponse> {
-  return request<ImportVaultResponse>({ method: 'POST', url: '/vault/import', data, skipErrorMessage: true, rawResponse: true })
-}
-
-export async function uploadSingleFile(filePath: string, fileData: string): Promise<ApiResponse> {
-  const binaryStr = atob(fileData)
-  const bytes = new Uint8Array(binaryStr.length)
-  for (let i = 0; i < binaryStr.length; i++) {
-    bytes[i] = binaryStr.charCodeAt(i)
-  }
-  const blob = new Blob([bytes])
-  const formData = new FormData()
-  formData.append('path', filePath)
-  formData.append('file', blob, 'vault.dat')
-  return requestWithSuccess({ method: 'POST', url: '/vault/upload_single', data: formData, headers: { 'Content-Type': 'multipart/form-data' } })
-}
-
-// ==================== 笔记本相关接口 ====================
-
-export interface NotebookItem {
-  id: string
-  name: string
-  description: string
-  path: string
-  encrypted: boolean
-  created_at: string | null
-  updated_at: string | null
-}
-
-export interface NotebookListResponse {
-  success: boolean
-  notebooks: NotebookItem[]
-}
-
-export interface CreateNotebookRequest {
-  name: string
-  description?: string
-  path: string
-  encrypted?: boolean
-  signature?: string
-}
-
-export interface CreateNotebookResponse {
-  success: boolean
-  fail_code?: string
-  id?: string
-}
-
-export interface OpenNotebookRequest {
-  name: string
-  description?: string
-  path: string
-  encrypted?: boolean
-}
-
-export interface UpdateNotebookRequest {
-  id: string
-  name: string
-  description?: string
-}
-
-export interface DeleteNotebookRequest {
-  id: string
-}
-
-export interface ReadNoteRequest {
-  notebook_id: string
-  path: string
-}
-
-export interface ReadNoteResponse {
-  success: boolean
-  content: string
-  hash: string
-}
-
-export interface ReadNoteErrorResponse {
-  success: false
-  fail_code: string
-}
-
-export interface SaveNoteRequest {
-  notebook_id: string
-  path: string
-  content: string
-  hash?: string
-}
-
-export interface SaveNoteResponse {
-  success: boolean
-  fail_code?: string
-  hash?: string
-  server_content?: string
-  server_hash?: string
-}
-
-export interface SaveConflictRequest {
-  notebook_id: string
-  path: string
-  content: string
-}
-
-export interface SaveConflictResponse {
-  success: boolean
-  fail_code?: string
-  conflict_path?: string
-  hash?: string
-}
-
-export interface FileTreeNode {
-  name: string
-  path: string
-  is_dir: boolean
-  children?: FileTreeNode[]
-}
-
-export interface FileTreeRequest {
-  notebook_id: string
-}
-
-export interface FileTreeResponse {
-  success: boolean
-  tree: FileTreeNode[]
-}
-
-export interface RenameNoteRequest {
-  notebook_id: string
-  old_path: string
-  new_name: string
-}
-
-export interface RenameNoteResponse {
-  success: boolean
-  fail_code?: string
-  new_path?: string
-}
-
-export interface MoveNoteRequest {
-  notebook_id: string
-  source_path: string
-  target_folder: string
-}
-
-export interface MoveNoteResponse {
-  success: boolean
-  fail_code?: string
-  new_path?: string
-}
-
-export interface AttachmentTokenRequest {
-  notebook_id: string
-  key?: string
-}
-
-export interface AttachmentTokenResponse {
-  success: boolean
-  fail_code?: string
-  token?: string
-  expires_in?: number
-}
-
-export async function listNotebooks(): Promise<NotebookListResponse> {
-  return request({ method: 'POST', url: '/notebook/list' })
-}
-
-export async function createNotebook(data: CreateNotebookRequest): Promise<CreateNotebookResponse> {
-  return request({ method: 'POST', url: '/notebook/create', data, skipErrorMessage: true, rawResponse: true })
-}
-
-export async function openNotebook(data: OpenNotebookRequest): Promise<CreateNotebookResponse> {
-  return request({ method: 'POST', url: '/notebook/open', data, skipErrorMessage: true, rawResponse: true })
-}
-
-export async function updateNotebook(data: UpdateNotebookRequest): Promise<ApiResponse> {
-  return requestWithSuccess({ method: 'POST', url: '/notebook/update', data })
-}
-
-export async function deleteNotebook(id: string): Promise<ApiResponse> {
-  return requestWithSuccess({ method: 'POST', url: '/notebook/delete', data: { id } })
-}
-
-export async function readNote(data: ReadNoteRequest): Promise<ReadNoteResponse | ReadNoteErrorResponse> {
-  return request({ method: 'POST', url: '/notebook/read_note', data, skipErrorMessage: true, rawResponse: true })
-}
-
-export async function saveNote(data: SaveNoteRequest): Promise<SaveNoteResponse> {
-  return request({ method: 'POST', url: '/notebook/save_note', data, skipErrorMessage: true, rawResponse: true })
-}
-
-export async function createNotebookFolder(notebookId: string, path: string): Promise<ApiResponse> {
-  return requestWithSuccess({ method: 'POST', url: '/notebook/create_folder', data: { notebook_id: notebookId, path } })
-}
-
-export async function saveConflict(data: SaveConflictRequest): Promise<SaveConflictResponse> {
-  return request({ method: 'POST', url: '/notebook/save_conflict', data, skipErrorMessage: true, rawResponse: true })
-}
-
-export async function getFileTree(data: FileTreeRequest): Promise<FileTreeResponse> {
-  return request({ method: 'POST', url: '/notebook/file_tree', data })
-}
-
-export async function renameNote(data: RenameNoteRequest): Promise<RenameNoteResponse> {
-  return request({ method: 'POST', url: '/notebook/rename', data, skipErrorMessage: true, rawResponse: true })
-}
-
-export async function moveNote(data: MoveNoteRequest): Promise<MoveNoteResponse> {
-  return request({ method: 'POST', url: '/notebook/move', data, skipErrorMessage: true, rawResponse: true })
-}
-
-export async function getAttachmentToken(data: AttachmentTokenRequest): Promise<AttachmentTokenResponse> {
-  return request({ method: 'POST', url: '/notebook/attachment_token', data, skipErrorMessage: true, rawResponse: true })
-}
-
-export function getAttachmentUrl(notebookId: string, path: string, token: string): string {
-  const params = new URLSearchParams({ path, notebook_id: notebookId, token })
-  return `/api/notebook/attachment?${params.toString()}`
-}
-
-export async function uploadNotebookAttachment(notebookId: string, path: string, file: File): Promise<ApiResponse & { path?: string }> {
-  const formData = new FormData()
-  formData.append('notebook_id', notebookId)
-  formData.append('path', path)
-  formData.append('file', file)
-  return requestWithSuccess({
-    method: 'POST',
-    url: '/notebook/upload_attachment',
-    data: formData,
-    headers: { 'Content-Type': 'multipart/form-data' },
-  })
-}
-
-export interface BatchDeleteNotebookRequest {
-  notebook_id: string
-  paths: string[]
-}
-
-export interface BatchDeleteNotebookResponse extends ApiResponse {
-  failed_paths?: string[]
-}
-
-export async function batchDeleteNotebookFiles(data: BatchDeleteNotebookRequest): Promise<BatchDeleteNotebookResponse> {
-  return requestWithSuccess({ method: 'POST', url: '/notebook/batch_delete', data })
-}
-
-export async function deleteNotebookFolder(notebookId: string, path: string): Promise<ApiResponse> {
-  return requestWithSuccess({ method: 'POST', url: '/notebook/delete_folder', data: { notebook_id: notebookId, path } })
-}
-
-// ==================== 笔记搜索接口 ====================
-
-export interface SearchNotesRequest {
-  keyword: string
-  notebook_id?: string
-}
-
-export interface SearchMatch {
-  line_number: number
-  content: string
-}
-
-export interface SearchResultItem {
-  notebook_id: string
-  notebook_name: string
-  note_path: string
-  title: string
-  title_matched: boolean
-  matches: SearchMatch[]
-  match_count: number
-  modified: string | null
-}
-
-export interface SearchNotesResponse {
-  success: boolean
-  results: SearchResultItem[]
-}
-
-export async function searchNotes(data: SearchNotesRequest): Promise<SearchNotesResponse> {
-  return request({ method: 'POST', url: '/notebook/search', data })
-}
-
 // ==================== 分享相关接口 ====================
 
 export interface ShareItem {
@@ -1285,7 +948,7 @@ export interface SystemSettingsResponse {
   system_name: string
   session_timeout_days: number
   max_login_devices: number
-  notebook_fulltext_search: boolean
+  fulltext_search_enabled: boolean
   has_logo: boolean
 }
 
@@ -1293,7 +956,7 @@ export interface UpdateSystemSettingsRequest {
   system_name: string
   session_timeout_days: number
   max_login_devices: number
-  notebook_fulltext_search: boolean
+  fulltext_search_enabled: boolean
 }
 
 export async function getSystemSettings(): Promise<SystemSettingsResponse> {
@@ -1302,10 +965,6 @@ export async function getSystemSettings(): Promise<SystemSettingsResponse> {
 
 export async function updateSystemSettings(data: UpdateSystemSettingsRequest): Promise<ApiResponse> {
   return requestWithSuccess({ method: 'POST', url: '/system/update_settings', data })
-}
-
-export async function rebuildNotebookIndex(): Promise<ApiResponse> {
-  return requestWithSuccess({ method: 'POST', url: '/system/rebuild_notebook_index', data: {} })
 }
 
 export async function uploadSystemLogo(file: File): Promise<ApiResponse> {

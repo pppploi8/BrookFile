@@ -1,0 +1,16 @@
+{
+  "api": 1,
+  "name": "云笔记",
+  "version": "1.2.0",
+  "description": "Markdown 在线笔记",
+  "icon": "assets/notes.svg",
+  "form": "static",
+  "page": "site/index.html",
+  "render": "embedded",
+  "background": { "script": "scripts/main.js", "module": "init" },
+  "dirs": [
+    { "key": "notes", "name": "笔记目录", "required": true }
+  ],
+  "entry": { "script": "scripts/main.js", "method": "notebookList" },
+  "requires": ["fs", "sqlite", "text", "log", "hash", "background", "push", "channel"]
+}

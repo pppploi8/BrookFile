@@ -10,6 +10,7 @@ from common import (
     build_backend, start_backend, start_frontend,
     init_system, login,
     print_error_log,
+    stop_process_tree,
     BASE_URL, FRONTEND_URL,
     DEFAULT_USERNAME, DEFAULT_PASSWORD, DEFAULT_SYSTEM_NAME,
 )
@@ -190,12 +191,7 @@ def run_frontend_test(test_func, init=True, viewport=None):
         if pw:
             pw.stop()
         if frontend_proc:
-            frontend_proc.terminate()
-            try:
-                frontend_proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                frontend_proc.kill()
-                frontend_proc.wait()
+            stop_process_tree(frontend_proc)
         if backend_proc:
             backend_proc.terminate()
             try:

@@ -592,8 +592,9 @@ import { useCryptoStore } from '@/stores/crypto'
 import {
   type NotebookItem,
   type FileTreeNode,
-} from '@/api/system'
-import { saveNote as apiSaveNote, readNote as readNoteApi, getAttachmentUrl, searchNotes, createNotebookFolder } from '@/api/system'
+} from '../../../apps/notes/src/api'
+import { saveNote as apiSaveNote, readNote as readNoteApi, getAttachmentUrl, searchNotes, createNotebookFolder } from '../../../apps/notes/src/api'
+
 import { EditorView } from '@codemirror/view'
 import type { Extension } from '@codemirror/state'
 import * as Y from 'yjs'
@@ -605,6 +606,7 @@ import DOMPurify from 'dompurify'
 import MarkdownEditor from '@/components/MarkdownEditor.vue'
 
 const { t } = useI18n()
+let chromeCloseOff: (() => void) | null = null
 const notebookStore = useNotebookStore()
 const noteStore = useNoteStore()
 const cryptoStore = useCryptoStore()
@@ -1573,7 +1575,6 @@ watch(() => noteStore.currentNote?.isLoading, async (loading) => {
       destroyCollab()
       const doc = new Y.Doc()
       ydoc.value = doc
-      isCollabMode.value = true
       const provider = new NoteCollabProvider(
         { kind: 'notebook', id: noteStore.currentNote.notebookId, path: noteStore.currentNote.path },
         doc,
@@ -1582,6 +1583,7 @@ watch(() => noteStore.currentNote?.isLoading, async (loading) => {
       provider.onStatusChange = (status) => { collabStatus.value = status }
       collabProvider.value = provider
       await provider.ready
+      isCollabMode.value = true
       doc.getText('content').observe(() => {
         if (renderTimer) clearTimeout(renderTimer)
         renderTimer = setTimeout(() => updateRenderedContent(), 300)
@@ -1596,7 +1598,7 @@ async function handleAutoSyncToggle(enabled: boolean | string | number) {
   if (!noteStore.currentNote || noteStore.currentNote.isLoading) return
   const nb = currentNotebook.value
   if (!nb || nb.encrypted) return
-  if (!val && ydoc.value) {
+  if (!val && ydoc.value && isCollabMode.value) {
     const content = ydoc.value.getText('content').toString()
     const note = noteStore.currentNote
     note.content = content
@@ -1609,7 +1611,6 @@ async function handleAutoSyncToggle(enabled: boolean | string | number) {
   if (val) {
     const doc = new Y.Doc()
     ydoc.value = doc
-    isCollabMode.value = true
     const provider = new NoteCollabProvider(
       { kind: 'notebook', id: noteStore.currentNote.notebookId, path: noteStore.currentNote.path },
       doc,
@@ -1618,6 +1619,7 @@ async function handleAutoSyncToggle(enabled: boolean | string | number) {
     provider.onStatusChange = (status) => { collabStatus.value = status }
     collabProvider.value = provider
     await provider.ready
+    isCollabMode.value = true
     doc.getText('content').observe(() => {
       if (renderTimer) clearTimeout(renderTimer)
       renderTimer = setTimeout(() => updateRenderedContent(), 300)
@@ -2069,6 +2071,10 @@ onMounted(async () => {
   window.addEventListener('resize', checkLayout)
   window.addEventListener('keydown', handleKeydown)
   window.addEventListener('beforeunload', handleBeforeUnload)
+  const chrome = (window as any).bf?.chrome
+  if (chrome && typeof chrome.onBeforeClose === 'function') {
+    chromeCloseOff = chrome.onBeforeClose(() => confirmUnsaved())
+  }
   await notebookStore.fetchNotebooks()
   treeData.value = [{ id: 'root', label: t('home.categories.notes'), isRoot: true, isLeaf: false }]
   await nextTick()
@@ -2088,6 +2094,11 @@ onUnmounted(() => {
   window.removeEventListener('resize', checkLayout)
   window.removeEventListener('keydown', handleKeydown)
   window.removeEventListener('beforeunload', handleBeforeUnload)
+  if (chromeCloseOff) {
+    chromeCloseOff()
+    chromeCloseOff = null
+  }
+  destroyCollab()
   if (renderTimer) { clearTimeout(renderTimer); renderTimer = null }
 })
 </script>

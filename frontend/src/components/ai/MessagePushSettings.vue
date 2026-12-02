@@ -31,30 +31,61 @@
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
+import { getMailHistory, getUserMail, saveUserMail, testUserMail } from '@/api/ai'
 
 const { t } = useI18n()
-const receiver = ref('admin@example.com')
-const mailConfigured = ref(true)
-const history = ref(
-  Array.from({ length: 10 }, (_, i) => ({
-    time: `2026-11-${String(29 - i).padStart(2, '0')} ${String(10 - (i % 8)).padStart(2, '0')}:32`,
-    ok: i % 5 !== 2,
-    label: i % 5 === 2 ? t('aiOpen.pushSentFailed') : t('aiOpen.pushSentSuccess'),
-  })),
+const receiver = ref('')
+const mailServiceConfigured = ref(false)
+const mailEnabled = ref(true)
+/** 只有接收邮箱和服务端 SMTP 都配置好，且用户开启邮件推送时才算已配置。 */
+const mailConfigured = computed(() =>
+  mailServiceConfigured.value && mailEnabled.value && Boolean(receiver.value.trim())
 )
+const history = ref<{ time: string; ok: boolean; label: string }[]>([])
 
-function testSend(): void {
-  const label = mailConfigured.value ? t('aiOpen.pushSentSuccess') : t('aiOpen.pushSentFailed')
-  history.value.unshift({ time: new Date().toLocaleString(), ok: mailConfigured.value, label })
-  history.value = history.value.slice(0, 10)
-  ElMessage.success(label)
+async function loadHistory(): Promise<void> {
+  try {
+    const items = await getMailHistory()
+    history.value = items.slice(0, 10).map(item => ({
+      time: item.time,
+      ok: item.status !== 'failed',
+      label: item.status === 'failed' ? t('aiOpen.pushSentFailed') : t('aiOpen.pushSentSuccess'),
+    }))
+  } catch {}
 }
 
-function save(): void {
-  ElMessage.success(t('common.submit'))
+async function loadMailSettings(): Promise<void> {
+  const data = await getUserMail()
+  receiver.value = data.address
+  mailServiceConfigured.value = data.mailConfigured
+  mailEnabled.value = data.enabled
+}
+
+onMounted(async () => {
+  try {
+    await loadMailSettings()
+  } catch {}
+  await loadHistory()
+})
+
+async function testSend(): Promise<void> {
+  try {
+    await testUserMail(receiver.value.trim())
+    ElMessage.success(t('aiOpen.pushSentSuccess'))
+    await loadHistory()
+  } catch {}
+}
+
+async function save(): Promise<void> {
+  try {
+    await saveUserMail(receiver.value.trim(), true)
+    mailEnabled.value = true
+    await loadMailSettings()
+    ElMessage.success(t('common.submit'))
+  } catch {}
 }
 </script>
 
@@ -119,5 +150,20 @@ function save(): void {
   justify-content: space-between;
   padding: 8px 0;
   border-bottom: 1px solid var(--el-border-color-lighter);
+}
+@media (max-width: 768px) {
+  .push-wrap {
+    max-width: none;
+  }
+  .push-buttons {
+    gap: 8px;
+  }
+  .push-buttons .el-button {
+    flex: 1;
+  }
+  .history-row {
+    align-items: flex-start;
+    gap: 8px;
+  }
 }
 </style>

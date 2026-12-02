@@ -10,6 +10,7 @@ pub struct WebDAVBackend {
     password: String,
     base_path: String,
     client: reqwest::Client,
+    ensured_dirs: tokio::sync::Mutex<std::collections::HashSet<String>>,
 }
 
 impl WebDAVBackend {
@@ -22,6 +23,7 @@ impl WebDAVBackend {
             password,
             base_path,
             client: reqwest::Client::new(),
+            ensured_dirs: tokio::sync::Mutex::new(std::collections::HashSet::new()),
         }
     }
 
@@ -44,13 +46,41 @@ impl WebDAVBackend {
         Ok(())
     }
 
+    async fn is_collection(&self, path: &str) -> bool {
+        let url = self.build_url(path);
+        let body = r#"<?xml version="1.0" encoding="utf-8"?>
+<d:propfind xmlns:d="DAV:">
+  <d:prop><d:resourcetype/></d:prop>
+</d:propfind>"#;
+        match self.client
+            .request(reqwest::Method::from_bytes(b"PROPFIND").unwrap(), &url)
+            .header("Depth", "0")
+            .header("Content-Type", "application/xml; charset=utf-8")
+            .basic_auth(&self.username, Some(&self.password))
+            .body(body)
+            .send()
+            .await
+        {
+            Ok(resp) => matches!(resp.status().as_u16(), 200 | 207),
+            Err(_) => false,
+        }
+    }
+
     async fn ensure_parent_dirs(&self, remote_path: &str) -> Result<(), StorageError> {
         let parts: Vec<&str> = remote_path.split('/').filter(|s| !s.is_empty()).collect();
         if parts.len() < 2 {
             return Ok(());
         }
+
+        // 上传是并发进行的：多个文件可能同时创建同一层目录。
+        // 串行化 MKCOL，并缓存已确认存在的目录，避免并发请求把 409/405 当成失败。
+        let mut ensured = self.ensured_dirs.lock().await;
         for i in 0..parts.len() - 1 {
             let dir_path = parts[..=i].join("/");
+            if ensured.contains(&dir_path) {
+                continue;
+            }
+
             let url = self.build_url(&dir_path);
             let resp = self.client
                 .request(reqwest::Method::from_bytes(b"MKCOL").unwrap(), &url)
@@ -64,8 +94,17 @@ impl WebDAVBackend {
                 || status == reqwest::StatusCode::OK
                 || status.as_u16() == 423
             {
+                ensured.insert(dir_path);
                 continue;
             }
+
+            // 409 在 WebDAV 中表示中间目录缺失；如果目录实际已存在（并发创建/上一次备份），
+            // 继续即可，否则按真实错误返回。
+            if status == reqwest::StatusCode::CONFLICT && self.is_collection(&dir_path).await {
+                ensured.insert(dir_path);
+                continue;
+            }
+
             Self::check_status(status, "MKCOL")?;
         }
         Ok(())
@@ -338,8 +377,11 @@ impl StorageBackend for WebDAVBackend {
     }
 
     async fn mkdir(&self, path: &str) -> Result<(), StorageError> {
-        let url = self.build_url(path);
+        // MKCOL 只创建最后一级目录；先把所有父目录补齐，
+        // 否则 Two-level paths 会返回 409 Conflict。
+        self.ensure_parent_dirs(path).await?;
 
+        let url = self.build_url(path);
         let resp = self.client
             .request(reqwest::Method::from_bytes(b"MKCOL").unwrap(), &url)
             .basic_auth(&self.username, Some(&self.password))
@@ -353,6 +395,15 @@ impl StorageBackend for WebDAVBackend {
             || status == reqwest::StatusCode::OK
             || status.as_u16() == 423
         {
+            let mut ensured = self.ensured_dirs.lock().await;
+            ensured.insert(path.trim_matches('/').to_string());
+            return Ok(());
+        }
+
+        // 某些 WebDAV 服务在目标目录已存在时返回 409 而不是 405。
+        if status == reqwest::StatusCode::CONFLICT && self.is_collection(path).await {
+            let mut ensured = self.ensured_dirs.lock().await;
+            ensured.insert(path.trim_matches('/').to_string());
             return Ok(());
         }
 

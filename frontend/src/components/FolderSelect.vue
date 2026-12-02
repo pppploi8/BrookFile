@@ -4,9 +4,11 @@
     :data="treeData"
     :props="treeProps"
     :load="loadNodes"
+    :cache-data="cacheData"
     lazy
     check-strictly
     :render-after-expand="false"
+    fit-input-width
     :placeholder="placeholder"
     :disabled="disabled"
     clearable
@@ -15,7 +17,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { browseFiles, type FileItem } from '@/api/system'
 
@@ -40,6 +42,9 @@ const emit = defineEmits<{
 
 const selectedPath = ref(props.modelValue || '')
 const treeData = ref<TreeNode[]>([])
+const cacheData = computed<TreeNode[]>(() => props.modelValue
+  ? [{ value: props.modelValue, label: props.modelValue, isLeaf: true }]
+  : [])
 const treeProps = {
   label: 'label',
   children: 'children',

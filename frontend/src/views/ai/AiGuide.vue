@@ -32,6 +32,7 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
+import { fetchDoc } from '@/api/ai'
 
 defineProps<{ embedded?: boolean }>()
 
@@ -60,13 +61,20 @@ function download(name: string, data: Uint8Array<ArrayBuffer>, type: string): vo
   URL.revokeObjectURL(url)
 }
 
-function downloadPackage(): void {
-  const files = [
-    ['INSTALL.md', t('aiOpen.installDocContent', { url: docUrl() })],
-    ['SKILL.md', t('aiOpen.skillDocContent')],
-    ['cli.py', t('aiOpen.cliSampleContent')],
-  ].map(([name, content]) => ({ name: String(name), content: String(content) }))
-  download('brookfile-ai-skill.zip', zipFiles(files), 'application/zip')
+async function downloadPackage(): Promise<void> {
+  try {
+    const [installDoc, skillDoc, cliDoc] = await Promise.all([
+      fetchDoc('install'),
+      fetchDoc('skill'),
+      fetchDoc('cli'),
+    ])
+    const files = [
+      ['INSTALL.md', installDoc],
+      ['SKILL.md', skillDoc],
+      ['cli.py', cliDoc],
+    ].map(([name, content]) => ({ name: String(name), content: String(content) }))
+    download('brookfile-ai-skill.zip', zipFiles(files), 'application/zip')
+  } catch {}
 }
 
 function crc32(bytes: Uint8Array): number {
@@ -194,5 +202,20 @@ function zipFiles(files: { name: string; content: string }[]): Uint8Array<ArrayB
   font-size: 13px;
   color: var(--el-text-color-regular);
   line-height: 1.7;
+}
+@media (max-width: 768px) {
+  .guide-page {
+    padding: 12px;
+    gap: 14px;
+  }
+  .guide-page.embedded {
+    padding: 0;
+  }
+  .install-grid {
+    grid-template-columns: 1fr;
+  }
+  .install-card {
+    padding: 14px;
+  }
 }
 </style>

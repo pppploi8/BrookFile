@@ -4,8 +4,9 @@ import {
   readNote as apiReadNote,
   saveNote as apiSaveNote,
   saveConflict as apiSaveConflict,
-} from '@/api/system'
-import type { SaveNoteResponse, SaveConflictResponse } from '@/api/system'
+} from '../../apps/notes/src/api'
+import type { SaveNoteResponse, SaveConflictResponse } from '../../apps/notes/src/api'
+
 import { useNotebookStore } from './notebook'
 import { useCryptoStore } from './crypto'
 

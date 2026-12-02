@@ -1,0 +1,2100 @@
+use crate::ai::access::AccessScope;
+use crate::ai::mail::MailConfig;
+use crate::ai::{expiry_from_days, hash_token, new_token};
+use crate::app_state::AppState;
+use crate::apps::pages;
+use crate::apps::registry;
+use crate::handlers::response::{fail_response, get_current_user_id, get_user_root_path, check_admin};
+use crate::handlers::security::{is_path_under_root, is_safe_path};
+use actix_web::{web, HttpRequest, HttpResponse};
+use base64::Engine;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+
+fn ok(data: Value) -> HttpResponse {
+    HttpResponse::Ok().json(json!({ "success": true, "data": data }))
+}
+
+fn format_time(value: Option<String>) -> String {
+    let raw = match value {
+        Some(v) => v,
+        None => return "—".to_string(),
+    };
+    let naive = match chrono::NaiveDateTime::parse_from_str(&raw, "%Y-%m-%d %H:%M:%S") {
+        Ok(v) => v,
+        Err(_) => return raw,
+    };
+    let utc = chrono::DateTime::<chrono::Utc>::from_naive_utc_and_offset(naive, chrono::Utc);
+    let local = utc.with_timezone(&chrono::Local);
+    let today = chrono::Local::now().date_naive();
+    if local.date_naive() == today {
+        format!("今天 {}", local.format("%H:%M"))
+    } else if local.date_naive() == today.pred_opt().unwrap_or(today) {
+        format!("昨天 {}", local.format("%H:%M"))
+    } else {
+        local.format("%m-%d %H:%M").to_string()
+    }
+}
+
+fn accent_of(app_id: &str) -> String {
+    const COLORS: [&str; 8] = [
+        "#0ea5e9", "#8b5cf6", "#f59e0b", "#10b981", "#6366f1", "#ec4899", "#14b8a6", "#ef4444",
+    ];
+    let mut acc: u32 = 0;
+    for byte in app_id.as_bytes() {
+        acc = acc.wrapping_mul(31).wrapping_add(*byte as u32);
+    }
+    COLORS[(acc as usize) % COLORS.len()].to_string()
+}
+
+fn svg_safe(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("<svg")
+        && lower.contains("</svg>")
+        && !lower.contains("<script")
+        && !lower.contains("<foreignobject")
+        && !lower.contains("javascript:")
+        && !lower.contains("onload=")
+        && !lower.contains("onerror=")
+        && !lower.contains("onclick=")
+        && !lower.contains("href=\"http")
+        && !lower.contains("href='http")
+}
+
+fn icon_data_url_from(dir: &Path, icon: &str) -> Option<String> {
+    let rel = icon.trim();
+    if rel.is_empty() || !rel.to_ascii_lowercase().ends_with(".svg") {
+        return None;
+    }
+    let root = std::fs::canonicalize(dir).ok()?;
+    let target = std::fs::canonicalize(dir.join(rel)).ok()?;
+    if !target.starts_with(&root) || !target.is_file() {
+        return None;
+    }
+    let bytes = std::fs::read(&target).ok()?;
+    if bytes.is_empty() || bytes.len() > 128 * 1024 {
+        return None;
+    }
+    let text = std::str::from_utf8(&bytes).ok()?;
+    if !svg_safe(text) {
+        return None;
+    }
+    Some(format!(
+        "data:image/svg+xml;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    ))
+}
+
+fn app_icon_data_url(record: &registry::AppRecord) -> Option<String> {
+    icon_data_url_from(&record.dir, &record.manifest.icon)
+}
+
+fn pending_icon_data_url(record: &registry::AppRecord) -> Option<String> {
+    let (_, manifest) = record.pending.as_ref()?;
+    icon_data_url_from(&record.pending_dir(), &manifest.icon)
+}
+
+fn tunnel_online(state: &AppState, app_id: &str) -> bool {
+    match registry::load(app_id) {
+        Some(record) => record
+            .manifest
+            .tunnels
+            .iter()
+            .any(|t| state.apps.tunnels.is_online(app_id, &t.name)),
+        None => false,
+    }
+}
+
+fn app_source_name(record: &registry::AppRecord) -> String {
+    if record.is_builtin() {
+        "网盘内置".to_string()
+    } else {
+        record
+            .meta
+            .client_name
+            .clone()
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or_else(|| "外部客户端".to_string())
+    }
+}
+
+// ---------- 连接 ----------
+
+#[derive(Deserialize)]
+pub struct ConnectionListRequest {}
+
+pub async fn connection_list(
+    http_req: HttpRequest,
+    state: web::Data<AppState>,
+    _body: web::Json<ConnectionListRequest>,
+) -> HttpResponse {
+    let user_id = match get_current_user_id(&http_req, &state) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    let rows = match state.ai.models.conn_model.list_by_user(&user_id) {
+        Ok(rows) => rows,
+        Err(e) => return crate::handlers::response::internal_error_response("/api/ai/connections/list", &e),
+    };
+    let now = crate::ai::now_string();
+    let items: Vec<Value> = rows
+        .into_iter()
+        .map(|conn| {
+            let expired = conn.status == "expired"
+                || conn
+                    .expires_at
+                    .as_deref()
+                    .map(|v| v < now.as_str())
+                    .unwrap_or(false);
+            let expires_days = conn.expires_at.as_deref().and_then(|value| {
+                let dt = chrono::NaiveDateTime::parse_from_str(value, "%Y-%m-%d %H:%M:%S").ok()?;
+                let days = (dt - chrono::Utc::now().naive_utc()).num_days();
+                Some((days.max(0)) as i64)
+            });
+            json!({
+                "id": conn.id,
+                "clientName": conn.client_name,
+                "expiresDays": expires_days,
+                "lastUsed": format_time(conn.last_seen_at),
+                "status": if expired { "expired" } else { "active" },
+                "expiresAt": conn.expires_at,
+                "createdAt": format_time(conn.created_at),
+            })
+        })
+        .collect();
+    ok(json!({ "items": items }))
+}
+
+#[derive(Deserialize)]
+pub struct ConnectionUpdateRequest {
+    id: String,
+    expires_days: Option<i64>,
+}
+
+pub async fn connection_update(
+    http_req: HttpRequest,
+    state: web::Data<AppState>,
+    body: web::Json<ConnectionUpdateRequest>,
+) -> HttpResponse {
+    let user_id = match get_current_user_id(&http_req, &state) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    let expires_at = expiry_from_days(body.expires_days);
+    match state
+        .ai
+        .models
+        .conn_model
+        .update_expires_at(&body.id, &user_id, expires_at.as_deref())
+    {
+        Ok(_) => ok(json!({ "ok": true })),
+        Err(code) => fail_response(&code),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct ConnectionDeleteRequest {
+    id: String,
+}
+
+pub async fn connection_delete(
+    http_req: HttpRequest,
+    state: web::Data<AppState>,
+    body: web::Json<ConnectionDeleteRequest>,
+) -> HttpResponse {
+    let user_id = match get_current_user_id(&http_req, &state) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    match state.ai.models.conn_model.delete(&body.id, &user_id) {
+        Ok(_) => ok(json!({ "ok": true })),
+        Err(e) => crate::handlers::response::internal_error_response("/api/ai/connections/delete", &e),
+    }
+}
+
+// ---------- 访问权限 ----------
+
+#[derive(Deserialize)]
+pub struct AccessSaveRequest {
+    dirs: Vec<AccessDirInput>,
+    #[serde(default)]
+    memory_dir: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct AccessDirInput {
+    path: String,
+    permission: String,
+}
+
+fn validate_memory_dir(root: &str, raw: Option<&str>) -> Result<Option<String>, String> {
+    let raw = match raw {
+        Some(value) => value,
+        None => return Ok(None),
+    };
+    let norm = AccessScope::normalize_rel(raw)?;
+    if norm.is_empty() {
+        return Ok(None);
+    }
+    let target = PathBuf::from(root).join(&norm);
+    if !target.is_dir() {
+        return Err("PATH_NOT_FOUND".to_string());
+    }
+    let root_real = std::fs::canonicalize(root).map_err(|_| "NO_ROOT_PATH".to_string())?;
+    let target_real =
+        std::fs::canonicalize(&target).map_err(|_| "PATH_NOT_FOUND".to_string())?;
+    if !target_real.starts_with(&root_real) {
+        return Err("PATH_INVALID".to_string());
+    }
+    Ok(Some(norm))
+}
+
+pub async fn access_get(http_req: HttpRequest, state: web::Data<AppState>) -> HttpResponse {
+    let user_id = match get_current_user_id(&http_req, &state) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    let dirs = match state.ai.models.dir_model.list(&user_id) {
+        Ok(dirs) => dirs,
+        Err(e) => return crate::handlers::response::internal_error_response("/api/ai/access/get", &e),
+    };
+    let memory_dir = state.ai.models.config_model.get_memory_dir(&user_id).unwrap_or(None);
+    let root = state
+        .ai
+        .models
+        .user_model
+        .get_user_full(&user_id)
+        .ok()
+        .flatten()
+        .and_then(|u| u.root_path);
+    ok(json!({
+        "dirs": dirs.iter().map(|d| json!({ "path": d.path, "permission": d.permission })).collect::<Vec<_>>(),
+        "memoryDir": memory_dir,
+        "root": root,
+    }))
+}
+
+pub async fn access_save(
+    http_req: HttpRequest,
+    state: web::Data<AppState>,
+    body: web::Json<AccessSaveRequest>,
+) -> HttpResponse {
+    let user_id = match get_current_user_id(&http_req, &state) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    let root = match state
+        .ai
+        .models
+        .user_model
+        .get_user_full(&user_id)
+        .ok()
+        .flatten()
+        .and_then(|u| u.root_path)
+    {
+        Some(root) => root,
+        None => return fail_response("NO_ROOT_PATH"),
+    };
+
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut dirs = Vec::new();
+    for input in &body.dirs {
+        let norm = match AccessScope::normalize_rel(&input.path) {
+            Ok(v) => v,
+            Err(code) => return fail_response(&code),
+        };
+        if !seen.insert(norm.clone()) {
+            return fail_response("DIR_DUPLICATED");
+        }
+        if !matches!(input.permission.as_str(), "readonly" | "readwrite" | "all") {
+            return fail_response("PARAM_INVALID");
+        }
+        let target = PathBuf::from(&root).join(&norm);
+        if norm.is_empty() {
+            return fail_response("PATH_INVALID");
+        }
+        if !target.is_dir() {
+            return fail_response("PATH_NOT_FOUND");
+        }
+        dirs.push(crate::models::AiUserDir {
+            path: norm,
+            permission: input.permission.clone(),
+        });
+    }
+
+    let memory_dir = match validate_memory_dir(&root, body.memory_dir.as_deref()) {
+        Ok(value) => value,
+        Err(code) => return fail_response(&code),
+    };
+
+    if let Err(e) = state.ai.models.dir_model.replace_all(&user_id, &dirs) {
+        return crate::handlers::response::internal_error_response("/api/ai/access/save", &e);
+    }
+    if let Err(e) = state.ai.models.config_model.set_memory_dir(&user_id, memory_dir.as_deref()) {
+        return crate::handlers::response::internal_error_response("/api/ai/access/save", &e);
+    }
+    ok(json!({ "ok": true }))
+}
+
+// ---------- 授权页 ----------
+
+#[derive(Deserialize)]
+pub struct DeviceInfoRequest {
+    code: String,
+}
+
+pub async fn device_info(state: web::Data<AppState>, body: web::Json<DeviceInfoRequest>) -> HttpResponse {
+    match state.ai.device.get(&body.code) {
+        Some(code) => ok(json!({
+            "clientName": code.client_name,
+            "expiresIn": crate::ai::device::DEVICE_CODE_TTL,
+        })),
+        None => fail_response("DEVICE_CODE_EXPIRED"),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct AuthorizeRequest {
+    code: String,
+    #[serde(default)]
+    client_name: Option<String>,
+    #[serde(default)]
+    validity_days: Option<i64>,
+}
+
+pub async fn authorize(
+    http_req: HttpRequest,
+    state: web::Data<AppState>,
+    body: web::Json<AuthorizeRequest>,
+) -> HttpResponse {
+    let user_id = match get_current_user_id(&http_req, &state) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    let device = match state.ai.device.get(&body.code) {
+        Some(d) => d,
+        None => return fail_response("DEVICE_CODE_EXPIRED"),
+    };
+    if device.rejected {
+        return fail_response("DEVICE_CODE_REJECTED");
+    }
+
+    // 授权页不再单独配置目录和记忆范围；连接始终跟随当前账户的 AI 访问设置。
+    let client_name = body
+        .client_name
+        .as_deref()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .unwrap_or(device.client_name);
+
+    let expires_at = expiry_from_days(body.validity_days);
+    let connection_id = match state.ai.models.conn_model.insert_pending(&user_id, &client_name, expires_at.as_deref()) {
+        Ok(id) => id,
+        Err(e) => return crate::handlers::response::internal_error_response("/api/ai/authorize", &e),
+    };
+
+    let token = new_token();
+    match state.ai.models.conn_model.activate(&connection_id, &hash_token(&token)) {
+        Ok(_) => {}
+        Err(e) => return crate::handlers::response::internal_error_response("/api/ai/authorize", &e),
+    }
+    state.ai.device.approve(&body.code, &user_id, &connection_id, &token, expires_at.as_deref());
+    state.ai.models.activity_model.insert(&user_id, Some(&connection_id), None, "authorize", None, "success", None);
+
+    ok(json!({ "ok": true, "clientName": client_name }))
+}
+
+#[derive(Deserialize)]
+pub struct AuthorizeRejectRequest {
+    code: String,
+}
+
+pub async fn authorize_reject(state: web::Data<AppState>, body: web::Json<AuthorizeRejectRequest>) -> HttpResponse {
+    if state.ai.device.reject(&body.code) {
+        ok(json!({ "ok": true }))
+    } else {
+        fail_response("DEVICE_CODE_EXPIRED")
+    }
+}
+
+// ---------- 轻应用（用户） ----------
+
+pub async fn apps_list(http_req: HttpRequest, state: web::Data<AppState>) -> HttpResponse {
+    let user_id = match get_current_user_id(&http_req, &state) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+
+    let records = registry::scan();
+    let prefs = state.ai.models.pref_model.list(&user_id).unwrap_or_default();
+    let mut items = Vec::new();
+
+    for record in &records {
+        if state.apps.status_of(&record.app_id) != "active" {
+            continue;
+        }
+        let pref = prefs.iter().find(|p| p.app_id == record.app_id);
+        let enabled = match pref {
+            Some(p) => p.enabled,
+            None => {
+                // 新上架应用首次出现时就固定排序位，之后启用/停用不再改变位置。
+                let enabled = record.is_builtin();
+                let _ = state.ai.models.pref_model.set_enabled(&user_id, &record.app_id, enabled);
+                enabled
+            }
+        };
+        let bindings = state.ai.models.binding_model.list(&user_id, &record.app_id).unwrap_or_default();
+        let dir_needs: Vec<Value> = record
+            .manifest
+            .dirs
+            .iter()
+            .map(|d| json!({ "key": d.key, "purpose": d.name, "required": d.required }))
+            .collect();
+        let binding_values: Vec<Value> = bindings
+            .iter()
+            .map(|b| json!({ "dirKey": b.dir_key, "path": b.path }))
+            .collect();
+        let latest = state
+            .ai
+            .models
+            .app_log_model
+            .list(&record.app_id, Some(&user_id), None, None, None, 1, 0)
+            .ok()
+            .and_then(|rows| rows.into_iter().next());
+        let last_used = latest
+            .as_ref()
+            .and_then(|row| row.created_at.clone())
+            .map(|value| format_time(Some(value)))
+            .unwrap_or_else(|| "—".to_string());
+        let last_level = latest.as_ref().map(|row| row.level.clone()).unwrap_or_default();
+
+        items.push(json!({
+            "id": record.app_id,
+            "name": record.manifest.name,
+            "source": app_source_name(record),
+            "form": record.manifest.form,
+            "renderMode": if record.manifest.render_mode() == "full" { "fullscreen" } else { "embedded" },
+            "status": "active",
+            "description": record.manifest.description,
+            "dirNeeds": dir_needs,
+            "bindings": binding_values,
+            "channelOnline": tunnel_online(&state, &record.app_id),
+            "lastUsed": last_used,
+            "lastLogLevel": last_level,
+            "accent": accent_of(&record.app_id),
+            "iconUrl": app_icon_data_url(record),
+            "version": record.effective_version(),
+            "origin": if record.is_builtin() { "builtin" } else { "custom" },
+            "enabled": enabled,
+            "dirReady": record
+                .manifest
+                .dirs
+                .iter()
+                .filter(|d| d.required)
+                .all(|d| bindings.iter().any(|b| b.dir_key == d.key && !b.path.trim().is_empty())),
+        }));
+    }
+
+    let prefs = state.ai.models.pref_model.list(&user_id).unwrap_or(prefs);
+    ok(json!({ "items": items, "prefs": prefs.iter().map(|p| json!({ "appId": p.app_id, "enabled": p.enabled, "order": p.sort_order })).collect::<Vec<_>>() }))
+}
+
+#[derive(Deserialize)]
+pub struct AppToggleRequest {
+    id: String,
+    enabled: bool,
+}
+
+pub async fn apps_enable(
+    http_req: HttpRequest,
+    state: web::Data<AppState>,
+    body: web::Json<AppToggleRequest>,
+) -> HttpResponse {
+    let user_id = match get_current_user_id(&http_req, &state) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    if state.apps.status_of(&body.id) != "active" {
+        return fail_response("APP_NOT_AVAILABLE");
+    }
+    match state.apps.set_enabled(&user_id, &body.id, body.enabled) {
+        Ok(_) => ok(json!({ "ok": true })),
+        Err(e) => crate::handlers::response::internal_error_response("/api/ai/apps/enable", &e),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct AppOrderRequest {
+    items: Vec<String>,
+}
+
+pub async fn apps_order(
+    http_req: HttpRequest,
+    state: web::Data<AppState>,
+    body: web::Json<AppOrderRequest>,
+) -> HttpResponse {
+    let user_id = match get_current_user_id(&http_req, &state) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    for (index, app_id) in body.items.iter().enumerate() {
+        if let Err(e) = state
+            .ai
+            .models
+            .pref_model
+            .set_order(&user_id, app_id, (index as i64) * 10)
+        {
+            return crate::handlers::response::internal_error_response("/api/ai/apps/order", &e);
+        }
+    }
+    ok(json!({ "ok": true }))
+}
+
+#[derive(Deserialize)]
+pub struct AppIdRequest {
+    #[serde(alias = "appId")]
+    id: String,
+}
+
+pub async fn app_bindings_get(
+    http_req: HttpRequest,
+    state: web::Data<AppState>,
+    body: web::Json<AppIdRequest>,
+) -> HttpResponse {
+    let user_id = match get_current_user_id(&http_req, &state) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    let record = match registry::load(&body.id) {
+        Some(r) => r,
+        None => return fail_response("APP_NOT_FOUND"),
+    };
+    let bindings = state.ai.models.binding_model.list(&user_id, &body.id).unwrap_or_default();
+    ok(json!({
+        "appId": record.app_id,
+        "name": record.manifest.name,
+        "description": record.manifest.description,
+        "dirs": record.manifest.dirs.iter().map(|d| json!({ "key": d.key, "purpose": d.name, "required": d.required })).collect::<Vec<_>>(),
+        "bindings": bindings.iter().map(|b| json!({ "dirKey": b.dir_key, "path": b.path })).collect::<Vec<_>>(),
+        "root": state.ai.models.user_model.get_user_full(&user_id).ok().flatten().and_then(|u| u.root_path),
+    }))
+}
+
+#[derive(Deserialize)]
+pub struct BindingInput {
+    dir_key: String,
+    path: String,
+}
+
+#[derive(Deserialize)]
+pub struct BindingsSaveRequest {
+    id: String,
+    bindings: Vec<BindingInput>,
+}
+
+pub async fn app_bindings_save(
+    http_req: HttpRequest,
+    state: web::Data<AppState>,
+    body: web::Json<BindingsSaveRequest>,
+) -> HttpResponse {
+    let user_id = match get_current_user_id(&http_req, &state) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    let record = match registry::load(&body.id) {
+        Some(r) => r,
+        None => return fail_response("APP_NOT_FOUND"),
+    };
+    let root = match state.ai.models.user_model.get_user_full(&user_id).ok().flatten().and_then(|u| u.root_path) {
+        Some(r) => r,
+        None => return fail_response("NO_ROOT_PATH"),
+    };
+    for binding in &body.bindings {
+        if !record.manifest.dirs.iter().any(|d| d.key == binding.dir_key) {
+            return fail_response("PARAM_INVALID");
+        }
+        let norm = match AccessScope::normalize_rel(&binding.path) {
+            Ok(v) => v,
+            Err(code) => return fail_response(&code),
+        };
+        let is_root = binding.path.trim() == "/";
+        if !is_root && (norm.is_empty() || !PathBuf::from(&root).join(&norm).is_dir()) {
+            return fail_response("PATH_NOT_FOUND");
+        }
+        if is_root && !PathBuf::from(&root).is_dir() {
+            return fail_response("PATH_NOT_FOUND");
+        }
+        let stored = if is_root { "/".to_string() } else { norm };
+        if let Err(e) = state
+            .ai
+            .models
+            .binding_model
+            .upsert(&user_id, &body.id, &binding.dir_key, &stored)
+        {
+            return crate::handlers::response::internal_error_response("/api/ai/apps/bindings/save", &e);
+        }
+    }
+    let keys: Vec<String> = body.bindings.iter().map(|b| b.dir_key.clone()).collect();
+    let _ = state.ai.models.binding_model.delete_keys_not_in(&body.id, &keys);
+    ok(json!({ "ok": true }))
+}
+
+pub async fn runner_info(
+    http_req: HttpRequest,
+    state: web::Data<AppState>,
+    body: web::Json<AppIdRequest>,
+) -> HttpResponse {
+    let user_id = match get_current_user_id(&http_req, &state) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    let record = match registry::load(&body.id) {
+        Some(r) => r,
+        None => return fail_response("APP_NOT_FOUND"),
+    };
+    if state.apps.status_of(&record.app_id) != "active" {
+        return fail_response("APP_NOT_AVAILABLE");
+    }
+    let bindings = state.ai.models.binding_model.list(&user_id, &record.app_id).unwrap_or_default();
+    let dir_ready = record
+        .manifest
+        .dirs
+        .iter()
+        .filter(|d| d.required)
+        .all(|d| bindings.iter().any(|b| b.dir_key == d.key && !b.path.trim().is_empty()));
+    if !dir_ready {
+        return fail_response("APP_NO_DATA_DIR");
+    }
+    let tunnels: Vec<Value> = record
+        .manifest
+        .tunnels
+        .iter()
+        .map(|t| {
+            json!({
+                "name": t.name,
+                "type": t.r#type,
+                "online": state.apps.tunnels.is_online(&record.app_id, &t.name),
+            })
+        })
+        .collect();
+    let tunnel_ready = !record.manifest.tunnels.iter().any(|t| !state.apps.tunnels.is_online(&record.app_id, &t.name));
+    let entry_url = if record.manifest.form == "static" {
+        Value::String(pages::page_url(&record.app_id))
+    } else {
+        match record.manifest.tunnels.iter().find(|t| t.r#type == "http") {
+            Some(t) => Value::String(format!("/api/apps/{}/tunnel/{}/", record.app_id, t.name)),
+            None => Value::Null,
+        }
+    };
+    ok(json!({
+        "id": record.app_id,
+        "name": record.manifest.name,
+        "form": record.manifest.form,
+        "renderMode": if record.manifest.render_mode() == "full" { "fullscreen" } else { "embedded" },
+        "version": record.effective_version(),
+        "pageUrl": if record.manifest.form == "static" { json!(pages::page_url(&record.app_id)) } else { Value::Null },
+        "entryUrl": entry_url,
+        "tunnels": tunnels,
+        "tunnelReady": tunnel_ready,
+        "enabled": state.ai.models.pref_model.list(&user_id).unwrap_or_default().iter().any(|p| p.app_id == record.app_id && p.enabled),
+    }))
+}
+
+// ---------- 轻应用（管理员） ----------
+
+#[derive(Deserialize)]
+pub struct AppIconRequest {
+    id: String,
+    svg: String,
+}
+
+pub async fn admin_app_icon(
+    http_req: HttpRequest,
+    state: web::Data<AppState>,
+    body: web::Json<AppIconRequest>,
+) -> HttpResponse {
+    let _ = match check_admin(&http_req, &state) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    if !registry::valid_app_id(&body.id) {
+        return fail_response("APP_NOT_FOUND");
+    }
+    let record = match registry::load(&body.id) {
+        Some(record) => record,
+        None => return fail_response("APP_NOT_FOUND"),
+    };
+    if record.is_builtin() {
+        return fail_response("APP_ICON_BUILTIN");
+    }
+    let svg = body.svg.trim();
+    if svg.is_empty() {
+        return fail_response("APP_ICON_INVALID");
+    }
+    if svg.len() > 64 * 1024 {
+        return fail_response("APP_ICON_TOO_LARGE");
+    }
+    if !svg_safe(svg) {
+        return fail_response("APP_ICON_INVALID");
+    }
+
+    let icon_dir = if record.pending.is_some() {
+        record.pending_dir()
+    } else {
+        record.dir.clone()
+    };
+    let assets = icon_dir.join("assets");
+    if let Err(e) = std::fs::create_dir_all(&assets) {
+        return crate::handlers::response::internal_error_response(
+            "/api/ai/admin/apps/icon",
+            &format!("create assets dir failed: {}", e),
+        );
+    }
+    if let Err(e) = std::fs::write(assets.join("icon.svg"), svg.as_bytes()) {
+        return crate::handlers::response::internal_error_response(
+            "/api/ai/admin/apps/icon",
+            &format!("write icon failed: {}", e),
+        );
+    }
+
+    let manifest_path = icon_dir.join("app.json");
+    let mut manifest: Value = match std::fs::read_to_string(&manifest_path)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+    {
+        Some(value) => value,
+        None => {
+            return crate::handlers::response::internal_error_response(
+                "/api/ai/admin/apps/icon",
+                "read app.json failed",
+            )
+        }
+    };
+    if let Some(obj) = manifest.as_object_mut() {
+        obj.insert("icon".to_string(), json!("assets/icon.svg"));
+    }
+    let text = match serde_json::to_string_pretty(&manifest) {
+        Ok(text) => text,
+        Err(e) => {
+            return crate::handlers::response::internal_error_response(
+                "/api/ai/admin/apps/icon",
+                &format!("serialize app.json failed: {}", e),
+            )
+        }
+    };
+    if let Err(e) = std::fs::write(&manifest_path, text) {
+        return crate::handlers::response::internal_error_response(
+            "/api/ai/admin/apps/icon",
+            &format!("write app.json failed: {}", e),
+        );
+    }
+
+    ok(json!({
+        "iconUrl": format!(
+            "data:image/svg+xml;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(svg.as_bytes())
+        ),
+    }))
+}
+
+pub async fn admin_apps_list(http_req: HttpRequest, state: web::Data<AppState>) -> HttpResponse {
+    let _ = match check_admin(&http_req, &state) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    let records = registry::scan();
+    let items: Vec<Value> = records
+        .iter()
+        .map(|record| {
+            let status = state.apps.status_of(&record.app_id);
+            let status = if status == "active" || status == "offline" { status } else { "pending".to_string() };
+            let dev = state.ai.models.dev_session_model.get(&record.app_id).ok().flatten();
+            let dev_package = dev
+                .as_ref()
+                .and_then(|session| crate::handlers::apps::dev_package(&record.app_id, &session.target).ok());
+            let dev_available = dev
+                .as_ref()
+                .map(|_| state.ai.models.dev_session_model.is_available(&record.app_id).unwrap_or(false))
+                .unwrap_or(false);
+            let status = if dev.is_some() && status != "active" { "dev".to_string() } else { status };
+            let update_pending = record
+                .pending
+                .as_ref()
+                .map(|(meta, manifest)| {
+                    let next = if manifest.version.is_empty() { meta.version.clone() } else { manifest.version.clone() };
+                    next != record.effective_version()
+                })
+                .unwrap_or(false);
+            json!({
+                "id": record.app_id,
+                "name": record.manifest.name,
+                "description": record.manifest.description,
+                "version": record.effective_version(),
+                "icon": record.manifest.icon,
+                "iconUrl": app_icon_data_url(record),
+                "pendingIconUrl": pending_icon_data_url(record),
+                "form": record.manifest.form,
+                "render": record.manifest.render_mode(),
+                "renderMode": if record.manifest.render_mode() == "full" { "fullscreen" } else { "embedded" },
+                "status": status,
+                "updatePending": update_pending,
+                "pendingVersion": record.pending.as_ref().map(|(m, mm)| if mm.version.is_empty() { m.version.clone() } else { mm.version.clone() }),
+                "pendingSummary": record.pending.as_ref().map(|(_, mm)| mm.description.clone()),
+                "pendingTime": record.pending.as_ref().map(|(m, _)| format_time(if m.submitted_at.is_empty() { None } else { Some(m.submitted_at.clone()) })),
+                "builtin": record.is_builtin(),
+                "source": app_source_name(record),
+                "clientName": record.meta.client_name,
+                "submittedAt": format_time(if record.meta.submitted_at.is_empty() { None } else { Some(record.meta.submitted_at.clone()) }),
+                "dirs": record.manifest.dirs.iter().map(|d| json!({ "key": d.key, "purpose": d.name })).collect::<Vec<_>>(),
+                "tunnels": record.manifest.tunnels.iter().map(|t| json!({ "name": t.name, "type": t.r#type, "online": state.apps.tunnels.is_online(&record.app_id, &t.name) })).collect::<Vec<_>>(),
+                "channelOnline": tunnel_online(&state, &record.app_id),
+                "accent": accent_of(&record.app_id),
+                "formKind": record.manifest.form,
+                "devActive": dev.is_some(),
+                "devRunning": dev.as_ref().map(|s| s.running).unwrap_or(false) && dev_available,
+                "devAvailable": dev_available,
+                "devName": dev_package.as_ref().map(|p| p.record.manifest.name.clone()),
+                "devRenderMode": dev_package.as_ref().map(|p| if p.record.manifest.render_mode() == "full" { "fullscreen" } else { "embedded" }),
+                "devTarget": dev.as_ref().map(|s| s.target.clone()),
+                "devLastAccess": dev.as_ref().map(|s| s.last_access_at.clone()),
+                "devTtlMinutes": dev.as_ref().map(|s| s.ttl_minutes),
+                "devPreviewUrl": dev.as_ref().map(|_| format!("/ai/dev/{}", record.app_id)),
+            })
+        })
+        .collect();
+    ok(json!({ "items": items }))
+}
+
+fn refresh_states(state: &AppState) {
+    let alive: Vec<String> = registry::scan().into_iter().map(|r| r.app_id).collect();
+    let _ = state.ai.models.app_state_model.delete_orphans(&alive);
+}
+
+pub async fn admin_dev_close(
+    http_req: HttpRequest,
+    state: web::Data<AppState>,
+    body: web::Json<AppIdRequest>,
+) -> HttpResponse {
+    let _ = match check_admin(&http_req, &state) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    if state.ai.models.dev_session_model.get(&body.id).ok().flatten().is_none() {
+        return fail_response("DEV_SESSION_NOT_FOUND");
+    }
+    if state.ai.models.dev_session_model.set_running(&body.id, false).is_err() {
+        return crate::handlers::response::internal_error_response("/api/ai/apps/admin/dev_close", "failed");
+    }
+    if let Some(session) = state.ai.models.dev_session_model.get(&body.id).ok().flatten() {
+        state.apps.stop_dev_runtime(&body.id, &session.owner_user_id);
+    }
+    ok(json!({ "ok": true }))
+}
+
+pub async fn admin_dev_destroy(
+    http_req: HttpRequest,
+    state: web::Data<AppState>,
+    body: web::Json<AppIdRequest>,
+) -> HttpResponse {
+    let _ = match check_admin(&http_req, &state) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    let session = match state.ai.models.dev_session_model.get(&body.id).ok().flatten() {
+        Some(s) => s,
+        None => return fail_response("DEV_SESSION_NOT_FOUND"),
+    };
+    if let Err(code) = crate::handlers::apps::destroy_dev_package(&state, &body.id, &session.target) {
+        return fail_response(&code);
+    }
+    state.apps.stop_dev_runtime(&body.id, &session.owner_user_id);
+    let bindings = state.ai.models.dev_binding_model.list(&session.owner_user_id, &body.id).unwrap_or_default();
+    crate::handlers::apps::remove_dev_sandbox(&state, &session.owner_user_id, &body.id, &bindings);
+    let _ = state.ai.models.dev_binding_model.delete_by_app(&body.id);
+    let _ = state.ai.models.dev_session_model.delete(&body.id);
+    ok(json!({ "ok": true }))
+}
+
+pub async fn admin_publish(
+    http_req: HttpRequest,
+    state: web::Data<AppState>,
+    body: web::Json<AppIdRequest>,
+) -> HttpResponse {
+    let _ = match check_admin(&http_req, &state) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    let record = match registry::load(&body.id) {
+        Some(r) => r,
+        None => return fail_response("APP_NOT_FOUND"),
+    };
+    if let Err(e) = state.ai.models.app_state_model.upsert(&record.app_id, "active") {
+        return crate::handlers::response::internal_error_response("/api/ai/apps/admin/publish", &e);
+    }
+    let _ = state.ai.models.dev_session_model.delete(&record.app_id);
+    state.apps.stop_all_dev_runtime_for(&record.app_id);
+    refresh_states(&state);
+    let users = state.ai.models.pref_model.list_by_app_users(&record.app_id).unwrap_or_default();
+    for user_id in &users {
+        let _ = state.apps.ensure_background(&record.app_id, user_id);
+        state.apps.run_lifecycle(&record.app_id, user_id, "start");
+    }
+    ok(json!({ "ok": true }))
+}
+
+pub async fn admin_unpublish(
+    http_req: HttpRequest,
+    state: web::Data<AppState>,
+    body: web::Json<AppIdRequest>,
+) -> HttpResponse {
+    let _ = match check_admin(&http_req, &state) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    if registry::load(&body.id).is_none() {
+        return fail_response("APP_NOT_FOUND");
+    }
+    if let Err(e) = state.ai.models.app_state_model.upsert(&body.id, "offline") {
+        return crate::handlers::response::internal_error_response("/api/ai/apps/admin/unpublish", &e);
+    }
+    state.apps.rooms.drop_app(&body.id);
+    let users = match state.ai.models.pref_model.list_by_app_users(&body.id) {
+        Ok(users) => users,
+        Err(_) => Vec::new(),
+    };
+    for user_id in users {
+        state.apps.stop_background(&body.id, &user_id);
+        state.apps.run_lifecycle(&body.id, &user_id, "stop");
+    }
+    ok(json!({ "ok": true }))
+}
+
+pub async fn admin_delete(
+    http_req: HttpRequest,
+    state: web::Data<AppState>,
+    body: web::Json<AppIdRequest>,
+) -> HttpResponse {
+    let _ = match check_admin(&http_req, &state) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    if let Some(dir) = registry::app_dir_of(&body.id) {
+        if dir.starts_with(registry::builtin_root()) {
+            return fail_response("BUILTIN_APP_PROTECTED");
+        }
+        state.apps.rooms.drop_app(&body.id);
+        state.apps.tunnels.drop_app(&body.id);
+        let users = state.ai.models.pref_model.list_by_app_users(&body.id).unwrap_or_default();
+        for user_id in &users {
+            state.apps.stop_background(&body.id, user_id);
+            state.apps.run_lifecycle(&body.id, user_id, "stop");
+        }
+        state.apps.stop_all_background_for(&body.id);
+        if let Err(e) = registry::remove_app_files(&dir) {
+            return crate::handlers::response::internal_error_response("/api/ai/apps/admin/delete", &e);
+        }
+    }
+    let _ = state.ai.models.app_state_model.delete(&body.id);
+    let _ = state.ai.models.binding_model.delete_by_app(&body.id);
+    if let Some(dev) = state.ai.models.dev_session_model.get(&body.id).ok().flatten() {
+        let bindings = state.ai.models.dev_binding_model.list(&dev.owner_user_id, &body.id).unwrap_or_default();
+        crate::handlers::apps::remove_dev_sandbox(&state, &dev.owner_user_id, &body.id, &bindings);
+    }
+    let _ = state.ai.models.dev_session_model.delete(&body.id);
+    let _ = state.ai.models.dev_binding_model.delete_by_app(&body.id);
+    state.apps.stop_all_dev_runtime_for(&body.id);
+    let _ = state.ai.models.pref_model.delete_by_app(&body.id);
+    let _ = state.ai.models.app_log_model.delete_by_app(&body.id);
+    ok(json!({ "ok": true }))
+}
+
+pub async fn admin_accept_update(
+    http_req: HttpRequest,
+    state: web::Data<AppState>,
+    body: web::Json<AppIdRequest>,
+) -> HttpResponse {
+    let _ = match check_admin(&http_req, &state) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    let record = match registry::load(&body.id) {
+        Some(r) => r,
+        None => return fail_response("APP_NOT_FOUND"),
+    };
+    let pending_dir = record.pending_dir();
+    if !pending_dir.is_dir() {
+        return fail_response("UPDATE_NOT_FOUND");
+    }
+    if let Err(e) = registry::backup_current(&record.dir) {
+        return crate::handlers::response::internal_error_response("/api/ai/apps/admin/accept_update", &e);
+    }
+    if let Err(e) = registry::clear_dir(&record.dir, &["pending", "backup"]) {
+        return crate::handlers::response::internal_error_response("/api/ai/apps/admin/accept_update", &e);
+    }
+    if let Err(e) = registry::copy_package(&pending_dir, &record.dir) {
+        return crate::handlers::response::internal_error_response("/api/ai/apps/admin/accept_update", &e);
+    }
+    let pending_meta = record.pending.as_ref().map(|(m, _)| m.clone()).unwrap_or_default();
+    let _ = registry::write_meta(&record.dir, &pending_meta);
+    let _ = std::fs::remove_dir_all(&pending_dir);
+    let _ = state.ai.models.dev_session_model.delete(&record.app_id);
+    state.apps.stop_all_dev_runtime_for(&record.app_id);
+
+    let users = state.ai.models.pref_model.list_by_app_users(&record.app_id).unwrap_or_default();
+    for user_id in &users {
+        state.apps.stop_background(&record.app_id, user_id);
+        let _ = state.apps.ensure_background(&record.app_id, user_id);
+        state.apps.run_lifecycle(&record.app_id, user_id, "start");
+    }
+    ok(json!({ "ok": true }))
+}
+
+pub async fn admin_reject_update(
+    http_req: HttpRequest,
+    state: web::Data<AppState>,
+    body: web::Json<AppIdRequest>,
+) -> HttpResponse {
+    let _ = match check_admin(&http_req, &state) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    let record = match registry::load(&body.id) {
+        Some(r) => r,
+        None => return fail_response("APP_NOT_FOUND"),
+    };
+    let pending_dir = record.pending_dir();
+    if pending_dir.is_dir() {
+        if let Err(e) = std::fs::remove_dir_all(&pending_dir) {
+            return crate::handlers::response::internal_error_response("/api/ai/apps/admin/reject_update", &e.to_string());
+        }
+    }
+    let _ = state.ai.models.dev_session_model.delete(&record.app_id);
+    state.apps.stop_all_dev_runtime_for(&record.app_id);
+    ok(json!({ "ok": true }))
+}
+
+fn zip_package(app_dir: &std::path::Path, output: &mut Vec<u8>) -> Result<(), String> {
+    use std::io::Write;
+    use zip::write::FileOptions;
+    let mut writer = zip::ZipWriter::new(std::io::Cursor::new(output));
+    let options = FileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    for (rel, path) in registry::package_entries(app_dir) {
+        let data = std::fs::read(&path).map_err(|e| e.to_string())?;
+        writer.start_file(rel, options).map_err(|e| e.to_string())?;
+        writer.write_all(&data).map_err(|e| e.to_string())?;
+    }
+    writer.finish().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn zip_apps(records: &[registry::AppRecord], output: &mut Vec<u8>) -> Result<(), String> {
+    use std::io::Write;
+    use zip::write::FileOptions;
+    let mut writer = zip::ZipWriter::new(std::io::Cursor::new(output));
+    let options = FileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    for record in records {
+        for (rel, path) in registry::package_entries(&record.dir) {
+            let data = std::fs::read(&path).map_err(|e| e.to_string())?;
+            let name = format!("{}/{}", record.app_id, rel);
+            writer.start_file(name, options).map_err(|e| e.to_string())?;
+            writer.write_all(&data).map_err(|e| e.to_string())?;
+        }
+    }
+    writer.finish().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[derive(Deserialize)]
+pub struct ExportRequest {
+    #[serde(default)]
+    id: Option<String>,
+}
+
+pub async fn admin_export(
+    http_req: HttpRequest,
+    state: web::Data<AppState>,
+    body: web::Json<ExportRequest>,
+) -> HttpResponse {
+    let _ = match check_admin(&http_req, &state) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    let mut buffer: Vec<u8> = Vec::new();
+    match &body.id {
+        Some(id) if !id.is_empty() => {
+            let record = match registry::load(id) {
+                Some(r) => r,
+                None => return fail_response("APP_NOT_FOUND"),
+            };
+            let mut meta = record.meta.clone();
+            meta.app_id = record.app_id.clone();
+            let _ = registry::write_meta(&record.dir, &meta);
+            if let Err(e) = zip_package(&record.dir, &mut buffer) {
+                return crate::handlers::response::internal_error_response("/api/ai/apps/admin/export", &e);
+            }
+            HttpResponse::Ok()
+                .content_type("application/zip")
+                .insert_header(("Content-Disposition", format!("attachment; filename=\"{}.zip\"", record.app_id)))
+                .body(buffer)
+        }
+        _ => {
+            if let Err(e) = zip_package(&registry::apps_root(), &mut buffer) {
+                return crate::handlers::response::internal_error_response("/api/ai/apps/admin/export", &e);
+            }
+            HttpResponse::Ok()
+                .content_type("application/zip")
+                .insert_header(("Content-Disposition", "attachment; filename=\"apps.zip\""))
+                .body(buffer)
+        }
+    }
+}
+
+pub async fn admin_import(
+    http_req: HttpRequest,
+    state: web::Data<AppState>,
+    mut payload: actix_multipart::Multipart,
+) -> HttpResponse {
+    let _ = match check_admin(&http_req, &state) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+
+    use futures_util::StreamExt;
+    let staging = registry::work_root().join(".bf-tmp").join(uuid::Uuid::new_v4().to_string());
+    if std::fs::create_dir_all(&staging).is_err() {
+        return fail_response("IMPORT_FAILED");
+    }
+    let zip_path = staging.join("package.zip");
+    let mut written = false;
+    while let Some(field) = payload.next().await {
+        let mut field = match field {
+            Ok(f) => f,
+            Err(_) => {
+                let _ = std::fs::remove_dir_all(&staging);
+                return fail_response("IMPORT_FAILED");
+            }
+        };
+        let filename = field
+            .content_disposition()
+            .get_filename()
+            .map(|v| v.to_string())
+            .unwrap_or_default();
+        let mut file = match std::fs::File::create(&zip_path) {
+            Ok(f) => f,
+            Err(_) => {
+                let _ = std::fs::remove_dir_all(&staging);
+                return fail_response("IMPORT_FAILED");
+            }
+        };
+        use std::io::Write;
+        while let Some(chunk) = field.next().await {
+            match chunk {
+                Ok(bytes) => {
+                    if !filename.is_empty() || written {
+                        if file.write_all(&bytes).is_err() {
+                            return fail_response("IMPORT_FAILED");
+                        }
+                    }
+                }
+                Err(_) => {
+                    let _ = std::fs::remove_dir_all(&staging);
+                    return fail_response("IMPORT_FAILED");
+                }
+            }
+        }
+        written = true;
+        break;
+    }
+    if !written {
+        let _ = std::fs::remove_dir_all(&staging);
+        return fail_response("NO_FILE_UPLOADED");
+    }
+
+    let extract_dir = staging.join("extract");
+    if let Err(code) = registry::extract_zip(&zip_path, &extract_dir).map(|_| ()).map_err(|e| {
+        if e == "PACKAGE_TOO_LARGE" { "PACKAGE_TOO_LARGE".to_string() } else { "IMPORT_FAILED".to_string() }
+    }) {
+        let _ = std::fs::remove_dir_all(&staging);
+        return fail_response(&code);
+    }
+
+    let package_root = find_package_root(&extract_dir);
+    let manifest = match package_root
+        .join("app.json")
+        .exists()
+        .then(|| std::fs::read_to_string(package_root.join("app.json")).ok())
+        .flatten()
+        .and_then(|text| serde_json::from_str::<crate::apps::manifest::Manifest>(&text).ok())
+    {
+        Some(m) => m,
+        None => {
+            let _ = std::fs::remove_dir_all(&staging);
+            return fail_response("IMPORT_FAILED");
+        }
+    };
+    let errors = manifest.validate(&package_root);
+    if !errors.is_empty() {
+        let _ = std::fs::remove_dir_all(&staging);
+        return ok(json!({ "errors": errors }));
+    }
+
+    let meta = std::fs::read_to_string(package_root.join("meta.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<registry::AppMeta>(&t).ok());
+    let app_id = meta
+        .as_ref()
+        .map(|m| m.app_id.clone())
+        .filter(|v| registry::valid_app_id(v))
+        .or_else(|| {
+            if registry::valid_app_id(&package_root.file_name().unwrap_or_default().to_string_lossy()) {
+                Some(package_root.file_name().unwrap_or_default().to_string_lossy().to_string())
+            } else {
+                None
+            }
+        })
+        .unwrap_or_else(|| format!("app-{}", uuid::Uuid::new_v4().simple().to_string().chars().take(8).collect::<String>()));
+
+    let target = registry::apps_root().join(&app_id);
+    if target.is_dir() {
+        let _ = std::fs::remove_dir_all(&staging);
+        return fail_response("APP_ID_TAKEN");
+    }
+    if let Err(e) = registry::copy_package(&package_root, &target) {
+        let _ = std::fs::remove_dir_all(&staging);
+        return crate::handlers::response::internal_error_response("/api/ai/apps/admin/import", &e);
+    }
+    let mut new_meta = meta.unwrap_or_default();
+    new_meta.app_id = app_id.clone();
+    if new_meta.source.is_empty() {
+        new_meta.source = registry::SOURCE_APP.to_string();
+    }
+    if new_meta.submitted_at.is_empty() {
+        new_meta.submitted_at = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    }
+    let _ = registry::write_meta(&target, &new_meta);
+    let _ = std::fs::remove_dir_all(&staging);
+
+    ok(json!({ "id": app_id, "name": manifest.name }))
+}
+
+#[derive(Deserialize)]
+pub struct BackupAllRequest {
+    dir: String,
+}
+
+#[derive(Deserialize)]
+pub struct BackupInspectRequest {
+    path: String,
+}
+
+#[derive(Deserialize)]
+pub struct RestoreAppsRequest {
+    path: String,
+    ids: Vec<String>,
+    #[serde(default)]
+    overwrite: bool,
+}
+
+fn selected_user_path(root: &str, relative: &str) -> Option<PathBuf> {
+    let root_path = Path::new(root);
+    let rel = relative.trim().trim_start_matches('/');
+    if !rel.is_empty() && !is_safe_path(rel) {
+        return None;
+    }
+    let path = if rel.is_empty() { root_path.to_path_buf() } else { root_path.join(rel) };
+    if !is_path_under_root(&path, root_path) {
+        return None;
+    }
+    Some(path)
+}
+
+fn temp_restore_dir() -> PathBuf {
+    let path = std::env::temp_dir().join(format!("brookfile-app-restore-{}", uuid::Uuid::new_v4().simple()));
+    let _ = std::fs::create_dir_all(&path);
+    path
+}
+
+fn collect_package_roots(dir: &Path, depth: usize, roots: &mut Vec<PathBuf>) {
+    if dir.join("app.json").is_file() {
+        roots.push(dir.to_path_buf());
+        return;
+    }
+    if depth >= 8 {
+        return;
+    }
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(_) => return,
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name == "pending" || name == "backup" {
+            continue;
+        }
+        collect_package_roots(&path, depth + 1, roots);
+    }
+}
+
+fn package_app_id(dir: &Path) -> Option<String> {
+    let meta = std::fs::read_to_string(dir.join("meta.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<registry::AppMeta>(&text).ok());
+    meta.map(|m| m.app_id)
+        .filter(|id| registry::valid_app_id(id))
+        .or_else(|| {
+            dir.file_name()
+                .and_then(|name| name.to_str())
+                .filter(|name| registry::valid_app_id(name))
+                .map(|name| name.to_string())
+        })
+}
+
+fn inspect_package_roots(roots: &[PathBuf]) -> Result<Vec<Value>, String> {
+    let mut apps = Vec::new();
+    for root in roots {
+        let manifest = std::fs::read_to_string(root.join("app.json"))
+            .ok()
+            .and_then(|text| serde_json::from_str::<crate::apps::manifest::Manifest>(&text).ok());
+        let manifest = match manifest {
+            Some(manifest) => manifest,
+            None => continue,
+        };
+        let app_id = match package_app_id(root) {
+            Some(id) => id,
+            None => continue,
+        };
+        let exists = registry::load(&app_id).is_some();
+        let builtin = registry::BUILTIN_IDS.contains(&app_id.as_str());
+        apps.push(json!({
+            "id": app_id,
+            "name": manifest.name,
+            "version": manifest.version,
+            "builtin": builtin,
+            "exists": exists,
+        }));
+    }
+    apps.sort_by(|a, b| {
+        let a = a.get("name").and_then(Value::as_str).unwrap_or("");
+        let b = b.get("name").and_then(Value::as_str).unwrap_or("");
+        a.cmp(b)
+    });
+    Ok(apps)
+}
+
+fn install_package_root(package_root: &Path, app_id: &str) -> Result<bool, String> {
+    let manifest = std::fs::read_to_string(package_root.join("app.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<crate::apps::manifest::Manifest>(&text).ok())
+        .ok_or_else(|| "INVALID_PACKAGE".to_string())?;
+    let errors = manifest.validate(package_root);
+    if !errors.is_empty() {
+        return Err("INVALID_PACKAGE".to_string());
+    }
+
+    let target = registry::apps_root().join(app_id);
+    let is_new = !target.is_dir();
+    if !is_new {
+        registry::backup_current(&target)?;
+        registry::clear_dir(&target, &["backup", "pending"])?;
+    }
+    registry::copy_package(package_root, &target)?;
+
+    let mut meta = std::fs::read_to_string(package_root.join("meta.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<registry::AppMeta>(&text).ok())
+        .unwrap_or_default();
+    meta.app_id = app_id.to_string();
+    meta.source = registry::SOURCE_APP.to_string();
+    meta.builtin = false;
+    if meta.submitted_at.is_empty() {
+        meta.submitted_at = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    }
+    registry::write_meta(&target, &meta)?;
+    Ok(is_new)
+}
+
+pub async fn admin_backup_all(
+    http_req: HttpRequest,
+    state: web::Data<AppState>,
+    body: web::Json<BackupAllRequest>,
+) -> HttpResponse {
+    let _ = match check_admin(&http_req, &state) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    let root = match get_user_root_path(&http_req, &state) {
+        Ok(root) => root,
+        Err(resp) => return resp,
+    };
+    let dir = match selected_user_path(&root, &body.dir) {
+        Some(path) => path,
+        None => return fail_response("INVALID_PATH"),
+    };
+    if std::fs::create_dir_all(&dir).is_err() {
+        return fail_response("BACKUP_FAILED");
+    }
+    let apps: Vec<_> = registry::scan().into_iter().filter(|record| !record.is_builtin()).collect();
+    if apps.is_empty() {
+        return fail_response("NO_APPS");
+    }
+
+    let mut buffer = Vec::new();
+    if let Err(error) = zip_apps(&apps, &mut buffer) {
+        return crate::handlers::response::internal_error_response("/api/ai/admin/apps/backup_all", &error);
+    }
+
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+    let mut name = format!("apps-backup-{}.zip", stamp);
+    let mut target = dir.join(&name);
+    let mut index = 2;
+    while target.exists() {
+        name = format!("apps-backup-{}-{}.zip", stamp, index);
+        target = dir.join(&name);
+        index += 1;
+    }
+    if std::fs::write(&target, &buffer).is_err() {
+        return fail_response("BACKUP_FAILED");
+    }
+    ok(json!({
+        "file": name,
+        "count": apps.len(),
+        "size": buffer.len(),
+    }))
+}
+
+pub async fn admin_backup_inspect(
+    http_req: HttpRequest,
+    state: web::Data<AppState>,
+    body: web::Json<BackupInspectRequest>,
+) -> HttpResponse {
+    let _ = match check_admin(&http_req, &state) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    let root = match get_user_root_path(&http_req, &state) {
+        Ok(root) => root,
+        Err(resp) => return resp,
+    };
+    let path = match selected_user_path(&root, &body.path) {
+        Some(path) => path,
+        None => return fail_response("INVALID_PATH"),
+    };
+    if !path.is_file() || path.extension().and_then(|ext| ext.to_str()).map(|ext| !ext.eq_ignore_ascii_case("zip")).unwrap_or(true) {
+        return fail_response("INVALID_PACKAGE");
+    }
+
+    let temp = temp_restore_dir();
+    let result = (|| -> Result<Vec<Value>, String> {
+        registry::extract_zip(&path, &temp)?;
+        let mut roots = Vec::new();
+        collect_package_roots(&temp, 0, &mut roots);
+        inspect_package_roots(&roots)
+    })();
+    let _ = std::fs::remove_dir_all(&temp);
+    match result {
+        Ok(apps) if !apps.is_empty() => ok(json!({
+            "file": path.file_name().and_then(|n| n.to_str()).unwrap_or(""),
+            "apps": apps,
+        })),
+        Ok(_) => fail_response("NO_APPS"),
+        Err(error) => fail_response(if error == "PACKAGE_TOO_LARGE" { "PACKAGE_TOO_LARGE" } else { "INVALID_PACKAGE" }),
+    }
+}
+
+pub async fn admin_restore_apps(
+    http_req: HttpRequest,
+    state: web::Data<AppState>,
+    body: web::Json<RestoreAppsRequest>,
+) -> HttpResponse {
+    let _ = match check_admin(&http_req, &state) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    let root = match get_user_root_path(&http_req, &state) {
+        Ok(root) => root,
+        Err(resp) => return resp,
+    };
+    let path = match selected_user_path(&root, &body.path) {
+        Some(path) => path,
+        None => return fail_response("INVALID_PATH"),
+    };
+    let ids: Vec<String> = body.ids.iter().cloned().filter(|id| registry::valid_app_id(id)).collect();
+    if ids.is_empty() || ids.len() != body.ids.len() {
+        return fail_response("INVALID_PARAMETER");
+    }
+    if !path.is_file() || path.extension().and_then(|ext| ext.to_str()).map(|ext| !ext.eq_ignore_ascii_case("zip")).unwrap_or(true) {
+        return fail_response("INVALID_PACKAGE");
+    }
+
+    let temp = temp_restore_dir();
+    let result = (|| -> Result<Vec<Value>, String> {
+        registry::extract_zip(&path, &temp)?;
+        let mut roots = Vec::new();
+        collect_package_roots(&temp, 0, &mut roots);
+        let mut by_id = std::collections::HashMap::new();
+        for root in roots {
+            if let Some(id) = package_app_id(&root) {
+                by_id.insert(id, root);
+            }
+        }
+        let mut restored = Vec::new();
+        let mut pending = Vec::new();
+        for id in ids {
+            if registry::BUILTIN_IDS.contains(&id.as_str()) {
+                return Err("BUILTIN_APP_PROTECTED".to_string());
+            }
+            let package_root = by_id.get(&id).ok_or_else(|| "APP_NOT_FOUND".to_string())?;
+            let target = registry::apps_root().join(&id);
+            if target.is_dir() && !body.overwrite {
+                return Err("APP_ID_TAKEN".to_string());
+            }
+            let is_new = install_package_root(package_root, &id)?;
+            state.apps.stop_all_background_for(&id);
+            restored.push(json!({ "id": id }));
+            if is_new {
+                pending.push(id);
+            }
+        }
+        Ok(vec![
+            json!({ "restored": restored, "pending": pending }),
+        ])
+    })();
+    let _ = std::fs::remove_dir_all(&temp);
+    match result {
+        Ok(mut values) if !values.is_empty() => {
+            refresh_states(&state);
+            let value = values.remove(0);
+            ok(value)
+        }
+        Ok(_) => fail_response("APP_NOT_FOUND"),
+        Err(error) => fail_response(&error),
+    }
+}
+
+fn find_package_root(root: &std::path::Path) -> PathBuf {
+    if root.join("app.json").is_file() {
+        return root.to_path_buf();
+    }
+    if let Ok(entries) = std::fs::read_dir(root) {
+        let dirs: Vec<_> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_dir())
+            .collect();
+        if dirs.len() == 1 && dirs[0].join("app.json").is_file() {
+            return dirs[0].clone();
+        }
+    }
+    root.to_path_buf()
+}
+
+// ---------- 日志 ----------
+
+#[derive(Deserialize)]
+pub struct LogsListRequest {
+    id: String,
+    #[serde(default)]
+    level: String,
+    #[serde(default)]
+    source: String,
+    #[serde(default)]
+    keyword: String,
+    #[serde(default)]
+    page: i64,
+    #[serde(default = "default_page_size")]
+    page_size: i64,
+}
+
+fn default_page_size() -> i64 {
+    20
+}
+
+pub async fn logs_list(
+    http_req: HttpRequest,
+    state: web::Data<AppState>,
+    body: web::Json<LogsListRequest>,
+) -> HttpResponse {
+    let user_id = match get_current_user_id(&http_req, &state) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    let page = body.page.max(1);
+    let page_size = body.page_size.clamp(1, 100);
+    let offset = (page - 1) * page_size;
+    let rows = match state.ai.models.app_log_model.list(
+        &body.id,
+        Some(&user_id),
+        if body.level.is_empty() { None } else { Some(body.level.as_str()) },
+        if body.source.is_empty() { None } else { Some(body.source.as_str()) },
+        if body.keyword.trim().is_empty() { None } else { Some(body.keyword.trim()) },
+        page_size,
+        offset,
+    ) {
+        Ok(rows) => rows,
+        Err(e) => return crate::handlers::response::internal_error_response("/api/ai/logs/list", &e),
+    };
+    let items: Vec<Value> = rows
+        .into_iter()
+        .map(|log| {
+            let detail = log.detail.and_then(|d| serde_json::from_str::<Value>(&d).ok());
+            json!({
+                "id": log.id,
+                "time": format_time(log.created_at),
+                "source": log.source,
+                "sourceName": log.source_name.unwrap_or_default(),
+                "level": log.level,
+                "message": log.message,
+                "duration": log.duration_ms.unwrap_or(0),
+                "detail": detail,
+            })
+        })
+        .collect();
+    let total = state
+        .ai
+        .models
+        .app_log_model
+        .count(&body.id, Some(&user_id), if body.level.is_empty() { None } else { Some(body.level.as_str()) }, if body.source.is_empty() { None } else { Some(body.source.as_str()) }, if body.keyword.trim().is_empty() { None } else { Some(body.keyword.trim()) })
+        .unwrap_or(0);
+    ok(json!({ "items": items, "total": total }))
+}
+
+pub async fn logs_clear(
+    state: web::Data<AppState>,
+    body: web::Json<AppIdRequest>,
+    http_req: HttpRequest,
+) -> HttpResponse {
+    let user_id = match get_current_user_id(&http_req, &state) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    match state.ai.models.app_log_model.clear(&body.id, Some(&user_id)) {
+        Ok(_) => ok(json!({ "ok": true })),
+        Err(e) => crate::handlers::response::internal_error_response("/api/ai/logs/clear", &e),
+    }
+}
+
+// ---------- 通知 ----------
+
+#[derive(Deserialize)]
+pub struct NoticeListRequest {
+    #[serde(default)]
+    unread_only: bool,
+    #[serde(default = "default_notice_limit")]
+    limit: i64,
+    #[serde(default)]
+    offset: i64,
+}
+
+fn default_notice_limit() -> i64 {
+    30
+}
+
+pub async fn notices_list(
+    http_req: HttpRequest,
+    state: web::Data<AppState>,
+    body: web::Json<NoticeListRequest>,
+) -> HttpResponse {
+    let user_id = match get_current_user_id(&http_req, &state) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    let rows = match state
+        .ai
+        .models
+        .notice_model
+        .list(&user_id, body.unread_only, body.limit.clamp(1, 200), body.offset)
+    {
+        Ok(rows) => rows,
+        Err(e) => return crate::handlers::response::internal_error_response("/api/ai/notices/list", &e),
+    };
+    let items: Vec<Value> = rows
+        .into_iter()
+        .map(|n| {
+            json!({
+                "id": n.id,
+                "client": n.source_name,
+                "sourceKind": n.source_kind,
+                "title": n.title,
+                "body": n.body,
+                "level": n.level,
+                "link": n.link,
+                "time": format_time(n.created_at),
+                "read": n.read_at.is_some(),
+            })
+        })
+        .collect();
+    let unread = state.ai.models.notice_model.count(&user_id, true).unwrap_or(0);
+    ok(json!({ "items": items, "unread": unread }))
+}
+
+pub async fn notices_unread(http_req: HttpRequest, state: web::Data<AppState>) -> HttpResponse {
+    let user_id = match get_current_user_id(&http_req, &state) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    let count = state.ai.models.notice_model.count(&user_id, true).unwrap_or(0);
+    ok(json!({ "count": count }))
+}
+
+#[derive(Deserialize)]
+pub struct NoticeIdRequest {
+    id: String,
+}
+
+pub async fn notices_read(
+    http_req: HttpRequest,
+    state: web::Data<AppState>,
+    body: web::Json<NoticeIdRequest>,
+) -> HttpResponse {
+    let user_id = match get_current_user_id(&http_req, &state) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    match state.ai.models.notice_model.mark_read(&body.id, &user_id) {
+        Ok(_) => ok(json!({ "ok": true })),
+        Err(e) => crate::handlers::response::internal_error_response("/api/ai/notices/read", &e),
+    }
+}
+
+pub async fn notices_read_all(http_req: HttpRequest, state: web::Data<AppState>) -> HttpResponse {
+    let user_id = match get_current_user_id(&http_req, &state) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    match state.ai.models.notice_model.mark_all_read(&user_id) {
+        Ok(_) => ok(json!({ "ok": true })),
+        Err(e) => crate::handlers::response::internal_error_response("/api/ai/notices/read_all", &e),
+    }
+}
+
+pub async fn notices_delete(
+    http_req: HttpRequest,
+    state: web::Data<AppState>,
+    body: web::Json<NoticeIdRequest>,
+) -> HttpResponse {
+    let user_id = match get_current_user_id(&http_req, &state) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    match state.ai.models.notice_model.delete(&body.id, &user_id) {
+        Ok(_) => ok(json!({ "ok": true })),
+        Err(e) => crate::handlers::response::internal_error_response("/api/ai/notices/delete", &e),
+    }
+}
+
+// ---------- 活动记录 ----------
+
+#[derive(Deserialize)]
+pub struct ActivityListRequest {
+    #[serde(default)]
+    client: String,
+    #[serde(default)]
+    action: String,
+    #[serde(default)]
+    path: String,
+    #[serde(default)]
+    page: i64,
+    #[serde(default = "default_page_size")]
+    page_size: i64,
+}
+
+pub async fn activities_list(
+    http_req: HttpRequest,
+    state: web::Data<AppState>,
+    body: web::Json<ActivityListRequest>,
+) -> HttpResponse {
+    let user_id = match get_current_user_id(&http_req, &state) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    let page = body.page.max(1);
+    let page_size = body.page_size.clamp(1, 100);
+    let offset = (page - 1) * page_size;
+    let client = if body.client.is_empty() { None } else { Some(body.client.as_str()) };
+    let action = if body.action.is_empty() { None } else { Some(body.action.as_str()) };
+    let path = if body.path.trim().is_empty() { None } else { Some(body.path.trim()) };
+    let rows = match state
+        .ai
+        .models
+        .activity_model
+        .list(&user_id, client, action, path, page_size, offset)
+    {
+        Ok(rows) => rows,
+        Err(e) => return crate::handlers::response::internal_error_response("/api/ai/activities/list", &e),
+    };
+    let items: Vec<Value> = rows
+        .into_iter()
+        .map(|a| {
+            json!({
+                "id": a.id,
+                "time": format_time(a.created_at),
+                "client": a.client_name.unwrap_or_else(|| "—".to_string()),
+                "action": a.action,
+                "path": a.path.unwrap_or_else(|| "—".to_string()),
+                "result": if a.result == "success" { "success" } else { "denied" },
+                "reason": a.reason,
+                "appId": a.app_id,
+            })
+        })
+        .collect();
+    let total = state
+        .ai
+        .models
+        .activity_model
+        .count(&user_id, client, action, path)
+        .unwrap_or(0);
+    let clients = state.ai.models.activity_model.client_names(&user_id).unwrap_or_default();
+    ok(json!({ "items": items, "total": total, "clients": clients }))
+}
+
+// ---------- 邮件 ----------
+
+pub async fn mail_config_get(http_req: HttpRequest, state: web::Data<AppState>) -> HttpResponse {
+    let _ = match check_admin(&http_req, &state) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    let config = state.ai.notify.mail_config();
+    ok(json!({
+        "sender": config.from_address,
+        "host": config.host,
+        "port": config.port,
+        "security": config.security,
+        "account": config.account,
+        "password": config.password,
+        "fromName": config.from_name,
+        "configured": config.is_configured(),
+    }))
+}
+
+#[derive(Deserialize)]
+pub struct MailConfigRequest {
+    #[serde(default)]
+    sender: String,
+    #[serde(default)]
+    host: String,
+    #[serde(default = "default_mail_port")]
+    port: u16,
+    #[serde(default = "default_mail_security")]
+    security: String,
+    #[serde(default)]
+    account: String,
+    #[serde(default)]
+    password: String,
+    #[serde(default)]
+    from_name: Option<String>,
+}
+
+fn default_mail_port() -> u16 {
+    465
+}
+
+fn default_mail_security() -> String {
+    "ssl".to_string()
+}
+
+impl MailConfigRequest {
+    fn to_config(&self) -> MailConfig {
+        MailConfig {
+            host: self.host.trim().to_string(),
+            port: self.port,
+            security: if matches!(self.security.as_str(), "ssl" | "starttls" | "none") {
+                self.security.clone()
+            } else {
+                "ssl".to_string()
+            },
+            account: self.account.trim().to_string(),
+            password: self.password.clone(),
+            from_name: self.from_name.clone().unwrap_or_else(|| "网盘通知".to_string()),
+            from_address: self.sender.trim().to_string(),
+        }
+    }
+}
+
+pub async fn mail_config_save(
+    http_req: HttpRequest,
+    state: web::Data<AppState>,
+    body: web::Json<MailConfigRequest>,
+) -> HttpResponse {
+    let _ = match check_admin(&http_req, &state) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    let config = body.to_config();
+    for (key, value) in [
+        ("mail_smtp_host", config.host.clone()),
+        ("mail_smtp_port", config.port.to_string()),
+        ("mail_smtp_security", config.security.clone()),
+        ("mail_smtp_user", config.account.clone()),
+        ("mail_smtp_password", config.password.clone()),
+        ("mail_from_name", config.from_name.clone()),
+        ("mail_from_address", config.from_address.clone()),
+    ] {
+        if let Err(e) = state.ai.models.sys_config.set_config(key, &value) {
+            return crate::handlers::response::internal_error_response("/api/ai/mail/config/save", &e);
+        }
+    }
+    ok(json!({ "ok": true }))
+}
+
+pub async fn mail_test(state: web::Data<AppState>, body: web::Json<MailConfigRequest>, http_req: HttpRequest) -> HttpResponse {
+    let _ = match check_admin(&http_req, &state) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    match state.ai.notify.test_mail(&body.to_config()) {
+        Ok(_) => ok(json!({ "ok": true })),
+        Err(e) => {
+            crate::error_logger::log_error("MAIL_TEST", &e);
+            fail_response("MAIL_TEST_FAILED")
+        }
+    }
+}
+
+pub async fn mail_history(http_req: HttpRequest, state: web::Data<AppState>) -> HttpResponse {
+    let _ = match get_current_user_id(&http_req, &state) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    ok(json!({ "items": state.ai.notify.history() }))
+}
+
+pub async fn mail_user_get(http_req: HttpRequest, state: web::Data<AppState>) -> HttpResponse {
+    let user_id = match get_current_user_id(&http_req, &state) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    let (address, enabled) = state.ai.models.user_model.get_mail_settings(&user_id).unwrap_or((None, true));
+    let configured = state.ai.notify.mail_config().is_configured();
+    ok(json!({ "address": address, "enabled": enabled, "configured": configured }))
+}
+
+#[derive(Deserialize)]
+pub struct UserMailRequest {
+    #[serde(default)]
+    address: String,
+    #[serde(default = "default_true")]
+    enabled: bool,
+}
+
+#[derive(Deserialize)]
+pub struct UserMailTestRequest {
+    #[serde(default)]
+    address: String,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+pub async fn mail_user_save(
+    http_req: HttpRequest,
+    state: web::Data<AppState>,
+    body: web::Json<UserMailRequest>,
+) -> HttpResponse {
+    let user_id = match get_current_user_id(&http_req, &state) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    let address = body.address.trim();
+    if !address.is_empty() && !address.contains('@') {
+        return fail_response("MAIL_ADDRESS_INVALID");
+    }
+    match state
+        .ai
+        .models
+        .user_model
+        .update_mail_settings(&user_id, Some(address), Some(body.enabled))
+    {
+        Ok(_) => ok(json!({ "ok": true })),
+        Err(e) => crate::handlers::response::internal_error_response("/api/ai/mail/user/save", &e),
+    }
+}
+
+pub async fn mail_user_test(
+    body: web::Json<UserMailTestRequest>,
+    http_req: HttpRequest,
+    state: web::Data<AppState>,
+) -> HttpResponse {
+    let _ = match get_current_user_id(&http_req, &state) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    let config = state.ai.notify.mail_config();
+    if !config.is_configured() {
+        return fail_response("MAIL_NOT_CONFIGURED");
+    }
+    let address = body.address.trim();
+    if address.is_empty() {
+        return fail_response("MAIL_ADDRESS_EMPTY");
+    }
+    if !address.contains('@') {
+        return fail_response("MAIL_ADDRESS_INVALID");
+    }
+    match state.ai.notify.send_test_mail(&config, address) {
+        Ok(_) => ok(json!({ "ok": true })),
+        Err(e) => {
+            crate::error_logger::log_error("MAIL_TEST", &e);
+            fail_response("MAIL_SEND_FAILED")
+        }
+    }
+}
+
+// ---------- AI 设置 ----------
+
+pub async fn settings_get(state: web::Data<AppState>) -> HttpResponse {
+    let notice = state
+        .ai
+        .models
+        .sys_config
+        .get_config("notice_retention_days")
+        .ok()
+        .flatten()
+        .and_then(|v| v.parse::<i64>().ok())
+        .unwrap_or(30);
+    let activity = state
+        .ai
+        .models
+        .sys_config
+        .get_config("ai_activity_retention_days")
+        .ok()
+        .flatten()
+        .and_then(|v| v.parse::<i64>().ok())
+        .unwrap_or(30);
+    ok(json!({ "noticeRetentionDays": notice, "activityRetentionDays": activity }))
+}
+
+#[derive(Deserialize)]
+pub struct SettingsSaveRequest {
+    notice_retention_days: i64,
+    activity_retention_days: i64,
+}
+
+pub async fn settings_save(
+    http_req: HttpRequest,
+    state: web::Data<AppState>,
+    body: web::Json<SettingsSaveRequest>,
+) -> HttpResponse {
+    if check_admin(&http_req, &state).is_err() {
+        return fail_response("PERMISSION_DENIED");
+    }
+    if body.notice_retention_days < 1 || body.activity_retention_days < 1 {
+        return fail_response("PARAM_INVALID");
+    }
+    let _ = state
+        .ai
+        .models
+        .sys_config
+        .set_config("notice_retention_days", &body.notice_retention_days.to_string());
+    let _ = state
+        .ai
+        .models
+        .sys_config
+        .set_config("ai_activity_retention_days", &body.activity_retention_days.to_string());
+    ok(json!({ "ok": true }))
+}

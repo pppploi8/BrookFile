@@ -40,9 +40,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { activities, type Activity } from '@/mock/aiOpen'
+import { listActivities, type Activity } from '@/api/ai'
 
 const { t } = useI18n()
 const clientFilter = ref('')
@@ -50,11 +50,19 @@ const actionFilter = ref('')
 const pathFilter = ref('')
 const page = ref(1)
 const pageSize = 10
+const activities = ref<Activity[]>([])
 
-const clientOptions = [...new Set(activities.map(a => a.client))]
-const actionOptions = [...new Set(activities.map(a => a.action))]
+const clientOptions = computed(() => [...new Set(activities.value.map(a => a.client))])
+const actionOptions = computed(() => [...new Set(activities.value.map(a => a.action))])
 
-const filtered = computed(() => activities.filter(a =>
+onMounted(async () => {
+  try {
+    const data = await listActivities({ page_size: 100 })
+    activities.value = data.items
+  } catch {}
+})
+
+const filtered = computed(() => activities.value.filter(a =>
   (!clientFilter.value || a.client === clientFilter.value) &&
   (!actionFilter.value || a.action === actionFilter.value) &&
   (!pathFilter.value || a.path.includes(pathFilter.value)),
@@ -122,5 +130,31 @@ function resultLabel(row: Activity): string {
   justify-content: flex-end;
   align-items: center;
   gap: 16px;
+}
+@media (max-width: 768px) {
+  .log-filters {
+    flex-direction: column;
+  }
+  .filter {
+    width: 100%;
+  }
+  .log-table {
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+  .log-head, .log-row {
+    min-width: 620px;
+  }
+  .log-bottom {
+    justify-content: center;
+  }
+  .log-bottom :deep(.el-pagination) {
+    flex-wrap: wrap;
+    justify-content: center;
+    row-gap: 6px;
+  }
+  .log-bottom :deep(.el-pagination__jump) {
+    display: none;
+  }
 }
 </style>

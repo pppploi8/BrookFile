@@ -3,9 +3,12 @@
     <div class="admin-toolbar">
       <span class="toolbar-title">{{ t('aiOpen.appAdmin') }}</span>
       <div class="toolbar-actions">
-        <input ref="importInput" type="file" accept="application/json" class="hidden-input" @change="importApps" />
+        <input ref="importInput" type="file" accept=".zip,application/zip" class="hidden-input" @change="importApps" />
+        <input ref="iconInput" type="file" accept=".svg,image/svg+xml" class="hidden-input" @change="uploadIcon" />
         <el-button :icon="Upload" @click="importInput?.click()">{{ t('aiOpen.importApps') }}</el-button>
         <el-button :icon="Download" @click="exportApps()">{{ t('aiOpen.exportApps') }}</el-button>
+        <el-button :icon="FolderOpened" @click="openBackup">{{ t('aiOpen.backupAll') }}</el-button>
+        <el-button :icon="RefreshLeft" @click="openRestore">{{ t('aiOpen.restoreApps') }}</el-button>
       </div>
     </div>
 
@@ -13,11 +16,17 @@
       <div class="section-label">{{ t('aiOpen.updatePending') }} · {{ updates.length }}</div>
       <div class="pending-list">
         <div v-for="update in updates" :key="update.id" class="pending-item">
-          <div class="pending-icon" :style="{ background: appOf(update.appId)?.accent || '#64748b' }">
-            {{ appOf(update.appId)?.name.charAt(0) }}
+          <AppIcon
+            v-if="appOf(update.appId)"
+            :app="appOf(update.appId)!"
+            :icon-url="appOf(update.appId)?.pendingIconUrl"
+            :size="44"
+          />
+          <div v-else class="pending-icon" :style="{ background: '#64748b' }">
+            {{ appNameOf(update.appId).charAt(0) }}
           </div>
           <div class="pending-main">
-            <div class="pending-title">{{ appOf(update.appId)?.name }}</div>
+            <div class="pending-title">{{ appNameOf(update.appId) }}</div>
             <div class="pending-meta">{{ t('aiOpen.source') }}：{{ update.client }} · v{{ update.version }} · {{ update.time }}</div>
             <div class="pending-desc">{{ update.summary }}</div>
           </div>
@@ -29,19 +38,43 @@
       </div>
     </template>
 
+    <template v-if="devApps.length > 0">
+      <div class="section-label">{{ t('aiOpen.dev') }} · {{ devApps.length }}</div>
+      <div class="admin-grid">
+        <div v-for="app in devApps" :key="'dev-' + app.id" class="app-card">
+          <div class="card-top">
+            <AppIcon :app="app" :size="40" />
+            <div class="card-name">{{ appDisplayName(app) }}</div>
+            <span class="tag dev-tag">{{ app.devRunning ? t('aiOpen.devRunning') : t('aiOpen.devSleeping') }}</span>
+          </div>
+          <div class="card-desc">{{ appDescription(app) }}</div>
+          <div class="card-tags">
+            <span class="tag">v{{ app.version }}</span>
+            <span class="tag">{{ app.devTarget === 'pending' ? t('aiOpen.devUpdate') : t('aiOpen.devNew') }}</span>
+            <span class="tag">{{ t('aiOpen.devTtl', { minutes: app.devTtlMinutes ?? 10 }) }}</span>
+          </div>
+          <div class="card-actions">
+            <el-button size="small" @click="openDevPreview(app)">{{ t('aiOpen.devPreview') }}</el-button>
+            <el-button v-if="app.devRunning" size="small" @click="closeDev(app)">{{ t('aiOpen.devClose') }}</el-button>
+            <el-button size="small" type="primary" @click="promoteDev(app)">{{ t('aiOpen.devPromote') }}</el-button>
+            <el-button size="small" type="danger" plain @click="removeDev(app)">{{ t('aiOpen.removeApp') }}</el-button>
+          </div>
+        </div>
+      </div>
+    </template>
+
     <template v-if="pendingApps.length > 0">
       <div class="section-label">{{ t('aiOpen.pending') }} · {{ pendingApps.length }}</div>
       <div class="pending-list">
         <div v-for="app in pendingApps" :key="app.id" class="pending-item">
-          <div class="pending-icon" :style="{ background: app.accent }">{{ app.name.charAt(0) }}</div>
+          <AppIcon :app="app" :size="44" />
           <div class="pending-main">
-            <div class="pending-title">{{ app.name }}</div>
+            <div class="pending-title">{{ appDisplayName(app) }}</div>
             <div class="pending-meta">
               {{ t('aiOpen.source') }}：{{ app.source }} ·
-              {{ t('aiOpen.form') }}：{{ formLabel(app.form) }} ·
               {{ t('aiOpen.dirNeeds') }}：{{ app.dirNeeds.length === 0 ? t('aiOpen.dirNone') : t('aiOpen.dirCount', { count: app.dirNeeds.length }) }}
             </div>
-            <div class="pending-desc">{{ app.description }}</div>
+            <div class="pending-desc">{{ appDescription(app) }}</div>
           </div>
           <div class="pending-actions">
             <el-button type="primary" @click="publish(app)">{{ t('aiOpen.confirmList') }}</el-button>
@@ -56,20 +89,20 @@
     <div v-else class="admin-grid">
       <div v-for="app in activeApps" :key="app.id" class="app-card">
         <div class="card-top">
-          <div class="card-icon" :style="{ background: app.accent }">{{ app.name.charAt(0) }}</div>
-          <div class="card-name">{{ app.name }}</div>
+          <AppIcon :app="app" :size="40" />
+          <div class="card-name">{{ appDisplayName(app) }}</div>
         </div>
-        <div class="card-desc">{{ app.description }}</div>
+        <div class="card-desc">{{ appDescription(app) }}</div>
         <div class="card-tags">
           <span class="tag">v{{ app.version }}</span>
           <span class="tag" :class="{ builtin: app.origin === 'builtin' }">
             {{ app.origin === 'builtin' ? t('aiOpen.builtin') : t('aiOpen.custom') }}
           </span>
-          <span class="tag">{{ formLabel(app.form) }}</span>
           <span class="tag">{{ app.renderMode === 'fullscreen' ? t('aiOpen.renderFull') : t('aiOpen.renderEmbedded') }}</span>
           <span class="tag">{{ app.dirNeeds.length === 0 ? t('aiOpen.dirNone') : t('aiOpen.dirCount', { count: app.dirNeeds.length }) }}</span>
         </div>
         <div class="card-actions">
+          <el-button v-if="app.origin !== 'builtin'" size="small" @click="pickIcon(app)">{{ t('aiOpen.uploadIcon') }}</el-button>
           <el-button size="small" @click="exportApps(app)">{{ t('aiOpen.exportApp') }}</el-button>
           <el-button size="small" @click="unpublish(app)">{{ t('aiOpen.unlist') }}</el-button>
           <el-button v-if="app.origin !== 'builtin'" size="small" type="danger" plain @click="remove(app)">{{ t('aiOpen.removeApp') }}</el-button>
@@ -82,63 +115,323 @@
       <div class="admin-grid">
         <div v-for="app in offlineApps" :key="app.id" class="app-card offline">
           <div class="card-top">
-            <div class="card-icon" :style="{ background: app.accent }">{{ app.name.charAt(0) }}</div>
-            <div class="card-name">{{ app.name }}</div>
+            <AppIcon :app="app" :size="40" />
+            <div class="card-name">{{ appDisplayName(app) }}</div>
           </div>
           <div class="card-actions">
+            <el-button v-if="app.origin !== 'builtin'" size="small" @click="pickIcon(app)">{{ t('aiOpen.uploadIcon') }}</el-button>
             <el-button size="small" type="primary" @click="publish(app)">{{ t('aiOpen.publishAgain') }}</el-button>
             <el-button v-if="app.origin !== 'builtin'" size="small" type="danger" plain @click="remove(app)">{{ t('aiOpen.removeApp') }}</el-button>
           </div>
         </div>
       </div>
     </template>
+
+    <el-dialog v-model="backupVisible" :title="t('aiOpen.backupTitle')" width="460px" append-to-body>
+      <el-form label-position="top">
+        <el-form-item :label="t('aiOpen.backupDir')">
+          <FolderSelect v-model="backupDir" :placeholder="t('aiOpen.backupDirPlaceholder')" />
+        </el-form-item>
+      </el-form>
+      <div class="dialog-hint">{{ t('aiOpen.backupHint') }}</div>
+      <template #footer>
+        <el-button @click="backupVisible = false">{{ t('common.cancel') }}</el-button>
+        <el-button type="primary" :loading="backupLoading" :disabled="!backupDir" @click="doBackup">
+          {{ t('aiOpen.backupConfirm') }}
+        </el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="restoreVisible" :title="t('aiOpen.restoreTitle')" width="520px" append-to-body>
+      <el-form label-position="top">
+        <el-form-item :label="t('aiOpen.restoreFile')">
+          <FileSelect v-model="restoreFile" :placeholder="t('aiOpen.restoreFilePlaceholder')" />
+        </el-form-item>
+      </el-form>
+      <div v-if="inspectLoading" class="dialog-hint">{{ t('aiOpen.restoreLoading') }}</div>
+      <template v-else-if="restoreApps.length > 0">
+        <div class="restore-label">{{ t('aiOpen.restoreChoose') }}</div>
+        <el-checkbox-group v-model="restoreIds" class="restore-list">
+          <el-checkbox v-for="item in restoreApps" :key="item.id" :label="item.id" :disabled="item.builtin">
+            <span class="restore-name">{{ item.name }}</span>
+            <span class="restore-meta">v{{ item.version }}<template v-if="item.exists"> · {{ t('aiOpen.restoreExists') }}</template></span>
+          </el-checkbox>
+        </el-checkbox-group>
+        <div v-if="restoreHasExisting" class="dialog-hint warn">{{ t('aiOpen.restoreOverwriteHint') }}</div>
+        <div class="dialog-hint">{{ t('aiOpen.restorePendingHint') }}</div>
+      </template>
+      <div v-else-if="restoreFile" class="dialog-hint">{{ t('aiOpen.restoreNoApps') }}</div>
+      <template #footer>
+        <el-button @click="restoreVisible = false">{{ t('common.cancel') }}</el-button>
+        <el-button type="primary" :loading="restoreLoading" :disabled="restoreIds.length === 0" @click="doRestore">
+          {{ t('aiOpen.restoreConfirm') }}
+        </el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Download, Upload } from '@element-plus/icons-vue'
-import { apps, appUpdates, type AiApp, type AppForm, type AppUpdate } from '@/mock/aiOpen'
+import { Download, Upload, FolderOpened, RefreshLeft } from '@element-plus/icons-vue'
+import {
+  acceptAppUpdate,
+  backupAllApps,
+  closeDevApp,
+  deleteApp,
+  deleteDevApp,
+  exportAppPackage,
+  importAppPackage,
+  inspectAppBackup,
+  listAdminApps,
+  listApps,
+  publishApp,
+  rejectAppUpdate,
+  restoreAppArchive,
+  unpublishApp,
+  uploadAppIcon,
+  type AdminApp,
+  type AiApp,
+  type AppUpdate,
+  type BackupArchiveApp,
+} from '@/api/ai'
+import FolderSelect from '@/components/FolderSelect.vue'
+import FileSelect from '@/components/FileSelect.vue'
+import AppIcon from '@/components/ai/AppIcon.vue'
 import { useUserStore } from '@/stores/user'
+import { appDescription, appDisplayName } from '@/utils/appI18n'
 
 defineProps<{ embedded?: boolean }>()
 
 const { t } = useI18n()
 const router = useRouter()
 const userStore = useUserStore()
-const appList = ref<AiApp[]>(apps)
-const updates = ref<AppUpdate[]>([...appUpdates])
+const appList = ref<AiApp[]>([])
+const updates = ref<AppUpdate[]>([])
 const importInput = ref<HTMLInputElement>()
+const iconInput = ref<HTMLInputElement>()
+const iconTarget = ref<AiApp | null>(null)
+const backupVisible = ref(false)
+const backupDir = ref('')
+const backupLoading = ref(false)
+const restoreVisible = ref(false)
+const restoreFile = ref('')
+const restoreApps = ref<BackupArchiveApp[]>([])
+const restoreIds = ref<string[]>([])
+const inspectLoading = ref(false)
+const restoreLoading = ref(false)
+let inspectSeq = 0
 
 const pendingApps = computed(() => appList.value.filter(a => a.status === 'pending'))
 const activeApps = computed(() => appList.value.filter(a => a.status === 'active'))
 const offlineApps = computed(() => appList.value.filter(a => a.status === 'offline'))
+const devApps = computed(() => appList.value.filter(a => a.devActive))
+const restoreHasExisting = computed(() => restoreApps.value.some(a => a.exists && restoreIds.value.includes(a.id)))
 
-onMounted(() => {
-  if (!userStore.user?.is_admin) router.replace('/ai-apps')
+function toAiApp(item: AdminApp): AiApp {
+  return {
+    id: item.id,
+    name: item.name,
+    source: item.source,
+    form: item.form,
+    renderMode: item.renderMode,
+    status: item.status,
+    description: item.description,
+    dirNeeds: item.dirs ?? [],
+    bindings: [],
+    channelOnline: item.channelOnline,
+    lastUsed: '—',
+    accent: item.accent,
+    iconUrl: item.iconUrl,
+    pendingIconUrl: item.pendingIconUrl,
+    version: item.version,
+    origin: item.builtin ? 'builtin' : 'custom',
+    enabled: item.status === 'active',
+    updatePending: item.updatePending,
+    devActive: item.devActive,
+    devRunning: item.devRunning,
+    devAvailable: item.devAvailable,
+    devTarget: item.devTarget,
+    devName: item.devName,
+    devRenderMode: item.devRenderMode,
+    devLastAccess: item.devLastAccess,
+    devTtlMinutes: item.devTtlMinutes,
+    devPreviewUrl: item.devPreviewUrl,
+  }
+}
+
+async function loadAdmin(): Promise<void> {
+  const items = await listAdminApps()
+  appList.value = items.map(toAiApp)
+  updates.value = items
+    .filter(item => item.updatePending)
+    .map(item => ({
+      id: `u-${item.id}`,
+      appId: item.id,
+      client: item.clientName || item.source,
+      summary: item.pendingSummary || '',
+      time: item.pendingTime || '',
+      version: item.pendingVersion || '',
+    }))
+}
+
+onMounted(async () => {
+  if (!userStore.user?.is_admin) {
+    router.replace('/apps')
+    return
+  }
+  try {
+    await loadAdmin()
+  } catch {}
 })
 
 function appOf(id: string): AiApp | undefined {
   return appList.value.find(a => a.id === id)
 }
 
-function formLabel(form: AppForm): string {
-  return form === 'static' ? t('aiOpen.formStatic') : t('aiOpen.formTunnel')
+function appNameOf(id: string): string {
+  const app = appOf(id)
+  return app ? appDisplayName(app) : ''
 }
 
-function publish(app: AiApp): void {
-  app.status = 'active'
-  ElMessage.success(t('aiOpen.confirmList'))
+function openBackup(): void {
+  backupDir.value = ''
+  backupVisible.value = true
+}
+
+async function doBackup(): Promise<void> {
+  if (!backupDir.value) return
+  backupLoading.value = true
+  try {
+    const result = await backupAllApps(backupDir.value)
+    ElMessage.success(t('aiOpen.backupDone', { count: result.count, file: result.file }))
+    backupVisible.value = false
+  } catch {
+  } finally {
+    backupLoading.value = false
+  }
+}
+
+function openRestore(): void {
+  inspectSeq += 1
+  restoreFile.value = ''
+  restoreApps.value = []
+  restoreIds.value = []
+  inspectLoading.value = false
+  restoreVisible.value = true
+}
+
+watch(restoreFile, async (path) => {
+  const seq = ++inspectSeq
+  restoreApps.value = []
+  restoreIds.value = []
+  inspectLoading.value = false
+  if (!path) return
+  inspectLoading.value = true
+  try {
+    const result = await inspectAppBackup(path)
+    if (seq !== inspectSeq) return
+    restoreApps.value = result.apps
+    restoreIds.value = result.apps.filter(a => !a.builtin).map(a => a.id)
+  } catch {
+    if (seq === inspectSeq) restoreApps.value = []
+  } finally {
+    if (seq === inspectSeq) inspectLoading.value = false
+  }
+})
+
+async function doRestore(): Promise<void> {
+  if (restoreIds.value.length === 0) return
+  if (restoreHasExisting.value) {
+    try {
+      await ElMessageBox.confirm(t('aiOpen.restoreOverwriteConfirm'), t('common.confirm'), { type: 'warning' })
+    } catch {
+      return
+    }
+  }
+  restoreLoading.value = true
+  try {
+    const result = await restoreAppArchive(restoreFile.value, restoreIds.value, true)
+    ElMessage.success(t('aiOpen.restoreDone', { count: result.restored.length }))
+    restoreVisible.value = false
+    restoreApps.value = []
+    restoreIds.value = []
+    await loadAdmin().catch(() => {})
+  } catch {
+  } finally {
+    restoreLoading.value = false
+  }
+}
+
+async function publish(app: AiApp): Promise<void> {
+  try {
+    await publishApp(app.id)
+    app.status = 'active'
+    ElMessage.success(t('aiOpen.confirmList'))
+    await listApps().catch(() => {})
+  } catch {}
+}
+
+function openDevPreview(app: AiApp): void {
+  const href = router.resolve({ name: 'AiDevPreview', params: { id: app.id } }).href
+  window.open(href, '_blank')
+}
+
+async function closeDev(app: AiApp): Promise<void> {
+  try {
+    await ElMessageBox.confirm(t('aiOpen.devCloseConfirm', { name: appDisplayName(app) }), t('common.confirm'), { type: 'warning' })
+  } catch {
+    return
+  }
+  try {
+    await closeDevApp(app.id)
+    app.devRunning = false
+    app.devAvailable = false
+    ElMessage.success(t('aiOpen.devClosed'))
+    await loadAdmin().catch(() => {})
+  } catch {}
+}
+
+async function removeDev(app: AiApp): Promise<void> {
+  try {
+    await ElMessageBox.confirm(t('aiOpen.devRemoveConfirm', { name: appDisplayName(app) }), t('common.confirm'), { type: 'warning' })
+    await deleteDevApp(app.id)
+    ElMessage.success(t('aiOpen.appDeleted'))
+    await loadAdmin().catch(() => {})
+  } catch {
+    // 用户取消
+  }
+}
+
+async function promoteDev(app: AiApp): Promise<void> {
+  try {
+    await ElMessageBox.confirm(t('aiOpen.devPromoteConfirm', { name: appDisplayName(app) }), t('common.confirm'), { type: 'warning' })
+  } catch {
+    return
+  }
+  try {
+    if (app.devTarget === 'pending') {
+      await acceptAppUpdate(app.id)
+    } else {
+      await publishApp(app.id)
+    }
+    app.devActive = false
+    app.devRunning = false
+    ElMessage.success(t('aiOpen.devPromote'))
+    await loadAdmin().catch(() => {})
+  } catch {}
 }
 
 async function unpublish(app: AiApp): Promise<void> {
   try {
-    await ElMessageBox.confirm(t('aiOpen.unlistConfirm', { name: app.name }), t('common.confirm'), { type: 'warning' })
+    await ElMessageBox.confirm(t('aiOpen.unlistConfirm', { name: appDisplayName(app) }), t('common.confirm'), { type: 'warning' })
+    await unpublishApp(app.id)
     app.status = 'offline'
     ElMessage.success(t('aiOpen.unlist'))
+    await listApps().catch(() => {})
   } catch {
     // 用户取消
   }
@@ -146,42 +439,78 @@ async function unpublish(app: AiApp): Promise<void> {
 
 async function remove(app: AiApp): Promise<void> {
   try {
-    await ElMessageBox.confirm(t('aiOpen.removeConfirm', { name: app.name }), t('common.confirm'), { type: 'warning' })
+    await ElMessageBox.confirm(t('aiOpen.removeConfirm', { name: appDisplayName(app) }), t('common.confirm'), { type: 'warning' })
+    await deleteApp(app.id)
     const index = appList.value.findIndex(a => a.id === app.id)
     if (index >= 0) appList.value.splice(index, 1)
+    await listApps().catch(() => {})
   } catch {
     // 用户取消
   }
 }
 
-function rejectPending(app: AiApp): void {
-  const index = appList.value.findIndex(a => a.id === app.id)
-  if (index >= 0) appList.value.splice(index, 1)
+async function rejectPending(app: AiApp): Promise<void> {
+  try {
+    await deleteApp(app.id)
+    const index = appList.value.findIndex(a => a.id === app.id)
+    if (index >= 0) appList.value.splice(index, 1)
+  } catch {}
 }
 
-function acceptUpdate(update: AppUpdate): void {
-  const app = appOf(update.appId)
-  if (app) {
-    app.description = update.summary
-    app.version = update.version
+async function acceptUpdate(update: AppUpdate): Promise<void> {
+  try {
+    await acceptAppUpdate(update.appId)
+    const app = appOf(update.appId)
+    if (app) app.version = update.version
+    updates.value = updates.value.filter(u => u.id !== update.id)
+    ElMessage.success(t('aiOpen.acceptUpdate'))
+    await listApps().catch(() => {})
+  } catch {}
+}
+
+async function rejectUpdate(update: AppUpdate): Promise<void> {
+  try {
+    await rejectAppUpdate(update.appId)
+    updates.value = updates.value.filter(u => u.id !== update.id)
+  } catch {}
+}
+
+async function pickIcon(app: AiApp): Promise<void> {
+  iconTarget.value = app
+  if (iconInput.value) iconInput.value.value = ''
+  iconInput.value?.click()
+}
+
+async function uploadIcon(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  const app = iconTarget.value
+  if (!file || !app) return
+  if (!file.name.toLowerCase().endsWith('.svg') && file.type !== 'image/svg+xml') {
+    ElMessage.warning(t('aiOpen.iconOnlySvg'))
+    input.value = ''
+    return
   }
-  updates.value = updates.value.filter(u => u.id !== update.id)
-  ElMessage.success(t('aiOpen.acceptUpdate'))
+  try {
+    const result = await uploadAppIcon(app.id, await file.text())
+    app.iconUrl = result.iconUrl
+    ElMessage.success(t('aiOpen.iconUploaded'))
+    await Promise.all([loadAdmin(), listApps()])
+  } catch {}
+  input.value = ''
+  iconTarget.value = null
 }
 
-function rejectUpdate(update: AppUpdate): void {
-  updates.value = updates.value.filter(u => u.id !== update.id)
-}
-
-function exportApps(app?: AiApp): void {
-  const payload = app ? [app] : appList.value
-  const data = new TextEncoder().encode(JSON.stringify(payload, null, 2))
-  const url = URL.createObjectURL(new Blob([data], { type: 'application/json' }))
-  const a = document.createElement('a')
-  a.href = url
-  a.download = app ? `${app.name}.json` : 'ai-apps.json'
-  a.click()
-  URL.revokeObjectURL(url)
+async function exportApps(app?: AiApp): Promise<void> {
+  try {
+    const blob = await exportAppPackage(app?.id)
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = app ? `${app.name}.zip` : 'apps.zip'
+    a.click()
+    URL.revokeObjectURL(url)
+  } catch {}
 }
 
 async function importApps(event: Event): Promise<void> {
@@ -189,16 +518,11 @@ async function importApps(event: Event): Promise<void> {
   const file = input.files?.[0]
   if (!file) return
   try {
-    const parsed: unknown = JSON.parse(await file.text())
-    const list = Array.isArray(parsed) ? parsed : [parsed]
-    for (const item of list) {
-      const app = item as AiApp
-      if (!app?.id || !app.name) continue
-      appList.value.push({ ...app, status: 'pending', version: app.version || '1.0.0' })
-    }
+    await importAppPackage(file)
     ElMessage.success(t('aiOpen.importDone'))
-  } catch {
-    ElMessage.error(t('aiOpen.importFailed'))
+    await loadAdmin()
+  } catch (error: any) {
+    ElMessage.error(String(error?.message || t('aiOpen.importFailed')))
   }
   input.value = ''
 }
@@ -226,14 +550,46 @@ async function importApps(event: Event): Promise<void> {
   gap: 16px;
 }
 .toolbar-title {
+  flex-shrink: 0;
   font-size: 16px;
   font-weight: 600;
 }
 .toolbar-actions {
   display: flex;
+  flex-wrap: nowrap;
+  min-width: 0;
+  overflow-x: auto;
 }
 .hidden-input {
   display: none;
+}
+.dialog-hint {
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--el-text-color-secondary);
+}
+.dialog-hint.warn {
+  color: var(--el-color-warning);
+}
+.restore-label {
+  margin: 4px 0 8px;
+  font-size: 13px;
+  color: var(--el-text-color-regular);
+}
+.restore-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+.restore-name {
+  color: var(--el-text-color-primary);
+}
+.restore-meta {
+  margin-left: 8px;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
 }
 .section-label {
   font-size: 14px;
@@ -346,13 +702,64 @@ async function importApps(event: Event): Promise<void> {
 }
 .card-actions {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  overflow-y: hidden;
   border-top: 1px solid var(--el-border-color-lighter);
   padding-top: 12px;
+  scrollbar-width: thin;
+}
+.card-actions > * {
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 .empty-text {
   font-size: 13px;
   color: var(--el-text-color-secondary);
   padding: 8px 0;
+}
+@media (max-width: 768px) {
+  .admin-page {
+    padding: 12px;
+    gap: 12px;
+  }
+  .admin-page.embedded {
+    padding: 0;
+  }
+  .admin-toolbar {
+    align-items: stretch;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .toolbar-actions {
+    flex-wrap: wrap;
+    overflow: visible;
+    gap: 8px;
+  }
+  .toolbar-actions .el-button {
+    flex: 1;
+    min-width: 110px;
+    margin-left: 0;
+  }
+  .pending-item {
+    flex-wrap: wrap;
+    padding: 14px;
+  }
+  .pending-actions {
+    width: 100%;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .pending-actions .el-button {
+    flex: 1;
+    margin-left: 0;
+  }
+  .admin-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+  .app-card {
+    padding: 14px;
+  }
 }
 </style>

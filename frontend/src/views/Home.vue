@@ -25,9 +25,11 @@
                 :to="item.path"
                 class="nav-item"
                 :class="{ active: isActive(item.path) }"
+                @click.capture="onNavClick($event, item)"
               >
                 <div class="nav-icon">
-                  <el-icon :size="22">
+                  <AppIcon v-if="item.app" :app="item.app" :size="22" />
+                  <el-icon v-else :size="22">
                     <component :is="item.icon" />
                   </el-icon>
                 </div>
@@ -44,12 +46,27 @@
       <!-- PC端头部 -->
       <header class="header" v-if="!isMobileLayout">
         <div class="header-left">
-          <h2 class="page-title">
+          <div v-if="isRunnerEmbedded" class="embedded-title">
+            <h2 class="page-title runner-page-title" :title="runnerTitle">{{ runnerTitle }}</h2>
+            <el-button :icon="Refresh" text @click="runnerStore.refresh()">{{ t('aiOpen.runnerRefresh') }}</el-button>
+          </div>
+          <h2 v-else class="page-title">
             {{ currentCategoryLabel }}
           </h2>
         </div>
 
         <div class="header-right">
+          <div v-if="isRunnerEmbedded && runnerStore.actions.length" class="runner-header-actions">
+            <el-button
+              v-for="action in runnerStore.actions"
+              :key="action.id"
+              text
+              @click="runnerStore.runAction(action.id)"
+            >
+              <el-icon v-if="actionIcon(action.icon)"><component :is="actionIcon(action.icon)" /></el-icon>
+              <span>{{ action.label }}</span>
+            </el-button>
+          </div>
           <div class="header-actions">
             <NotificationBell />
             <el-dropdown trigger="click" @command="handleLangCommand">
@@ -89,10 +106,6 @@
                   <el-icon><MagicStick /></el-icon>
                   <span>{{ t('aiOpen.manage') }}</span>
                 </el-dropdown-item>
-                <el-dropdown-item command="appAdmin" v-if="userStore.user?.is_admin">
-                  <el-icon><Grid /></el-icon>
-                  <span>{{ t('aiOpen.appAdmin') }}</span>
-                </el-dropdown-item>
                 <el-dropdown-item command="profile">
                   <el-icon><UserFilled /></el-icon>
                   <span>{{ t('home.profileCenter') }}</span>
@@ -104,6 +117,10 @@
                 <el-dropdown-item command="accountManagement" v-if="userStore.user?.is_admin">
                   <el-icon><User /></el-icon>
                   <span>{{ t('home.accountManagement') }}</span>
+                </el-dropdown-item>
+                <el-dropdown-item command="appAdmin" v-if="userStore.user?.is_admin">
+                  <el-icon><Grid /></el-icon>
+                  <span>{{ t('aiOpen.appAdmin') }}</span>
                 </el-dropdown-item>
                 <el-dropdown-item command="logout" divided>
                   <el-icon><SwitchButton /></el-icon>
@@ -124,9 +141,22 @@
             </template>
           </el-avatar>
 
-          <h2 class="mobile-title">{{ currentCategoryLabel }}</h2>
+          <h2 class="mobile-title">{{ isRunnerEmbedded ? runnerTitle : currentCategoryLabel }}</h2>
 
           <div class="mobile-actions">
+            <template v-if="isRunnerEmbedded">
+              <div class="mobile-action-btn" @click="runnerStore.refresh()">
+                <el-icon :size="20"><Refresh /></el-icon>
+              </div>
+              <div
+                v-for="action in runnerStore.actions"
+                :key="action.id"
+                class="mobile-action-btn"
+                @click="runnerStore.runAction(action.id)"
+              >
+                <el-icon :size="20" v-if="actionIcon(action.icon)"><component :is="actionIcon(action.icon)" /></el-icon>
+              </div>
+            </template>
             <NotificationBell />
             <div class="mobile-action-btn" @click="themeStore.toggleTheme">
               <el-icon :size="20"><Sunny v-if="themeStore.isDark" /><Moon v-else /></el-icon>
@@ -145,19 +175,21 @@
       <!-- 移动端底部导航 -->
       <nav class="mobile-nav" v-if="isMobileLayout">
         <router-link
-          v-for="item in mobileNavItems"
+          v-for="item in mobileLeadItems"
           :key="item.path"
           :to="item.path"
           class="mobile-nav-item"
           :class="{ active: isActive(item.path) }"
+          @click.capture="onNavClick($event, item)"
         >
-          <el-icon :size="22">
+          <AppIcon v-if="item.app" :app="item.app" :size="22" />
+          <el-icon v-else :size="22">
             <component :is="item.icon" />
           </el-icon>
           <span class="mobile-nav-label">{{ item.label }}</span>
         </router-link>
 
-        <div class="mobile-nav-item more-btn" @click="showMoreMenu = true">
+        <div v-if="moreMenuItems.length > 0" class="mobile-nav-item more-btn" @click="showMoreMenu = true">
           <el-icon :size="22"><More /></el-icon>
           <span class="mobile-nav-label">{{ t('home.more') }}</span>
         </div>
@@ -165,7 +197,7 @@
 
       <!-- 移动端更多菜单弹出层 -->
       <transition name="more-menu-fade">
-        <div class="more-menu-overlay" v-if="showMoreMenu" @click="showMoreMenu = false">
+        <div class="more-menu-overlay" v-if="showMoreMenu && moreMenuItems.length > 0" @click="showMoreMenu = false">
           <div class="more-menu-popup" @click.stop>
             <div class="more-menu-grid">
               <div
@@ -173,9 +205,10 @@
                 :key="item.path"
                 class="more-menu-item"
                 :class="{ active: isActive(item.path) }"
-                @click="handleMoreMenuClick(item.path)"
+                @click="handleMoreMenuClick(item)"
               >
-                <el-icon :size="24">
+                <AppIcon v-if="item.app" :app="item.app" :size="24" />
+                <el-icon v-else :size="24">
                   <component :is="item.icon" />
                 </el-icon>
                 <span>{{ item.label }}</span>
@@ -213,10 +246,6 @@
             <el-icon><MagicStick /></el-icon>
             <span>{{ t('aiOpen.manage') }}</span>
           </div>
-          <div class="drawer-menu-item" v-if="userStore.user?.is_admin" @click="handleDrawerCommand('appAdmin')">
-            <el-icon><Grid /></el-icon>
-            <span>{{ t('aiOpen.appAdmin') }}</span>
-          </div>
           <div class="drawer-menu-item" @click="handleDrawerCommand('profile')">
             <el-icon><UserFilled /></el-icon>
             <span>{{ t('home.profileCenter') }}</span>
@@ -228,6 +257,10 @@
           <div class="drawer-menu-item" v-if="userStore.user?.is_admin" @click="handleDrawerCommand('accountManagement')">
             <el-icon><User /></el-icon>
             <span>{{ t('home.accountManagement') }}</span>
+          </div>
+          <div class="drawer-menu-item" v-if="userStore.user?.is_admin" @click="handleDrawerCommand('appAdmin')">
+            <el-icon><Grid /></el-icon>
+            <span>{{ t('aiOpen.appAdmin') }}</span>
           </div>
           <div class="drawer-divider"></div>
           <div class="drawer-menu-item lang-item">
@@ -249,11 +282,19 @@
         </div>
       </div>
     </el-drawer>
+
+    <AiAppRunner
+      v-if="runnerStore.fullscreenAppId"
+      :app-id="runnerStore.fullscreenAppId"
+      fullscreen
+      overlay
+      @close="runnerStore.closeFullscreen()"
+    />
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue'
+import { ref, computed, onMounted, onUnmounted, watch, nextTick, type Component } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { ElMessageBox } from 'element-plus'
@@ -264,28 +305,33 @@ import {
   Document,
   Sunny,
   Moon,
-  EditPen,
-  Key,
   User,
   UserFilled,
   More,
   Share,
   Delete,
-  Reading,
   MagicStick,
   Grid,
+  Refresh,
 } from '@element-plus/icons-vue'
 import { logout, fetchAvatar } from '@/api'
 import { useUserStore } from '@/stores/user'
 import { useThemeStore } from '@/stores/theme'
+import { useAppRunnerStore } from '@/stores/appRunner'
 import NotificationBell from '@/components/ai/NotificationBell.vue'
-import { apps } from '@/mock/aiOpen'
+import AppIcon from '@/components/ai/AppIcon.vue'
+import AiAppRunner from '@/views/ai/AiAppRunner.vue'
+import { listApps, appsState, prefsState, type AiApp } from '@/api/ai'
+import { appDisplayName } from '@/utils/appI18n'
+import { getChromeActionIcon } from '@/utils/chromeActions'
 
 const { t, locale } = useI18n()
 const route = useRoute()
 const router = useRouter()
 const userStore = useUserStore()
 const themeStore = useThemeStore()
+const runnerStore = useAppRunnerStore()
+const actionIcon = getChromeActionIcon
 
 const showUserMenu = ref(false)
 const showMoreMenu = ref(false)
@@ -341,38 +387,41 @@ onUnmounted(() => {
   window.removeEventListener('resize', checkLayout)
 })
 
-const menuItems = computed(() => {
-  const allItems: { key: string; path: string; label: string; icon: typeof Document; fixed: boolean }[] = [
-    { key: 'file', path: '/files', label: t('home.categories.files'), icon: Document, fixed: false },
-    { key: 'note', path: '/notes', label: t('home.categories.notes'), icon: EditPen, fixed: false },
-    { key: 'password', path: '/passwords', label: t('home.categories.passwords'), icon: Key, fixed: false },
-  ]
+interface HomeMenuItem {
+  key: string
+  path: string
+  label: string
+  icon?: Component
+  app?: AiApp
+  fixed: boolean
+}
 
-  // 电子书模块按需显示：仅当用户已设置电子书数据存储目录（ebook_enabled 为真）时加入菜单
-  if (userStore.user?.ebook_enabled) {
-    allItems.push({ key: 'ebook', path: '/ebooks', label: t('home.categories.ebooks'), icon: Reading, fixed: false })
-  }
-
-  if (apps.some(a => a.status === 'active') || userStore.user?.is_admin) {
-    allItems.push({ key: 'ai', path: '/ai-apps', label: t('aiOpen.apps'), icon: MagicStick, fixed: false })
-  }
-
-  const featureOrder = userStore.user?.feature_order
-  if (featureOrder) {
-    const order = featureOrder.split(',')
-    const validKeys = allItems.map(item => item.key)
-    const orderedItems = order
-      .filter(key => validKeys.includes(key))
-      .map(key => allItems.find(item => item.key === key))
-      .filter((item): item is typeof allItems[0] => item !== undefined)
-    allItems.forEach(item => {
-      if (!order.includes(item.key)) {
-        orderedItems.push(item)
-      }
+// 轻应用快捷入口：文件之后、轻应用之前，按用户偏好顺序排列，点击直达。
+const enabledAppItems = computed<HomeMenuItem[]>(() => {
+  const orderMap = new Map(prefsState.map(pref => [pref.appId, pref.order]))
+  return appsState
+    .filter(app => app.status === 'active' && app.enabled)
+    .slice()
+    .sort((a, b) => {
+      const oa = orderMap.get(a.id) ?? Number.MAX_SAFE_INTEGER
+      const ob = orderMap.get(b.id) ?? Number.MAX_SAFE_INTEGER
+      return oa - ob
     })
-    allItems.length = 0
-    allItems.push(...orderedItems)
-  }
+    .map(app => ({
+      key: `app:${app.id}`,
+      path: app.renderMode === 'fullscreen' ? `/apps/${app.id}/full` : `/apps/${app.id}`,
+      label: appDisplayName(app),
+      app,
+      fixed: false,
+    }))
+})
+
+const menuItems = computed<HomeMenuItem[]>(() => {
+  const allItems: HomeMenuItem[] = [
+    { key: 'file', path: '/files', label: t('home.categories.files'), icon: Document, fixed: false },
+    ...enabledAppItems.value,
+    { key: 'ai', path: '/apps', label: t('aiOpen.apps'), icon: MagicStick, fixed: false },
+  ]
 
   const showShare = !!userStore.user?.has_shares
   const showRecycleBin = !!userStore.user?.recycle_bin_enabled
@@ -388,11 +437,25 @@ const menuItems = computed(() => {
   return allItems
 })
 
-// 移动端底部导航：前3个 + 更多
-const mobileNavItems = computed(() => menuItems.value.slice(0, 3))
-const moreMenuItems = computed(() => menuItems.value.slice(3))
+// 移动端底部导航固定为：文件、前两个轻应用、更多。
+// “更多”必须始终在最后，里面放剩余轻应用、轻应用入口和回收站等低频入口。
+// 注意：这里叫“轻应用”；设置里的管理员入口才叫“轻应用管理”（/apps/admin）。
+const mobileLeadItems = computed<HomeMenuItem[]>(() => {
+  const file = menuItems.value.find(item => item.key === 'file')
+  const firstApps = menuItems.value.filter(item => item.app).slice(0, 2)
+  return [file, ...firstApps].filter((item): item is HomeMenuItem => item !== undefined)
+})
+const moreMenuItems = computed(() => menuItems.value
+  .filter(item => !mobileLeadItems.value.some(nav => nav.key === item.key))
+)
 
-const isRunnerEmbedded = computed(() => route.name === 'AiAppRunnerEmbedded')
+const isRunnerEmbedded = computed(() => route.name === 'AppRunnerEmbedded' || route.name === 'AiDevPreview')
+
+const runnerTitle = computed(() => {
+  const current = appsState.find(item => item.id === String(route.params.id || ''))
+  const name = runnerStore.title || current?.name || ''
+  return name || t('aiOpen.apps')
+})
 
 const currentCategoryLabel = computed(() => {
   const currentPath = pendingPath.value || route.path
@@ -414,7 +477,7 @@ const currentCategoryLabel = computed(() => {
   if (currentPath.startsWith('/ai/connections')) {
     return t('aiOpen.connections')
   }
-  if (currentPath.startsWith('/ai/admin')) {
+  if (currentPath.startsWith('/apps/admin')) {
     return t('aiOpen.appAdmin')
   }
   if (currentPath.startsWith('/ai/manage')) {
@@ -429,6 +492,8 @@ const currentCategoryLabel = computed(() => {
 
 const isActive = (path: string) => {
   const currentPath = pendingPath.value || route.path
+  if (path === '/apps') return currentPath === '/apps'
+  if (path.startsWith('/apps/')) return currentPath === path
   return currentPath.startsWith(path)
 }
 
@@ -461,7 +526,7 @@ const handleCommand = async (command: string) => {
   } else if (command === 'aiManage') {
     router.push('/ai/manage')
   } else if (command === 'appAdmin') {
-    router.push('/ai/admin')
+    router.push('/apps/admin')
   }
 }
 
@@ -470,9 +535,20 @@ const handleDrawerCommand = async (command: string) => {
   await handleCommand(command)
 }
 
-const handleMoreMenuClick = (path: string) => {
+const onNavClick = (event: MouseEvent, item: HomeMenuItem) => {
+  if (!item.app || item.app.renderMode !== 'fullscreen') return
+  if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
+  event.preventDefault()
+  runnerStore.openFullscreen(item.app.id)
+}
+
+const handleMoreMenuClick = (item: HomeMenuItem) => {
   showMoreMenu.value = false
-  router.push(path)
+  if (item.app?.renderMode === 'fullscreen') {
+    runnerStore.openFullscreen(item.app.id)
+    return
+  }
+  router.push(item.path)
 }
 
 const loadAvatar = async () => {
@@ -486,6 +562,7 @@ onMounted(() => {
   loadAvatar()
   checkLayout()
   window.addEventListener('resize', checkLayout)
+  listApps().catch(() => {})
 })
 </script>
 
@@ -750,6 +827,28 @@ onMounted(() => {
 .header-left {
   display: flex;
   align-items: center;
+  min-width: 0;
+  flex: 1;
+}
+
+.embedded-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.runner-page-title {
+  max-width: 40vw;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.runner-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 0;
 }
 
 .page-title {

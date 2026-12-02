@@ -92,6 +92,26 @@ def test_login(page, agent, root_path, workdir):
     assert user_store['user']['username'] == 'admin'
     assert user_store['user']['is_admin'] is True
 
+    # ===== 11. 未登录访问授权页，登录后回到原授权地址 =====
+    started = page.request.post(f'{BASE_URL}/api/skill/auth/start', data={'client_name': 'redirect-test'})
+    assert started.json().get('success'), started.text()
+    code = started.json()['data']['code']
+    page.evaluate("""(code) => {
+        const app = document.getElementById('app').__vue_app__;
+        const store = app.config.globalProperties.$pinia._s.get('user');
+        const router = app.config.globalProperties.$router;
+        store.logout();
+        router.push('/ai/authorize?code=' + code);
+    }""", code)
+    page.locator('.login-card').wait_for(timeout=5000)
+    assert 'redirect=' in page.url and code in page.url, page.url
+    comp = _get_comp(agent, 'Login')
+    agent.set_reactive_field(comp['id'], 'form', 'username', 'admin')
+    agent.set_reactive_field(comp['id'], 'form', 'password', 'password123')
+    agent.call_method(comp['id'], 'handleLogin')
+    page.locator('.auth-shell').wait_for(timeout=10000)
+    assert code in page.url, page.url
+
 
 if __name__ == '__main__':
     run_frontend_test(test_login, init=True)

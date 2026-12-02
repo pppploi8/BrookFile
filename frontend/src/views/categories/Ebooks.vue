@@ -273,10 +273,7 @@
       <template #footer>
         <el-button @click="exceptionVisible = false">{{ t('common.cancel') }}</el-button>
         <el-button type="danger" @click="handleExceptionDelete">{{ t('ebook.deleteBook') }}</el-button>
-        <el-button v-if="exceptionState?.sourceStatus === 'content_changed'" type="primary" @click="handleUpdateMeta">
-          {{ t('ebook.updateMeta') }}
-        </el-button>
-        <el-button v-else type="primary" @click="handleRelink">
+        <el-button type="primary" @click="handleRelink">
           {{ t('ebook.relinkFile') }}
         </el-button>
       </template>
@@ -302,7 +299,6 @@ import {
   Delete,
 } from '@element-plus/icons-vue'
 import { useEbookStore } from '@/stores/ebook'
-import { useUserStore } from '@/stores/user'
 import {
   ebookPreviewGet,
   ebookBookDownload,
@@ -312,7 +308,7 @@ import {
   type ShelfCategory,
   type SourceStatus,
   type EbookFormat,
-} from '@/api/ebook'
+} from '../../../apps/ebooks/src/ebook'
 import { renderPdfFirstPageCover } from '@/utils/pdfCover'
 import { browseFiles, type FileItem } from '@/api/system'
 import { formatFileSize } from '@/utils/format'
@@ -322,7 +318,6 @@ import { openBook } from '@/reader/openBook'
 const { t } = useI18n()
 const router = useRouter()
 const ebookStore = useEbookStore()
-const userStore = useUserStore()
 
 const isMobileLayout = ref(false)
 const checkLayout = () => {
@@ -588,13 +583,20 @@ const pickerEntries = ref<FileItem[]>([])
 const pickerLoading = ref(false)
 let pickerCallback: ((path: string) => void) | null = null
 
+function isBookFile(name: string): boolean {
+  return /\.(pdf|epub|txt)$/i.test(name)
+}
+
 const pickerParts = computed(() => pickerPath.value.split('/').filter(Boolean))
 
 async function loadPicker() {
   pickerLoading.value = true
   try {
     const resp = await browseFiles(pickerPath.value || undefined)
-    pickerEntries.value = resp.files
+    const files: FileItem[] = Array.isArray(resp.files) ? resp.files : []
+    pickerEntries.value = pickerMode.value === 'file'
+      ? files.filter(entry => entry.file_type === 'directory' || (entry.file_type === 'file' && isBookFile(entry.name)))
+      : files
   } catch {
     pickerEntries.value = []
   } finally {
@@ -831,20 +833,6 @@ async function handleOpenBook(book: ShelfBook) {
   }
 }
 
-const handleUpdateMeta = async () => {
-  const st = exceptionState.value
-  if (!st) return
-  exceptionVisible.value = false
-  try {
-    const resp = await ebookStore.relinkBook(st.bookId)
-    if (resp.batch_id) await ebookStore.waitForScan(resp.batch_id)
-    await ebookStore.loadShelf()
-    ElMessage.success({ __key: 'ebook.metaUpdating' })
-  } catch {
-    // error already reported
-  }
-}
-
 const handleRelink = () => {
   const st = exceptionState.value
   if (!st) return
@@ -917,7 +905,6 @@ const handleMoveConfirm = async () => {
 onMounted(async () => {
   checkLayout()
   window.addEventListener('resize', checkLayout)
-  if (!userStore.user?.ebook_enabled) return
   await ebookStore.loadShelf()
   await Promise.all(ebookStore.books.map(async (b) => {
     try {

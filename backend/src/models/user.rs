@@ -1,5 +1,5 @@
 use crate::database::Pool;
-use crate::models::{BackupRuleModel, NotebookModel, RecycleBinModel, VaultModel, WebDavConfigModel};
+use crate::models::RecycleBinModel;
 use crate::session_manager::SessionManager;
 use argon2::password_hash::rand_core::OsRng;
 use argon2::password_hash::SaltString;
@@ -23,7 +23,8 @@ pub struct UserInfo {
     pub feature_order: String,
     pub created_at: Option<String>,
     pub updated_at: Option<String>,
-    pub ebook_path: Option<String>,
+    pub mail_address: Option<String>,
+    pub mail_enabled: bool,
 }
 
 impl UserModel {
@@ -101,7 +102,7 @@ impl UserModel {
         let conn = self.pool.get().map_err(|e| e.to_string())?;
 
         let mut stmt = conn.prepare(
-            "SELECT id, username, root_path, recycle_bin_path, is_admin, expire_at, remark, feature_order, created_at, updated_at, ebook_path FROM users WHERE username = ?1"
+            "SELECT id, username, root_path, recycle_bin_path, is_admin, expire_at, remark, feature_order, created_at, updated_at, mail_address, mail_enabled FROM users WHERE username = ?1"
         ).map_err(|e| e.to_string())?;
 
         let result: Result<UserInfo, _> = stmt.query_row(params![username], |row| {
@@ -116,7 +117,8 @@ impl UserModel {
                 feature_order: row.get(7)?,
                 created_at: row.get(8)?,
                 updated_at: row.get(9)?,
-                ebook_path: row.get(10)?,
+                mail_address: row.get(10)?,
+                mail_enabled: row.get::<_, i64>(11)? != 0,
             })
         });
 
@@ -147,7 +149,7 @@ impl UserModel {
         let conn = self.pool.get().map_err(|e| e.to_string())?;
 
         let mut stmt = conn.prepare(
-            "SELECT id, username, root_path, recycle_bin_path, is_admin, expire_at, remark, feature_order, created_at, updated_at, ebook_path FROM users WHERE id = ?1"
+            "SELECT id, username, root_path, recycle_bin_path, is_admin, expire_at, remark, feature_order, created_at, updated_at, mail_address, mail_enabled FROM users WHERE id = ?1"
         ).map_err(|e| e.to_string())?;
 
         let result: Result<UserInfo, _> = stmt.query_row(params![user_id], |row| {
@@ -162,7 +164,8 @@ impl UserModel {
                 feature_order: row.get(7)?,
                 created_at: row.get(8)?,
                 updated_at: row.get(9)?,
-                ebook_path: row.get(10)?,
+                mail_address: row.get(10)?,
+                mail_enabled: row.get::<_, i64>(11)? != 0,
             })
         });
 
@@ -304,11 +307,7 @@ impl UserModel {
     pub fn delete_user(
         &self,
         user_id: &str,
-        _backup_rule_model: &BackupRuleModel,
         recycle_bin_model: &RecycleBinModel,
-        _vault_model: &VaultModel,
-        _webdav_config_model: &WebDavConfigModel,
-        _notebook_model: &NotebookModel,
         session_manager: &SessionManager,
     ) -> Result<(), String> {
         if let Some(rb_path) = self.get_recycle_bin_path(user_id)? {
@@ -339,13 +338,9 @@ impl UserModel {
 
         tx.execute("DELETE FROM backup_rules WHERE user_id = ?1", params![user_id])
             .map_err(|e| e.to_string())?;
-        tx.execute("DELETE FROM vaults WHERE user_id = ?1", params![user_id])
-            .map_err(|e| e.to_string())?;
         tx.execute("DELETE FROM webdav_configs WHERE user_id = ?1", params![user_id])
             .map_err(|e| e.to_string())?;
         tx.execute("DELETE FROM webdav_cors WHERE user_id = ?1", params![user_id])
-            .map_err(|e| e.to_string())?;
-        tx.execute("DELETE FROM notebooks WHERE user_id = ?1", params![user_id])
             .map_err(|e| e.to_string())?;
         tx.execute("DELETE FROM shares WHERE user_id = ?1", params![user_id])
             .map_err(|e| e.to_string())?;
@@ -367,7 +362,7 @@ impl UserModel {
         let conn = self.pool.get().map_err(|e| e.to_string())?;
 
         let mut stmt = conn.prepare(
-            "SELECT id, username, root_path, recycle_bin_path, is_admin, expire_at, remark, feature_order, created_at, updated_at, ebook_path FROM users ORDER BY created_at DESC"
+            "SELECT id, username, root_path, recycle_bin_path, is_admin, expire_at, remark, feature_order, created_at, updated_at, mail_address, mail_enabled FROM users ORDER BY created_at DESC"
         ).map_err(|e| e.to_string())?;
 
         let users = stmt
@@ -383,7 +378,8 @@ impl UserModel {
                     feature_order: row.get(7)?,
                     created_at: row.get(8)?,
                     updated_at: row.get(9)?,
-                    ebook_path: row.get(10)?,
+                    mail_address: row.get(10)?,
+                    mail_enabled: row.get::<_, i64>(11)? != 0,
                     })
             })
             .map_err(|e| e.to_string())?;
@@ -442,16 +438,35 @@ impl UserModel {
         Ok(())
     }
 
-    pub fn update_ebook_path(&self, user_id: &str, ebook_path: Option<&str>) -> Result<(), String> {
+    pub fn update_mail_settings(
+        &self,
+        user_id: &str,
+        mail_address: Option<&str>,
+        mail_enabled: Option<bool>,
+    ) -> Result<(), String> {
         let conn = self.pool.get().map_err(|e| e.to_string())?;
-
-        conn.execute(
-            "UPDATE users SET ebook_path = ?1, updated_at = datetime('now') WHERE id = ?2",
-            params![ebook_path, user_id],
-        )
-        .map_err(|e| e.to_string())?;
-
+        if let Some(address) = mail_address {
+            let normalized = address.trim();
+            conn.execute(
+                "UPDATE users SET mail_address = ?1, updated_at = datetime('now') WHERE id = ?2",
+                params![if normalized.is_empty() { None } else { Some(normalized) }, user_id],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        if let Some(enabled) = mail_enabled {
+            conn.execute(
+                "UPDATE users SET mail_enabled = ?1, updated_at = datetime('now') WHERE id = ?2",
+                params![if enabled { 1 } else { 0 }, user_id],
+            )
+            .map_err(|e| e.to_string())?;
+        }
         Ok(())
     }
+
+    pub fn get_mail_settings(&self, user_id: &str) -> Result<(Option<String>, bool), String> {
+        let user = self.get_user_full(user_id)?.ok_or_else(|| "USER_NOT_FOUND".to_string())?;
+        Ok((user.mail_address, user.mail_enabled))
+    }
+
 
 }

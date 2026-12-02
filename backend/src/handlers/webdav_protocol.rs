@@ -718,16 +718,6 @@ pub async fn dav_handler(
             let is_new = !target.exists();
             match std::fs::write(&target, &body) {
                 Ok(_) => {
-                    if target.extension().and_then(|e| e.to_str()) == Some("md") {
-                        let relative = target.strip_prefix(root)
-                            .ok()
-                            .and_then(|p| p.to_str())
-                            .unwrap_or("")
-                            .to_string();
-                        crate::handlers::file::cleanup_search_index_on_restore(
-                            &relative, &ctx.auth.config.user_id, &app_state,
-                        );
-                    }
                     if is_new {
                         HttpResponse::Created().finish()
                     } else {
@@ -803,9 +793,6 @@ pub async fn dav_handler(
                 };
                 match result {
                     Ok(_) => {
-                        crate::handlers::file::cleanup_search_index_on_delete(
-                            &relative_path, &ctx.auth.config.user_id, &app_state,
-                        );
                         HttpResponse::NoContent().finish()
                     }
                     Err(e) => {
@@ -875,16 +862,6 @@ pub async fn dav_handler(
             } else {
                 None
             };
-            let old_relative = target.strip_prefix(root)
-                .ok()
-                .and_then(|p| p.to_str())
-                .unwrap_or("")
-                .to_string();
-            let new_relative = dest_target.strip_prefix(root)
-                .ok()
-                .and_then(|p| p.to_str())
-                .unwrap_or("")
-                .to_string();
             match move_recursive(&target, &dest_target) {
                 Ok(_) => {
                     if let Some(backup) = &backup_path {
@@ -894,9 +871,6 @@ pub async fn dav_handler(
                             std::fs::remove_file(backup)
                         };
                     }
-                    crate::handlers::file::cleanup_search_index_on_move(
-                        &old_relative, &new_relative, &ctx.auth.config.user_id, &app_state,
-                    );
                     if dest_existed {
                         HttpResponse::NoContent().finish()
                     } else {
@@ -978,13 +952,6 @@ pub async fn dav_handler(
                     } else {
                         std::fs::remove_file(backup)
                     };
-                }
-                if let Some(new_relative) = dest_target.strip_prefix(root).ok().and_then(|p| p.to_str()) {
-                    if !new_relative.is_empty() {
-                        crate::handlers::file::cleanup_search_index_on_restore(
-                            new_relative, &ctx.auth.config.user_id, &app_state,
-                        );
-                    }
                 }
             }
             match result {

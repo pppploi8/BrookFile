@@ -27,11 +27,11 @@
         <h3>{{ t('aiOpen.skillDocFiles') }}</h3>
         <div class="file-row">
           <span>cli.py — {{ t('aiOpen.skillDocScript') }}</span>
-          <el-button size="small" @click="download('cli.py', t('aiOpen.cliSampleContent'))">{{ t('aiOpen.skillDocDownload') }}</el-button>
+          <el-button size="small" @click="download('cli.py', 'cli')">{{ t('aiOpen.skillDocDownload') }}</el-button>
         </div>
         <div class="file-row">
           <span>SKILL.md — {{ t('aiOpen.skillDocSkillMd') }}</span>
-          <el-button size="small" @click="download('SKILL.md', t('aiOpen.skillDocContent'))">{{ t('aiOpen.skillDocDownload') }}</el-button>
+          <el-button size="small" @click="download('SKILL.md', 'skill')">{{ t('aiOpen.skillDocDownload') }}</el-button>
         </div>
       </section>
 
@@ -49,17 +49,21 @@
 
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
+import { fetchDoc } from '@/api/ai'
 
 const { t } = useI18n()
 
-function download(name: string, content: string): void {
-  const data = new TextEncoder().encode(content)
-  const url = URL.createObjectURL(new Blob([data], { type: 'text/plain;charset=utf-8' }))
-  const a = document.createElement('a')
-  a.href = url
-  a.download = name
-  a.click()
-  URL.revokeObjectURL(url)
+async function download(name: string, kind: 'install' | 'skill' | 'cli'): Promise<void> {
+  try {
+    const content = await fetchDoc(kind)
+    const data = new TextEncoder().encode(content)
+    const url = URL.createObjectURL(new Blob([data], { type: 'text/plain;charset=utf-8' }))
+    const a = document.createElement('a')
+    a.href = url
+    a.download = name
+    a.click()
+    URL.revokeObjectURL(url)
+  } catch {}
 }
 </script>
 

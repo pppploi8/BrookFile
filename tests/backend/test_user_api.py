@@ -288,7 +288,7 @@ def test_user_api(session, root_path):
 
     # --- update feature order: success ---
     resp = session.post(f'{BASE_URL}/api/user/update_feature_order', json={
-        'feature_order': 'file,note,password'
+        'feature_order': 'file,ai'
     })
     assert resp.json()['success'] is True
 

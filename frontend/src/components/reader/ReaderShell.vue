@@ -1,13 +1,13 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, shallowRef } from 'vue'
+import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { ArrowLeft, ArrowRight, List, FullScreen, Loading, Setting, CollectionTag, Close, Notebook } from '@element-plus/icons-vue'
+import { ArrowLeft, ArrowRight, Loading, Close } from '@element-plus/icons-vue'
 import { ElMessage } from '@/utils/message'
 import { createEngine } from '@/reader/engines'
 import { ProgressTracker } from '@/reader/persistence'
 import ReadingNotesPanel from './ReadingNotesPanel.vue'
 import type { BookFormat, PageLayout, PageTurnMode, ReaderBookmark, ReaderEngine, TocItem } from '@/reader/types'
-import type { ChapterItem } from '@/api/ebook'
+import type { ChapterItem } from '../../../apps/ebooks/src/ebook'
 import { useEbookStore } from '@/stores/ebook'
 
 const props = defineProps<{
@@ -37,15 +37,14 @@ const chromeHidden = ref(false)
 // 顶部/底部栏是覆盖在阅读区之上的浮层：阅读区（.reader-viewport）恒满屏，
 // 缩进的只是正文自身（首尾各留一段与栏等高的空白，随内容一起滚动）。
 // 于是切换显隐既不改变渲染区尺寸（不触发重排），隐藏栏后又能看到原本压在栏下的正文。
-const toolbarEl = ref<HTMLElement>()
 const footerEl = ref<HTMLElement>()
-const chromeTop = ref(49)
+const chromeTop = ref(0)
 const chromeBottom = ref(45)
 let chromeObserver: ResizeObserver | null = null
+let chromeActionOff: (() => void) | null = null
 
-// 栏高随移动端换行变化，实时量取后写进 CSS 变量供正文留白与侧边面板使用。
+// 顶部已迁到宿主统一标题栏：这里只量底部栏，顶部恒为宿主 iframe 之外的区域。
 function measureChrome(): void {
-  if (toolbarEl.value) chromeTop.value = toolbarEl.value.offsetHeight
   if (footerEl.value) chromeBottom.value = footerEl.value.offsetHeight
 }
 
@@ -58,6 +57,49 @@ const actions = computed(() => engine.value?.actions ?? [])
 const runActions = computed(() => actions.value.filter(a => a.run))
 const choiceActions = computed(() => actions.value.filter(a => a.options))
 const showToc = computed(() => !!state.value && state.value.toc.length > 0)
+
+type HostChrome = {
+  available?: boolean
+  setTitle: (title: string) => void
+  setActions: (actions: { id: string, label: string, icon?: string }[]) => void
+  clearActions: () => void
+  onAction: (handler: (id: string) => void) => () => void
+  toggleFullscreen: () => void
+}
+function getChromeApi(): HostChrome | null {
+  const chrome = (window as any).bf?.chrome
+  return chrome?.available ? chrome as HostChrome : null
+}
+function buildChromeActions(): { id: string, label: string, icon?: string }[] {
+  const list: { id: string, label: string, icon?: string }[] = [
+    { id: 'back', label: t('common.back'), icon: 'back' },
+  ]
+  if (state.value) list.push({ id: 'bookmarks', label: t('reader.bookmarks'), icon: 'bookmark' })
+  if (showToc.value) list.push({ id: 'toc', label: t('reader.toc'), icon: 'toc' })
+  list.push({ id: 'fullscreen', label: t('reader.fullscreen'), icon: 'fullscreen' })
+  list.push({ id: 'notes', label: t('reader.notes'), icon: 'notes' })
+  if (state.value?.ready) list.push({ id: 'settings', label: t('reader.settings'), icon: 'settings' })
+  return list
+}
+function syncChrome(): void {
+  const api = getChromeApi()
+  if (!api) return
+  api.setTitle(`${props.title} · ${props.format.toUpperCase()}`)
+  api.setActions(buildChromeActions())
+}
+function onChromeAction(id: string): void {
+  if (id === 'back') emit('back')
+  else if (id === 'bookmarks') toggleBookmarks()
+  else if (id === 'toc') tocOpen.value = !tocOpen.value
+  else if (id === 'fullscreen') toggleFullscreen()
+  else if (id === 'notes') toggleNotes()
+  else if (id === 'settings') settingsOpen.value = !settingsOpen.value
+}
+watch(
+  [() => state.value?.ready, showToc, () => bookmarksOpen.value, () => notesOpen.value],
+  syncChrome,
+  { immediate: true },
+)
 
 const LS_TURN = 'brookfile.reader.turnMode'
 const LS_LAYOUT = 'brookfile.reader.layout'
@@ -80,6 +122,9 @@ onMounted(async () => {
     removeBookmark: (id) => ebookStore.removeBookmark(id),
   })
   engine.value = eng
+  const chrome = getChromeApi()
+  if (chrome) chromeActionOff = chrome.onAction(onChromeAction)
+  syncChrome()
   if (viewport.value) await eng.mount(viewport.value)
   applySavedPrefs()
   void initPersistence(eng)
@@ -87,7 +132,6 @@ onMounted(async () => {
   measureChrome()
   if (typeof ResizeObserver !== 'undefined') {
     chromeObserver = new ResizeObserver(measureChrome)
-    if (toolbarEl.value) chromeObserver.observe(toolbarEl.value)
     if (footerEl.value) chromeObserver.observe(footerEl.value)
   }
   window.addEventListener('resize', onResize)
@@ -170,6 +214,9 @@ onUnmounted(() => {
   engine.value?.destroy()
   chromeObserver?.disconnect()
   chromeObserver = null
+  chromeActionOff?.()
+  chromeActionOff = null
+  getChromeApi()?.clearActions()
   window.removeEventListener('resize', onResize)
   document.removeEventListener('keydown', onKeydown)
   document.removeEventListener('selectionchange', onSelChange)
@@ -197,6 +244,11 @@ function onBodyTap(e: MouseEvent): void {
 // 对整个文档全屏：全屏根为 <html>，Element Plus 挂载到 body 的浮层（下拉、气泡、消息）
 // 才能落在全屏子树内；若只对 .reader-shell 全屏，这些浮层会被浏览器裁掉。
 function toggleFullscreen(): void {
+  const api = getChromeApi()
+  if (api) {
+    api.toggleFullscreen()
+    return
+  }
   if (!document.fullscreenElement) document.documentElement.requestFullscreen?.()
   else document.exitFullscreen?.()
 }
@@ -433,38 +485,19 @@ function onJump(): void {
       '--bf-chrome-bottom': chromeBottom + 'px',
     }"
   >
-    <div ref="toolbarEl" class="reader-toolbar" :class="{ 'chrome-hidden': chromeHidden }">
-      <el-button text :icon="ArrowLeft" @click="emit('back')" />
-      <span class="reader-title" :title="title">{{ title }}</span>
-      <el-tag size="small" effect="plain" class="format-tag">{{ format.toUpperCase() }}</el-tag>
-      <div class="spacer" />
-      <el-button v-if="state" text :title="t('reader.bookmarks')" @click="toggleBookmarks">
-        <el-icon><CollectionTag /></el-icon>
-      </el-button>
-      <el-button v-if="showToc" text :title="t('reader.toc')" @click="tocOpen = !tocOpen">
-        <el-icon><List /></el-icon>
-      </el-button>
-      <el-button text :title="t('reader.fullscreen')" @click="toggleFullscreen">
-        <el-icon><FullScreen /></el-icon>
-      </el-button>
-      <el-button text :title="t('reader.notes')" @click="toggleNotes">
-        <el-icon><Notebook /></el-icon>
-      </el-button>
-      <el-popover
-        v-if="state && state.ready"
-        v-model:visible="settingsOpen"
-        placement="bottom-end"
-        :width="300"
-        trigger="click"
-        :teleported="false"
-        popper-class="reader-settings-popover"
-      >
-        <template #reference>
-          <el-button text :title="t('reader.settings')">
-            <el-icon><Setting /></el-icon>
-          </el-button>
-        </template>
-        <div class="settings-panel">
+    <el-popover
+      v-if="state && state.ready"
+      v-model:visible="settingsOpen"
+      placement="bottom-end"
+      :width="300"
+      trigger="click"
+      :teleported="false"
+      popper-class="reader-settings-popover"
+    >
+      <template #reference>
+        <span class="settings-anchor" />
+      </template>
+      <div class="settings-panel">
           <div class="settings-row">
             <span class="settings-label">{{ t('reader.modeLabel') }}</span>
             <el-button-group>
@@ -509,7 +542,6 @@ function onJump(): void {
           </div>
         </div>
       </el-popover>
-    </div>
 
     <div class="reader-body" @click="onBodyTap">
       <div v-if="showToc && tocOpen" class="reader-toc" :class="{ 'chrome-hidden': chromeHidden }">
@@ -661,6 +693,14 @@ function onJump(): void {
   display: flex;
   flex-direction: column;
   background: var(--el-bg-color);
+}
+.settings-anchor {
+  position: absolute;
+  top: 8px;
+  right: 12px;
+  width: 1px;
+  height: 1px;
+  pointer-events: none;
 }
 .reader-toolbar {
   position: absolute;

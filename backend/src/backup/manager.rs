@@ -199,6 +199,17 @@ impl BackupManager {
         let fail = task.backup_fail_count.load(Ordering::Relaxed);
         let deleted = task.cleanup_deleted_count.load(Ordering::Relaxed);
 
+        if status != "cancelled" {
+            crate::ai::notify::backup_finished(
+                &rule.user_id,
+                &rule.id,
+                &rule.name,
+                status == "failed",
+                fail,
+                fail_reason.as_deref(),
+            );
+        }
+
         let model = BackupRuleModel::new(&pool);
         model.finish_backup_log(&task_id, status, success, fail, deleted, fail_reason.as_deref()).ok();
         model.update_rule_last_backup_time(&rule_id).ok();

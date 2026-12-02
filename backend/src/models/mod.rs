@@ -1,21 +1,19 @@
+pub mod ai_open;
 pub mod backup_rule;
-pub mod notebook;
 pub mod recycle_bin;
 pub mod share;
 pub mod system_config;
 pub mod upload_cache;
 pub mod user;
-pub mod vault;
 pub mod webdav_config;
 pub mod webdav_cors;
 
+pub use ai_open::*;
 pub use backup_rule::*;
-pub use notebook::*;
 pub use recycle_bin::*;
 pub use share::*;
 pub use system_config::*;
 pub use upload_cache::*;
 pub use user::*;
-pub use vault::*;
 pub use webdav_config::*;
 pub use webdav_cors::*;

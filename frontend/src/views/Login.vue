@@ -45,7 +45,7 @@
 
 <script setup lang="ts">
 import { ref, reactive } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from '@/utils/message'
 import { type FormInstance, type FormRules } from 'element-plus'
@@ -53,6 +53,7 @@ import { login, getSystemInfo } from '@/api'
 import { useUserStore } from '@/stores/user'
 
 const { t } = useI18n()
+const route = useRoute()
 const router = useRouter()
 const userStore = useUserStore()
 
@@ -88,7 +89,9 @@ const handleLogin = async () => {
     const systemInfo = await getSystemInfo(true)
     userStore.setSystemInfo(systemInfo)
     ElMessage.success({ __key: 'login.success' })
-    router.push('/')
+    const redirect = typeof route.query.redirect === 'string' ? route.query.redirect : ''
+    const target = redirect.startsWith('/') && !redirect.startsWith('//') ? redirect : '/'
+    router.push(target)
   } catch {
   } finally {
     loading.value = false

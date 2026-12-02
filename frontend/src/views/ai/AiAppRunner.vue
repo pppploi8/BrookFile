@@ -1,58 +1,305 @@
 <template>
-  <div class="runner" :class="{ 'runner-full': fullscreen, 'runner-embedded': !fullscreen }">
-    <div class="runner-toolbar">
+  <div ref="runnerEl" class="runner" :class="{ 'runner-full': fullscreen, 'runner-embedded': !fullscreen }">
+    <div v-if="fullscreen" class="runner-toolbar">
       <div class="toolbar-left">
-        <el-button :icon="ArrowLeft" @click="goBack">{{ t('aiOpen.runnerBack') }}</el-button>
-        <el-button :icon="Refresh" @click="refresh">{{ t('aiOpen.runnerRefresh') }}</el-button>
-        <span class="toolbar-title">{{ app?.name }}</span>
+        <el-button :icon="Close" text @click="requestClose">{{ t('aiOpen.runnerClose') }}</el-button>
+        <el-button :icon="Refresh" text @click="refresh">{{ t('aiOpen.runnerRefresh') }}</el-button>
+        <span class="toolbar-title" :title="displayTitle">{{ displayTitle }}</span>
+      </div>
+      <div v-if="frameActions.length" class="toolbar-right">
+        <el-button
+          v-for="action in frameActions"
+          :key="action.id"
+          text
+          @click="sendChromeAction(action.id)"
+        >
+          <el-icon v-if="actionIcon(action.icon)"><component :is="actionIcon(action.icon)" /></el-icon>
+          <span>{{ action.label }}</span>
+        </el-button>
       </div>
     </div>
 
     <div class="runner-body">
       <div v-if="!app" class="runner-state">{{ t('aiOpen.runnerRemoved') }}</div>
-      <div v-else-if="app.dirNeeds.length > 0 && app.bindings.length < app.dirNeeds.length" class="runner-state">
+      <div v-else-if="!dirReady" class="runner-state">
         {{ t('aiOpen.runnerDirEmpty') }}
       </div>
       <div v-else-if="app.form === 'tunnel' && !app.channelOnline" class="runner-state">
         {{ t('aiOpen.runnerChannelOffline') }}
       </div>
+      <div v-else-if="!info?.entryUrl" class="runner-state">{{ t('aiOpen.runnerRemoved') }}</div>
       <div v-else class="runner-frame">
-        <div class="frame-content">
-          <div class="demo-title">{{ app.name }}</div>
-          <div class="demo-text">{{ app.description }}</div>
-          <div class="demo-grid">
-            <div class="demo-cell" v-for="n in 6" :key="n">
-              <div class="demo-bar" :style="{ width: `${40 + n * 8}%` }"></div>
-            </div>
-          </div>
-        </div>
+        <iframe ref="frameEl" :key="frameKey" :src="frameSrc" class="runner-iframe" allow="clipboard-read; clipboard-write" @load="onFrameLoad"></iframe>
       </div>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch, type Component } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { ElMessage } from 'element-plus'
-import { ArrowLeft, Refresh } from '@element-plus/icons-vue'
-import { apps } from '@/mock/aiOpen'
+import {
+  Close,
+  Back,
+  Refresh,
+  FolderOpened,
+  Star,
+  Setting,
+  FullScreen,
+  Notebook,
+  List,
+  CollectionTag,
+  Document,
+  Plus,
+  Edit,
+  Delete,
+  Lock,
+  Key,
+  Search,
+} from '@element-plus/icons-vue'
+import { appsState, getRunnerInfo, listApps, type RunnerInfo } from '@/api/ai'
+import { useThemeStore } from '@/stores/theme'
+import { useAppRunnerStore } from '@/stores/appRunner'
+import { appDisplayName } from '@/utils/appI18n'
 
-const props = defineProps<{ fullscreen?: boolean }>()
+const props = defineProps<{ fullscreen?: boolean; appId?: string; overlay?: boolean }>()
+const emit = defineEmits<{ close: [] }>()
 const route = useRoute()
 const router = useRouter()
-const { t } = useI18n()
+const { t, locale } = useI18n()
 
 const fullscreen = computed(() => props.fullscreen === true)
-const app = computed(() => apps.find(a => a.id === route.params.id && a.status === 'active'))
+const currentAppId = computed(() => props.appId || String(route.params.id ?? ''))
+const info = ref<RunnerInfo | null>(null)
+const runnerEl = ref<HTMLElement>()
+const frameKey = ref(0)
+const frameEl = ref<HTMLIFrameElement>()
+const frameTitle = ref('')
+const frameActions = ref<{ id: string; label: string; icon?: string }[]>([])
+const closeGuard = ref(false)
+let closeRequestId = ''
+let closeTimer: ReturnType<typeof setTimeout> | null = null
+let closeRequestSeq = 0
+const chromeIconMap: Record<string, Component> = {
+  back: Back,
+  refresh: Refresh,
+  folder: FolderOpened,
+  star: Star,
+  bookmark: CollectionTag,
+  toc: List,
+  fullscreen: FullScreen,
+  notes: Notebook,
+  settings: Setting,
+  document: Document,
+  plus: Plus,
+  edit: Edit,
+  delete: Delete,
+  lock: Lock,
+  key: Key,
+  search: Search,
+}
+const actionIcon = (name?: string): Component | null => (name ? chromeIconMap[name] ?? null : null)
+const app = computed(() => appsState.find(a => a.id === currentAppId.value))
+const displayTitle = computed(() => frameTitle.value || (app.value ? appDisplayName(app.value) : ''))
+const themeStore = useThemeStore()
+const runnerStore = useAppRunnerStore()
+const themeAtLoad = ref(themeStore.theme)
+const frameSrc = computed(() => {
+  const base = info.value?.entryUrl
+  if (!base) return ''
+  try {
+    const url = new URL(base, window.location.origin)
+    url.searchParams.set('theme', themeAtLoad.value)
+    url.searchParams.set('locale', locale.value)
+    return url.toString()
+  } catch {
+    return base
+  }
+})
+const dirReady = computed(() => {
+  const current = app.value
+  if (!current || current.dirNeeds.length === 0) return true
+  return current.dirNeeds
+    .filter(need => need.required !== false)
+    .every(need => current.bindings.some(binding => binding.dirKey === need.key && binding.path.trim().length > 0))
+})
 
-function goBack(): void {
-  router.push('/ai-apps')
+watch(displayTitle, (title) => {
+  if (!fullscreen.value) runnerStore.setTitle(title)
+}, { immediate: true })
+
+watch(frameActions, (actions) => {
+  if (!fullscreen.value) runnerStore.setActions(actions)
+}, { deep: true, immediate: true })
+
+onMounted(async () => {
+  const id = currentAppId.value
+  if (!id) return
+  if (!fullscreen.value) {
+    runnerStore.activate({ close: requestClose, refresh, action: sendChromeAction })
+  }
+  try {
+    if (appsState.length === 0) await listApps()
+    if (!fullscreen.value && app.value?.renderMode === 'fullscreen') {
+      runnerStore.openFullscreen(id)
+      await router.replace('/apps')
+      return
+    }
+    info.value = await getRunnerInfo(id)
+  } catch {}
+  window.addEventListener('message', onFrameMessage)
+  document.addEventListener('fullscreenchange', onFullscreenChange)
+})
+
+onUnmounted(() => {
+  window.removeEventListener('message', onFrameMessage)
+  document.removeEventListener('fullscreenchange', onFullscreenChange)
+  clearCloseTimer()
+  if (!fullscreen.value) runnerStore.deactivate()
+  if (document.fullscreenElement === runnerEl.value && document.exitFullscreen) {
+    void document.exitFullscreen().catch(() => {})
+  }
+})
+
+function onFrameMessage(event: MessageEvent): void {
+  if (event.origin !== window.location.origin) return
+  if (!frameEl.value?.contentWindow || event.source !== frameEl.value.contentWindow) return
+  const data = event.data as {
+    type?: string
+    title?: string
+    actions?: { id?: string; label?: string; icon?: string }[]
+    enabled?: boolean
+    action?: string
+    requestId?: string
+    allow?: boolean
+  } | null
+  if (!data) return
+  if (data.type === 'bf:chrome-title') {
+    frameTitle.value = String(data.title || '')
+    return
+  }
+  if (data.type === 'bf:chrome-actions') {
+    frameActions.value = (Array.isArray(data.actions) ? data.actions : [])
+      .filter(action => action && action.id && action.label)
+      .slice(0, 6)
+      .map(action => ({ id: String(action.id), label: String(action.label), icon: action.icon ? String(action.icon) : undefined }))
+    return
+  }
+  if (data.type === 'bf:chrome-close-guard') {
+    closeGuard.value = data.enabled === true
+    return
+  }
+  if (data.type === 'bf:chrome-fullscreen') {
+    void handleFrameFullscreen(data.action)
+    return
+  }
+  if (data.type === 'bf:chrome-close-response' && data.requestId === closeRequestId) {
+    clearCloseTimer()
+    closeRequestId = ''
+    if (data.allow === true) exitToApps()
+  }
 }
 
+function sendChromeAction(id: string): void {
+  frameEl.value?.contentWindow?.postMessage({ type: 'bf:chrome-action', id }, window.location.origin)
+}
+
+function onFrameLoad(): void {
+  frameTitle.value = ''
+  frameActions.value = []
+  closeGuard.value = false
+  syncTheme()
+  postFullscreenState()
+}
+
+function syncTheme(): void {
+  const iframe = frameEl.value
+  if (iframe?.contentWindow) iframe.contentWindow.postMessage({ type: 'bf:theme', theme: themeStore.theme }, window.location.origin)
+}
+
+async function handleFrameFullscreen(action?: string): Promise<void> {
+  const root = runnerEl.value
+  if (!root) return
+  try {
+    if (action === 'exit') {
+      if (document.fullscreenElement) await document.exitFullscreen()
+    } else if (action === 'toggle') {
+      if (document.fullscreenElement === root) await document.exitFullscreen()
+      else if (!document.fullscreenElement) await root.requestFullscreen()
+    } else if (action === 'enter') {
+      if (!document.fullscreenElement) await root.requestFullscreen()
+    }
+  } catch {
+    postFullscreenState()
+  }
+}
+
+function onFullscreenChange(): void {
+  postFullscreenState()
+}
+
+function postFullscreenState(): void {
+  frameEl.value?.contentWindow?.postMessage({
+    type: 'bf:fullscreen-state',
+    fullscreen: document.fullscreenElement === runnerEl.value,
+  }, window.location.origin)
+}
+
+function requestClose(): void {
+  if (!closeGuard.value) {
+    exitToApps()
+    return
+  }
+  clearCloseTimer()
+  const requestId = `close_${Date.now()}_${++closeRequestSeq}`
+  closeRequestId = requestId
+  frameEl.value?.contentWindow?.postMessage({ type: 'bf:chrome-close-request', requestId }, window.location.origin)
+  closeTimer = setTimeout(() => {
+    clearCloseTimer()
+    closeRequestId = ''
+  }, 10000)
+}
+
+function clearCloseTimer(): void {
+  if (closeTimer) {
+    clearTimeout(closeTimer)
+    closeTimer = null
+  }
+}
+
+function exitToApps(): void {
+  if (props.overlay) {
+    emit('close')
+    return
+  }
+  const back = (window.history.state as { back?: string } | null)?.back
+  if (back) router.back()
+  else router.push('/apps')
+}
+
+watch(() => themeStore.theme, (theme) => {
+  const iframe = frameEl.value
+  if (iframe?.contentWindow) iframe.contentWindow.postMessage({ type: 'bf:theme', theme }, window.location.origin)
+})
+
+watch(locale, () => {
+  resetFrameState()
+  frameKey.value += 1
+})
+
 function refresh(): void {
-  ElMessage.success(t('aiOpen.runnerRefresh'))
+  themeAtLoad.value = themeStore.theme
+  resetFrameState()
+  frameKey.value += 1
+}
+
+function resetFrameState(): void {
+  clearCloseTimer()
+  closeRequestId = ''
+  closeGuard.value = false
+  frameTitle.value = ''
+  frameActions.value = []
 }
 </script>
 
@@ -83,15 +330,24 @@ function refresh(): void {
 .toolbar-left {
   display: flex;
   align-items: center;
+  min-width: 0;
+  flex: 1;
 }
 .toolbar-right {
   display: flex;
   align-items: center;
+  gap: 0;
+  flex-shrink: 0;
+  margin-left: auto;
 }
 .toolbar-title {
   font-size: 15px;
   font-weight: 600;
   margin-left: 12px;
+  max-width: 42vw;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .runner-body {
   flex: 1;
@@ -107,7 +363,15 @@ function refresh(): void {
 }
 .runner-frame {
   width: 100%;
+  height: 100%;
   display: flex;
+}
+.runner-iframe {
+  flex: 1;
+  width: 100%;
+  height: 100%;
+  border: none;
+  background: var(--el-bg-color);
 }
 .frame-content {
   flex: 1;

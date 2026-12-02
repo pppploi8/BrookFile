@@ -1,0 +1,528 @@
+import { fs, log, fileRef, uploadRef, hash, background, push, channel, config } from 'bf';
+
+const KEY = 'notes';
+const INDEX_PATH = '.brookfile/notes-notebooks.json';
+const SEARCH_DIR = '.brookfile/notes-index';
+
+function fail(message, code) {
+  const err = new Error(message);
+  err.code = code || 'APP_METHOD_FAILED';
+  throw err;
+}
+
+function cleanPath(value) {
+  const rel = String(value || '').replace(/\\/g, '/').replace(/\0/g, '').trim();
+  if (!rel || rel.startsWith('/') || rel.includes('..')) fail('路径非法', 'INVALID_FILE_PATH');
+  return rel;
+}
+
+function optionalPath(value) {
+  const rel = String(value || '').replace(/\\/g, '/').trim();
+  if (rel === '/' || rel === '') return '';
+  return cleanPath(rel);
+}
+
+function baseName(path) {
+  const index = path.lastIndexOf('/');
+  return index < 0 ? path : path.slice(index + 1);
+}
+
+function dirName(path) {
+  const index = path.lastIndexOf('/');
+  return index < 0 ? '' : path.slice(0, index);
+}
+
+function titleOf(name) {
+  return String(name || '').replace(/\.md$/i, '');
+}
+
+function exists(path) {
+  try { return fs.stat(KEY, path); } catch (e) { return null; }
+}
+
+function nowText() {
+  return new Date().toISOString().replace('T', ' ').slice(0, 19);
+}
+
+function encodeKey(value) {
+  return String(value || '').replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 120);
+}
+
+function readIndex() {
+  try {
+    const raw = fs.read(KEY, INDEX_PATH);
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed.notebooks) ? parsed.notebooks : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+function writeIndex(entries) {
+  fs.write(KEY, INDEX_PATH, JSON.stringify({ notebooks: entries }, null, 2));
+}
+
+function signatureText(path) {
+  try { return fs.read(KEY, path + '/.notebook.sig'); } catch (e) { return ''; }
+}
+
+function readNotebookMeta(path) {
+  try {
+    const raw = fs.read(KEY, path + '/.notebook.json');
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch (e) {
+    return {};
+  }
+}
+
+function notebookEntry(path, indexEntry) {
+  const stat = exists(path);
+  if (!stat || stat.type !== 'dir') return null;
+  const meta = readNotebookMeta(path);
+  const name = String((indexEntry && indexEntry.name) || meta.name || baseName(path));
+  const description = String((indexEntry && indexEntry.description) || meta.description || '');
+  const encrypted = !!exists(path + '/.notebook.sig');
+  return {
+    id: path,
+    name: name,
+    description: description,
+    path: path,
+    encrypted: encrypted,
+    created_at: (indexEntry && indexEntry.created_at) || meta.created_at || nowText(),
+    updated_at: (indexEntry && indexEntry.updated_at) || nowText()
+  };
+}
+
+function listNotebooksRaw() {
+  const entries = readIndex();
+  const map = new Map();
+  for (const entry of entries) {
+    if (entry && entry.path) map.set(entry.path, entry);
+  }
+  const result = [];
+  for (const entry of map.values()) {
+    const restored = notebookEntry(entry.path, entry);
+    if (restored) result.push(restored);
+  }
+  result.sort(function (a, b) { return a.name.localeCompare(b.name); });
+  return { notebooks: result, index: Array.from(map.values()) };
+}
+
+export async function notebookList() {
+  const data = listNotebooksRaw();
+  return { success: true, notebooks: data.notebooks };
+}
+
+export async function notebookCreate(payload) {
+  const path = cleanPath(payload.path);
+  const name = String(payload.name || '').trim();
+  if (!name) return { success: false, fail_code: 'INVALID_PARAM' };
+  const stat = exists(path);
+  if (stat && stat.type !== 'dir') return { success: false, fail_code: 'PATH_NOT_FOUND' };
+  if (stat) {
+    let items = [];
+    try { items = fs.list(KEY, path); } catch (e) {}
+    if (items.length > 0) return { success: false, fail_code: 'PATH_NOT_EMPTY' };
+  } else {
+    fs(KEY).mkdir(path);
+  }
+  fs.write(KEY, path + '/.notebook.json', JSON.stringify({ name: name, description: String(payload.description || ''), created_at: nowText() }));
+  if (payload.encrypted && payload.signature) {
+    fs.write(KEY, path + '/.notebook.sig', String(payload.signature));
+  }
+  const entries = readIndex();
+  const next = entries.filter(function (e) { return e.path !== path; });
+  next.push({ path: path, name: name, description: String(payload.description || ''), encrypted: !!payload.encrypted, created_at: nowText(), updated_at: nowText() });
+  writeIndex(next);
+  try { background.submit('buildNoteIndex', { notebookId: path }); } catch (e) {}
+  return { success: true, id: path };
+}
+
+export async function notebookOpen(payload) {
+  const path = cleanPath(payload.path);
+  const stat = exists(path);
+  if (!stat || stat.type !== 'dir') return { success: false, fail_code: 'PATH_NOT_FOUND' };
+  const encrypted = !!exists(path + '/.notebook.sig');
+  if (payload.encrypted && !encrypted) return { success: false, fail_code: 'INVALID_PARAM' };
+  const entries = readIndex();
+  if (!entries.some(function (e) { return e.path === path; })) {
+    entries.push({ path: path, name: String(payload.name || baseName(path)), description: String(payload.description || ''), encrypted: encrypted, created_at: nowText(), updated_at: nowText() });
+    writeIndex(entries);
+  }
+  try { background.submit('buildNoteIndex', { notebookId: path }); } catch (e) {}
+  return { success: true, id: path };
+}
+
+export async function notebookUpdate(payload) {
+  const id = cleanPath(payload.id);
+  const entries = readIndex();
+  const next = entries.filter(function (e) { return e.path !== id; });
+  next.push({ path: id, name: String(payload.name || baseName(id)), description: String(payload.description || ''), encrypted: !!exists(id + '/.notebook.sig'), created_at: nowText(), updated_at: nowText() });
+  writeIndex(next);
+  return { success: true };
+}
+
+export async function notebookDelete(payload) {
+  const id = cleanPath(payload.id);
+  const entries = readIndex().filter(function (e) { return e.path !== id; });
+  writeIndex(entries);
+  return { success: true };
+}
+
+function treeNodes(notebookId, rel, insideAttachment) {
+  const nodes = [];
+  let items = [];
+  try { items = fs.list(KEY, rel); } catch (e) { return nodes; }
+  for (const item of items) {
+    if (item.name.startsWith('.') || item.name === '.notebook.json' || item.name === '.notebook.sig') continue;
+    const path = rel === notebookId ? item.name : rel.slice(notebookId.length + 1) + '/' + item.name;
+    if (item.type === 'dir') {
+      nodes.push({ name: item.name, path: path, is_dir: true, children: treeNodes(notebookId, item.path, insideAttachment || item.name === 'attachment') });
+    } else if (insideAttachment || /\.md$/i.test(item.name)) {
+      nodes.push({ name: item.name, path: path, is_dir: false });
+    }
+  }
+  nodes.sort(function (a, b) {
+    if (a.is_dir !== b.is_dir) return a.is_dir ? -1 : 1;
+    return a.name.localeCompare(b.name);
+  });
+  return nodes;
+}
+
+export async function noteTree(payload) {
+  const notebookId = cleanPath(payload.notebookId);
+  const stat = exists(notebookId);
+  if (!stat || stat.type !== 'dir') return { success: false, fail_code: 'NOTEBOOK_NOT_FOUND' };
+  return { success: true, tree: treeNodes(notebookId, notebookId, false) };
+}
+
+function noteFullPath(notebookId, path) {
+  return cleanPath(notebookId) + '/' + cleanPath(path);
+}
+
+export async function noteRead(payload) {
+  const notebookId = cleanPath(payload.notebookId);
+  const path = cleanPath(payload.path);
+  const full = noteFullPath(notebookId, path);
+  if (!exists(full)) return { success: false, fail_code: 'NOTE_NOT_FOUND' };
+  try {
+    const content = fs.read(KEY, full);
+    const result = hash.file(KEY, full, 'sha256');
+    return { success: true, content: content, hash: result.hash };
+  } catch (e) {
+    return { success: false, fail_code: 'FILE_READ_ERROR' };
+  }
+}
+
+export async function noteSave(payload) {
+  const notebookId = cleanPath(payload.notebookId);
+  const path = cleanPath(payload.path);
+  const full = noteFullPath(notebookId, path);
+  const content = String(payload.content == null ? '' : payload.content);
+  const previousHash = String(payload.hash || '');
+  if (previousHash && exists(full)) {
+    try {
+      const current = hash.file(KEY, full, 'sha256');
+      if (current.hash !== previousHash) {
+        return { success: false, fail_code: 'CONFLICT_DETECTED', server_content: fs.read(KEY, full), server_hash: current.hash };
+      }
+    } catch (e) {}
+  }
+  const parent = dirName(full);
+  if (parent) fs(KEY).mkdir(parent);
+  fs.write(KEY, full, content);
+  try { fs.delete(KEY, full.replace(/\.md$/i, '.yjs')); } catch (e) {}
+  let hashValue = '';
+  try { hashValue = hash.file(KEY, full, 'sha256').hash; } catch (e) {}
+  try { background.submit('buildNoteIndex', { notebookId: notebookId }); } catch (e) {}
+  return { success: true, hash: hashValue };
+}
+
+export async function noteSaveConflict(payload) {
+  const notebookId = cleanPath(payload.notebookId);
+  const path = cleanPath(payload.path);
+  const full = noteFullPath(notebookId, path);
+  const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, '');
+  const stem = full.replace(/\.md$/i, '');
+  const conflictPath = stem + ' (冲突 ' + stamp + ').md';
+  const conflictRel = conflictPath.slice(notebookId.length + 1);
+  fs.write(KEY, conflictPath, String(payload.content == null ? '' : payload.content));
+  let hashValue = '';
+  try { hashValue = hash.file(KEY, conflictPath, 'sha256').hash; } catch (e) {}
+  return { success: true, conflict_path: conflictRel, hash: hashValue };
+}
+
+export async function noteCreateFolder(payload) {
+  const notebookId = cleanPath(payload.notebookId);
+  const rel = cleanPath(payload.path);
+  if (rel === 'attachment' || rel.startsWith('attachment/')) return { success: false, fail_code: 'INVALID_PARAM' };
+  const full = noteFullPath(notebookId, rel);
+  if (exists(full)) return { success: false, fail_code: 'FOLDER_ALREADY_EXISTS' };
+  try { fs(KEY).mkdir(full); return { success: true }; } catch (e) { return { success: false, fail_code: 'FILE_WRITE_ERROR' }; }
+}
+
+export async function noteRename(payload) {
+  const notebookId = cleanPath(payload.notebookId);
+  const oldPath = cleanPath(payload.oldPath);
+  const newName = String(payload.newName || '').trim();
+  if (!newName || newName.includes('/') || newName.includes('\\') || newName === '.' || newName === '..') return { success: false, fail_code: 'INVALID_PARAM' };
+  const full = noteFullPath(notebookId, oldPath);
+  if (!exists(full)) return { success: false, fail_code: 'NOTE_NOT_FOUND' };
+  if (newName === baseName(full)) return { success: true, new_path: oldPath };
+  try {
+    fs.rename(KEY, full, newName);
+  } catch (e) {
+    return { success: false, fail_code: 'FILE_WRITE_ERROR' };
+  }
+  try { fs.rename(KEY, full.replace(/\.md$/i, '.yjs'), newName.replace(/\.md$/i, '.yjs')); } catch (e) {}
+  const newPath = dirName(oldPath) ? dirName(oldPath) + '/' + newName : newName;
+  return { success: true, new_path: newPath };
+}
+
+export async function noteMove(payload) {
+  const notebookId = cleanPath(payload.notebookId);
+  const sourcePath = cleanPath(payload.sourcePath);
+  const targetFolder = optionalPath(payload.targetFolder);
+  const full = noteFullPath(notebookId, sourcePath);
+  if (!exists(full)) return { success: false, fail_code: 'NOTE_NOT_FOUND' };
+  const name = baseName(sourcePath);
+  const destination = (targetFolder ? targetFolder + '/' : '') + name;
+  const target = noteFullPath(notebookId, destination);
+  if (exists(target)) return { success: false, fail_code: 'FILE_ALREADY_EXISTS' };
+  const content = fs.read(KEY, full);
+  const parent = dirName(target);
+  if (parent) fs(KEY).mkdir(parent);
+  fs.write(KEY, target, content);
+  fs.delete(KEY, full);
+  try { fs.delete(KEY, full.replace(/\.md$/i, '.yjs')); } catch (e) {}
+  return { success: true, new_path: destination };
+}
+
+export async function noteBatchDelete(payload) {
+  const notebookId = cleanPath(payload.notebookId);
+  const paths = Array.isArray(payload.paths) ? payload.paths : [];
+  for (const item of paths) {
+    const full = noteFullPath(notebookId, item);
+    try { fs.delete(KEY, full); } catch (e) {}
+    try { fs.delete(KEY, full.replace(/\.md$/i, '.yjs')); } catch (e) {}
+  }
+  try { background.submit('buildNoteIndex', { notebookId: notebookId }); } catch (e) {}
+  return { success: true };
+}
+
+export async function noteDeleteFolder(payload) {
+  const notebookId = cleanPath(payload.notebookId);
+  const rel = cleanPath(payload.path);
+  if (rel === 'attachment' || rel.startsWith('attachment/')) return { success: false, fail_code: 'INVALID_PARAM' };
+  const full = noteFullPath(notebookId, rel);
+  if (!exists(full)) return { success: false, fail_code: 'PATH_NOT_FOUND' };
+  fs.delete(KEY, full);
+  try { background.submit('buildNoteIndex', { notebookId: notebookId }); } catch (e) {}
+  return { success: true };
+}
+
+function uniqueAttachmentPath(notebookId, path, fileName) {
+  const rel = cleanPath(path || 'attachment');
+  if (!rel.startsWith('attachment')) return null;
+  let target = notebookId + '/' + rel;
+  if (exists(target)) {
+    const stem = rel.replace(/\.([^.\/]+)$/, '');
+    const extMatch = rel.match(/\.([^.\/]+)$/);
+    const ext = extMatch ? '.' + extMatch[1] : '';
+    let index = 1;
+    do {
+      target = notebookId + '/' + stem + '-' + index + ext;
+      index += 1;
+    } while (exists(target) && index < 100);
+  }
+  return target;
+}
+
+export async function prepareAttachment(payload) {
+  const notebookId = cleanPath(payload.notebookId);
+  const path = cleanPath(payload.path);
+  const target = uniqueAttachmentPath(notebookId, path, payload.fileName);
+  if (!target) fail('附件路径非法', 'INVALID_FILE_PATH');
+  const parent = dirName(target);
+  if (parent) fs(KEY).mkdir(parent);
+  return uploadRef(KEY, target, { name: baseName(target), create: true });
+}
+
+function collectAttachments(notebookId, rel, list) {
+  let items = [];
+  try { items = fs.list(KEY, rel); } catch (e) { return; }
+  for (const item of items) {
+    if (item.type === 'dir') {
+      collectAttachments(notebookId, item.path, list);
+    } else {
+      const relPath = item.path.slice(notebookId.length + 1);
+      list.push({ path: relPath, size: Number(item.size || 0) || 0, mime: /\.(png|jpg|jpeg|webp|gif)$/i.test(item.name) ? 'image/*' : 'application/octet-stream' });
+    }
+  }
+}
+
+export async function attachmentManifest(payload) {
+  const notebookId = cleanPath(payload.notebookId);
+  const list = [];
+  collectAttachments(notebookId, notebookId + '/attachment', list);
+  return { items: list };
+}
+
+export async function readAttachment(payload) {
+  const notebookId = cleanPath(payload.notebookId);
+  const path = cleanPath(payload.path);
+  const full = notebookId + '/' + path;
+  if (!exists(full)) return null;
+  return fileRef(KEY, full, { name: baseName(path), mime: /\.png$/i.test(path) ? 'image/png' : (/\.jpg|\.jpeg$/i.test(path) ? 'image/jpeg' : 'application/octet-stream') });
+}
+
+export async function browse(payload) {
+  const rel = optionalPath(payload.path);
+  const items = fs.list(KEY, rel);
+  return {
+    files: items.map(function (item) {
+      return {
+        name: item.name,
+        file_type: item.type === 'dir' ? 'directory' : 'file',
+        size: Number(item.size || 0) || 0,
+        modified: item.mtime || ''
+      };
+    })
+  };
+}
+
+function buildIndexNow(notebookId, withLines) {
+  const notes = [];
+  const encrypted = !!exists(notebookId + '/.notebook.sig');
+  if (encrypted) return notes;
+  function walk(rel) {
+    let items = [];
+    try { items = fs.list(KEY, rel); } catch (e) { return; }
+    for (const item of items) {
+      if (item.name.startsWith('.') || item.name === '.notebook.json' || item.name === '.notebook.sig') continue;
+      if (item.type === 'dir') {
+        if (item.name !== 'attachment') walk(item.path);
+      } else if (/\.md$/i.test(item.name)) {
+        const relPath = item.path.slice(notebookId.length + 1);
+        let lines = [];
+        if (withLines) {
+          let content = '';
+          try { content = fs.read(KEY, item.path); } catch (e) { content = ''; }
+          lines = content.split('\n').slice(0, 4000);
+        }
+        notes.push({ path: relPath, title: titleOf(item.name), lines: lines, modified: item.mtime || '' });
+      }
+    }
+  }
+  walk(notebookId);
+  return notes;
+}
+
+function indexFile(notebookId) {
+  return SEARCH_DIR + '/' + encodeKey(notebookId) + '.json';
+}
+
+function readSearchIndex(notebookId) {
+  try {
+    const parsed = JSON.parse(fs.read(KEY, indexFile(notebookId)));
+    return Array.isArray(parsed.notes) ? parsed.notes : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+function fulltextEnabled() {
+  try {
+    return config.get('fulltext_search_enabled').value !== false;
+  } catch (e) {
+    return true;
+  }
+}
+
+export async function buildNoteIndex(payload) {
+  if (!fulltextEnabled()) return { indexed: 0, disabled: true };
+  const notebookId = cleanPath(payload.notebookId);
+  const notes = buildIndexNow(notebookId, true);
+  fs(KEY).mkdir(SEARCH_DIR);
+  fs.write(KEY, indexFile(notebookId), JSON.stringify({ notebookId: notebookId, updated_at: nowText(), notes: notes }));
+  push.send({ job_id: payload.job_id, progress: { total: notes.length, completed: notes.length, notebookId: notebookId } });
+  return { indexed: notes.length };
+}
+
+export async function noteSearch(payload) {
+  const keyword = String(payload.keyword || '').trim().toLowerCase();
+  if (!keyword) return { success: true, results: [] };
+  const fulltext = fulltextEnabled();
+  const data = listNotebooksRaw();
+  const results = [];
+  for (const nb of data.notebooks) {
+    if (nb.encrypted) continue;
+    let notes = fulltext ? readSearchIndex(nb.id) : null;
+    if (!notes) {
+      notes = buildIndexNow(nb.id, fulltext);
+      if (fulltext) {
+        try { background.submit('buildNoteIndex', { notebookId: nb.id }); } catch (e) {}
+      }
+    }
+    for (const note of notes) {
+      const titleMatched = String(note.title || '').toLowerCase().indexOf(keyword) >= 0;
+      const matches = [];
+      if (fulltext) {
+        for (let i = 0; i < note.lines.length; i++) {
+          const line = String(note.lines[i] || '');
+          if (line.toLowerCase().indexOf(keyword) >= 0) {
+            matches.push({ line_number: i + 1, content: line.slice(0, 240) });
+            if (matches.length >= 5) break;
+          }
+        }
+      }
+      if (!titleMatched && matches.length === 0) continue;
+      results.push({
+        notebook_id: nb.id,
+        notebook_name: nb.name,
+        note_path: note.path,
+        title: note.title,
+        title_matched: titleMatched,
+        matches: matches,
+        match_count: matches.length,
+        modified: note.modified || null
+      });
+      if (results.length >= 200) break;
+    }
+    if (results.length >= 200) break;
+  }
+  return { success: true, fulltext: fulltext, results: results };
+}
+
+function collabKey(notebookId, path) {
+  return notebookId + '/' + path;
+}
+
+channel.on('notes', function (data, from) {
+  if (!data || data.type === 'update') {
+    if (data && data.target) channel.broadcast('notes', data, from);
+    return;
+  }
+  const target = data.target || {};
+  if (!target.id || !target.path) return;
+  const full = collabKey(String(target.id), String(target.path));
+  if (data.type === 'join') {
+    let text = '';
+    let state = '';
+    try { text = fs.read(KEY, full); } catch (e) {}
+    try { state = fs.read(KEY, full.replace(/\.md$/i, '.yjs'), 'base64'); } catch (e) {}
+    channel.send(from, { type: 'snapshot', target: data.target, state: state || '', text: text });
+    return;
+  }
+  if (data.type === 'snapshot') {
+    const parent = dirName(full);
+    if (parent) fs(KEY).mkdir(parent);
+    if (typeof data.text === 'string') fs.write(KEY, full, data.text);
+    if (data.state) fs.write(KEY, full.replace(/\.md$/i, '.yjs'), String(data.state), 'base64');
+  }
+});
+
+export function init() {
+  return { ok: true };
+}

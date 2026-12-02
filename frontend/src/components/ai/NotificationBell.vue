@@ -28,31 +28,44 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { Bell } from '@element-plus/icons-vue'
 import { ClickOutside as vClickOutside } from 'element-plus'
-import { notices } from '@/mock/aiOpen'
+import { listNotices, noticesState, readAllNotices, type Notice } from '@/api/ai'
 
 const { t } = useI18n()
 const router = useRouter()
 const open = ref(false)
-const readIds = ref<Set<string>>(new Set(notices.filter(n => n.read).map(n => n.id)))
+const items = ref<Notice[]>(noticesState.map(n => ({ ...n })))
 
-const unreadCount = computed(() => notices.filter(n => !readIds.value.has(n.id)).length)
-const recent = computed(() => notices.slice(0, 3))
+const unreadCount = computed(() => items.value.filter(n => !n.read).length)
+const recent = computed(() => items.value.slice(0, 3))
 
-function toggle(): void {
+async function load(): Promise<void> {
+  try {
+    const data = await listNotices(10, 0)
+    items.value = data.map(n => ({ ...n }))
+  } catch {}
+}
+
+onMounted(() => { void load() })
+
+async function toggle(): Promise<void> {
   open.value = !open.value
+  if (open.value) await load()
 }
 
 function close(): void {
   open.value = false
 }
 
-function markAll(): void {
-  readIds.value = new Set(notices.map(n => n.id))
+async function markAll(): Promise<void> {
+  try {
+    await readAllNotices()
+    items.value.forEach(n => { n.read = true })
+  } catch {}
 }
 
 function goCenter(): void {
@@ -71,15 +84,16 @@ function goCenter(): void {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: var(--el-fill-color-light);
+  box-sizing: border-box;
+  background: var(--action-btn-bg, var(--el-fill-color-light));
   border-radius: 10px;
   cursor: pointer;
-  color: var(--el-text-color-regular);
+  color: var(--text-secondary, var(--el-text-color-regular));
   position: relative;
   transition: background 0.2s ease;
 }
 .bell-btn:hover {
-  background: var(--el-fill-color);
+  background: var(--action-btn-hover, var(--el-fill-color));
 }
 .bell-badge {
   position: absolute;
@@ -99,7 +113,7 @@ function goCenter(): void {
   position: absolute;
   top: 48px;
   right: 0;
-  width: 360px;
+  width: min(360px, calc(100vw - 24px));
   background: var(--el-bg-color);
   border: 1px solid var(--el-border-color-lighter);
   border-radius: 12px;
@@ -124,6 +138,10 @@ function goCenter(): void {
   text-align: center;
   color: var(--el-text-color-secondary);
   font-size: 13px;
+}
+.bell-list {
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
 }
 .bell-item {
   padding: 12px 16px;
@@ -158,5 +176,36 @@ function goCenter(): void {
   display: flex;
   justify-content: space-between;
   padding: 12px 16px;
+}
+@media (max-width: 768px) {
+  .bell-btn {
+    width: 36px;
+    height: 36px;
+    border-radius: 10px;
+  }
+  .bell-panel {
+    position: fixed;
+    top: 64px;
+    left: 12px;
+    right: 12px;
+    width: auto;
+    max-height: calc(100dvh - 80px);
+    display: flex;
+    flex-direction: column;
+    z-index: 3000;
+    border-radius: 14px;
+  }
+  .bell-list {
+    flex: 1;
+    min-height: 0;
+  }
+  .bell-item {
+    padding: 14px 16px;
+  }
+  .bell-foot {
+    padding: 14px 16px;
+    flex-shrink: 0;
+    border-top: 1px solid var(--el-border-color-lighter);
+  }
 }
 </style>

@@ -121,6 +121,21 @@ where
                     service.call(req).await.map(|res| res.map_into_left_body())
                 });
             }
+            _ if path.starts_with("/api/skill/") || path.starts_with("/api/dev-apps/") => {
+                if !is_initialized {
+                    let response = HttpResponse::Ok().json(AuthResponse {
+                        success: false,
+                        fail_code: "SYSTEM_NOT_INITIALIZED".to_string(),
+                    });
+                    return Box::pin(async move {
+                        Ok(req.into_response(response).map_into_right_body())
+                    });
+                }
+                let service = self.service.clone();
+                return Box::pin(async move {
+                    service.call(req).await.map(|res| res.map_into_left_body())
+                });
+            }
             _ => {
                 if !path.starts_with("/api/") && !path.starts_with("/dav") {
                     let service = self.service.clone();
@@ -129,7 +144,7 @@ where
                     });
                 }
 
-                if path == "/api/share/info" || path == "/api/share/get_download_token" || path.starts_with("/api/share/file/") || path == "/api/notebook/attachment" || path.starts_with("/dav") {
+                if path == "/api/share/info" || path == "/api/share/get_download_token" || path.starts_with("/api/share/file/") || path.starts_with("/dav") {
                     if !is_initialized {
                         let response = HttpResponse::Ok().json(AuthResponse {
                             success: false,

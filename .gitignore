@@ -1,7 +1,10 @@
 frontend/dist
 frontend/node_modules
 backend/target
+backend/apps
 backend/ai-agents
+backend/.builtin-apps
+backend/builtin-apps/*/site/
 database.db
 database.db-shm
 database.db-wal
@@ -16,6 +19,9 @@ output/
 *.pyc
 .vscode
 .workbuddy/
+.brookfile/
 .dev/
 docs/
 frontend/dist-test/
+# 本地临时页面副本
+auth.html

@@ -125,6 +125,15 @@ def test_backup_restore_error():
         print(f'  status={log["status"]}, success={log["backup_success_count"]}, fail={log["backup_fail_count"]}')
         assert log['status'] in ('failed', 'partial'), f'Expected failed/partial, got {log["status"]}'
         assert log['backup_success_count'] == 0
+
+        notices = session.post(f'{BASE_URL}/api/ai/notices/list', json={'limit': 20}).json()
+        backup_notices = [
+            n for n in notices['data']['items']
+            if n['sourceKind'] == 'system' and n['client'] == '备份'
+        ]
+        assert len(backup_notices) == 1, backup_notices
+        assert backup_notices[0]['level'] == 'error', backup_notices[0]
+        assert backup_notices[0]['link'].startswith('/profile?tab=backup&logs='), backup_notices[0]
         print('PASSED')
         passed += 1
 

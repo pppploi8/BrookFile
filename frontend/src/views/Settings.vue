@@ -62,18 +62,11 @@
                 </div>
 
                 <div class="form-item">
-                  <label class="form-label">{{ t('settings.fulltextSearch') }} <span class="restart-hint">{{ t('settings.restartRequired') }}</span></label>
+                  <label class="form-label">{{ t('settings.fulltextSearch') }}</label>
                   <div class="switch-row">
-                    <el-switch v-model="form.notebook_fulltext_search" />
+                    <el-switch v-model="form.fulltext_search_enabled" />
                     <span class="switch-tip">{{ t('settings.fulltextSearchTip') }}</span>
                   </div>
-                </div>
-
-                <div class="form-item">
-                  <label class="form-label">{{ t('settings.rebuildIndex') }}</label>
-                  <el-button @click="handleRebuildIndex" :loading="rebuilding">
-                    {{ t('settings.rebuildIndex') }}
-                  </el-button>
                 </div>
               </div>
 
@@ -100,14 +93,13 @@
 import { ref, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
 import { useUserStore } from '@/stores/user'
-import { aiSettings } from '@/mock/aiOpen'
+import { aiSettings, getAiSettings, saveAiSettings } from '@/api/ai'
 import MailServerSettings from '@/components/ai/MailServerSettings.vue'
 import {
   getSystemSettings,
   updateSystemSettings,
-  rebuildNotebookIndex,
   uploadSystemLogo,
   deleteSystemLogo
 } from '@/api/system'
@@ -121,11 +113,10 @@ const form = ref({
   system_name: '',
   session_timeout_days: 7,
   max_login_devices: 3,
-  notebook_fulltext_search: true,
+  fulltext_search_enabled: true,
 })
 const logoUrl = ref<string | null>(null)
 const saving = ref(false)
-const rebuilding = ref(false)
 const logoInputRef = ref<HTMLInputElement>()
 
 onMounted(async () => {
@@ -136,8 +127,11 @@ onMounted(async () => {
       form.value.system_name = res.system_name
       form.value.session_timeout_days = res.session_timeout_days
       form.value.max_login_devices = res.max_login_devices
-      form.value.notebook_fulltext_search = res.notebook_fulltext_search
+      form.value.fulltext_search_enabled = res.fulltext_search_enabled
     }
+  } catch {}
+  try {
+    await getAiSettings()
   } catch {}
 })
 
@@ -175,24 +169,12 @@ async function handleSave() {
   saving.value = true
   try {
     await updateSystemSettings(form.value)
+    await saveAiSettings()
     userStore.systemName = form.value.system_name
     document.title = form.value.system_name
     ElMessage.success(t('settings.saveSuccess'))
   } catch {} finally {
     saving.value = false
-  }
-}
-
-async function handleRebuildIndex() {
-  try {
-    await ElMessageBox.confirm(t('settings.rebuildIndexConfirm'), { type: 'warning' })
-  } catch { return }
-  rebuilding.value = true
-  try {
-    await rebuildNotebookIndex()
-    ElMessage.success(t('settings.rebuildIndexStarted'))
-  } catch {} finally {
-    rebuilding.value = false
   }
 }
 </script>

@@ -1,0 +1,217 @@
+import base64
+import json
+import os
+import sys
+import time
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
+from backend.test_utils import run_tests
+
+from common import BASE_URL
+
+
+def api(session, path, payload=None, expect=True):
+    resp = session.post(f'{BASE_URL}/api{path}', json=payload or {}, timeout=60)
+    data = resp.json()
+    if expect:
+        assert data.get('success'), (path, data)
+        return data.get('data')
+    return data
+
+
+def app_call(session, app_id, method, payload=None, expect=True):
+    return api(session, f'/apps/{app_id}/{method}', payload or {}, expect=expect)
+
+
+def app_file(session, app_id, method, payload=None):
+    resp = session.post(f'{BASE_URL}/api/apps/{app_id}/{method}', json=payload or {}, timeout=60)
+    assert resp.status_code == 200, resp.text
+    if resp.headers.get('x-bf-file') != '1':
+        raise AssertionError((method, resp.json()))
+    return resp.content
+
+
+def app_save(session, app_id, method, data, payload=None, filename='upload.bin'):
+    target = app_call(session, app_id, method, payload)
+    upload = target.get('__bfUpload') or {}
+    assert upload.get('token'), target
+    resp = session.post(
+        f'{BASE_URL}/api/apps/{app_id}/upload',
+        params={'ticket': upload['token']},
+        files={'file': (filename, data, 'application/octet-stream')},
+        timeout=60,
+    )
+    result = resp.json()
+    assert result.get('success'), result
+    return result.get('data')
+
+
+def bind(session, app_id, key, path):
+    api(session, '/ai/apps/bindings/save', {'id': app_id, 'bindings': [{'dir_key': key, 'path': path}]})
+
+
+def bind_many(session, app_id, bindings):
+    api(session, '/ai/apps/bindings/save', {'id': app_id, 'bindings': bindings})
+
+
+def test_builtin_apps(session, root_path):
+    for name in ['notes', 'vault', 'library', 'library/books']:
+        os.makedirs(os.path.join(root_path, name), exist_ok=True)
+
+    data = api(session, '/ai/apps/list', {})
+    ids = {item['id'] for item in data['items']}
+    assert {'notes', 'passwords', 'ebooks'} <= ids, ids
+    builtin_items = [item for item in data['items'] if item['id'] in {'notes', 'passwords', 'ebooks'}]
+    assert all(item.get('enabled') for item in builtin_items), builtin_items
+    ebooks_item = next(item for item in builtin_items if item['id'] == 'ebooks')
+    assert ebooks_item['renderMode'] == 'fullscreen', ebooks_item
+
+    bind(session, 'notes', 'notes', 'notes')
+    bind(session, 'passwords', 'vault', 'vault')
+    bind_many(session, 'ebooks', [
+        {'dir_key': 'library', 'path': 'library'},
+        {'dir_key': 'books', 'path': 'library/books'},
+    ])
+
+    print('--- /_appkit ---')
+    resp = session.get(f'{BASE_URL}/_appkit/1/bf.js')
+    assert resp.status_code == 200 and 'BrookFile' in resp.text
+    assert 'function file(' in resp.text
+    assert 'bf:chrome-title' in resp.text and 'setTitle' in resp.text
+    resp = session.get(f'{BASE_URL}/_appkit/1/ui.js')
+    assert resp.status_code == 200 and len(resp.text) > 100000
+    assert 'immutable' in resp.headers.get('cache-control', '')
+    resp = session.get(f'{BASE_URL}/_appkit/1/ui.css')
+    assert resp.status_code == 200 and len(resp.text) > 100000
+    resp = session.get(f'{BASE_URL}/_appkit/1/tokens.css')
+    assert resp.status_code == 200 and '--bf-bg' in resp.text
+    assert session.get(f'{BASE_URL}/_appkit/9/ui.js').status_code == 404
+
+    print('--- 云笔记 ---')
+    orphan_notebook = os.path.join(root_path, 'notes', 'orphan')
+    os.makedirs(orphan_notebook, exist_ok=True)
+    with open(os.path.join(orphan_notebook, '.notebook.json'), 'w', encoding='utf-8') as f:
+        json.dump({'name': '孤儿笔记'}, f)
+    listed = app_call(session, 'notes', 'notebookList', {})
+    assert not any(item['path'] == 'orphan' for item in listed['notebooks']), '笔记列表不应自动扫描未登记的目录'
+    app_call(session, 'notes', 'notebookOpen', {'path': 'orphan', 'name': '孤儿笔记', 'description': '', 'encrypted': False})
+    listed = app_call(session, 'notes', 'notebookList', {})
+    assert any(item['path'] == 'orphan' for item in listed['notebooks']), '显式选择目录后应登记笔记库'
+    app_call(session, 'notes', 'notebookDelete', {'id': 'orphan'})
+    assert os.path.isdir(orphan_notebook), '删除笔记本不应删除目录文件'
+    listed = app_call(session, 'notes', 'notebookList', {})
+    assert not any(item['path'] == 'orphan' for item in listed['notebooks'])
+    created = app_call(session, 'notes', 'notebookCreate', {'path': 'test', 'name': '测试笔记', 'description': '', 'encrypted': False})
+    assert created['id'] == 'test', created
+    browse = app_call(session, 'notes', 'browse', {'path': ''})
+    assert any(item['name'] == 'test' and item['file_type'] == 'directory' for item in browse['files']), browse
+    saved = app_call(session, 'notes', 'noteSave', {'notebookId': 'test', 'path': 'hello.md', 'content': '# 标题\n\n第一章 内容'})
+    assert saved['hash'], saved
+    tree = app_call(session, 'notes', 'noteTree', {'notebookId': 'test'})
+    assert any(node.get('path') == 'hello.md' for node in tree['tree']), tree
+    read = app_call(session, 'notes', 'noteRead', {'notebookId': 'test', 'path': 'hello.md'})
+    assert '第一章 内容' in read['content']
+    app_call(session, 'notes', 'noteCreateFolder', {'notebookId': 'test', 'path': '归档'})
+    renamed = app_call(session, 'notes', 'noteRename', {'notebookId': 'test', 'oldPath': 'hello.md', 'newName': '改名笔记.md'})
+    assert renamed['new_path'] == '改名笔记.md', renamed
+    app_call(session, 'notes', 'noteSave', {'notebookId': 'test', 'path': '改名笔记.md', 'content': '# 标题\n\n全文索引 内容 更新'})
+    hits = app_call(session, 'notes', 'noteSearch', {'keyword': '全文索引'})
+    for _ in range(10):
+        if any(hit['note_path'] == '改名笔记.md' for hit in hits['results']):
+            break
+        time.sleep(0.3)
+        hits = app_call(session, 'notes', 'noteSearch', {'keyword': '全文索引'})
+    assert any(hit['note_path'] == '改名笔记.md' for hit in hits['results']), hits
+    app_call(session, 'notes', 'noteBatchDelete', {'notebookId': 'test', 'paths': ['改名笔记.md']})
+    assert not os.path.exists(os.path.join(root_path, 'notes', 'test', '改名笔记.md'))
+
+    print('--- 密码库 ---')
+    vault = {
+        'version': 1,
+        'salt': 'c2FsdA==',
+        'rounds': 100000,
+        'signature_iv': 'aXY=',
+        'data_iv': 'aXY=',
+        'signature': 'c2ln',
+        'data': 'ZGF0YQ==',
+        'data_mac': 'bWFj'
+    }
+    encoded = base64.b64encode(json.dumps(vault, ensure_ascii=False).encode('utf-8')).decode('ascii')
+    orphan_vault = os.path.join(root_path, 'vault', 'orphan.vault')
+    with open(orphan_vault, 'w', encoding='utf-8') as f:
+        json.dump({'version': 1, 'data': 'ZGF0YQ=='}, f)
+    listed = app_call(session, 'passwords', 'vaultList', {})
+    assert not listed['vaults'], '密码库列表不应自动扫描未登记的 vault 文件'
+    os.remove(orphan_vault)
+    created_vault = app_call(session, 'passwords', 'vaultCreate', {'filename': 'demo.vault', 'name': '演示密码库', 'file_data': encoded})
+    assert created_vault['id'], created_vault
+    listed = app_call(session, 'passwords', 'vaultList', {})
+    assert any(item['filename'] == 'demo.vault' for item in listed['vaults']), listed
+    browse = app_call(session, 'passwords', 'browse', {'path': ''})
+    assert any(item['name'] == 'demo.vault' and item['file_type'] == 'file' for item in browse['files']), browse
+    got = app_file(session, 'passwords', 'readFile', {'path': 'demo.vault'})
+    assert 'salt' in got.decode('utf-8')
+    app_call(session, 'passwords', 'vaultDelete', {'id': created_vault['id']})
+    assert os.path.exists(os.path.join(root_path, 'vault', 'demo.vault')), '删除密码库不应删除文件'
+    listed = app_call(session, 'passwords', 'vaultList', {})
+    assert not listed['vaults'], '删除密码库后索引应为空'
+
+    print('--- 电子书 ---')
+    orphan_book = os.path.join(root_path, 'library', 'books', 'orphan.txt')
+    with open(orphan_book, 'w', encoding='utf-8') as f:
+        f.write('孤儿电子书')
+    books = app_call(session, 'ebooks', 'listBooks', {})
+    assert not any(item['path'] == 'orphan.txt' for item in books['books']), '电子书列表不应自动扫描未登记的书籍'
+    os.remove(orphan_book)
+    book_text = ('第一回 测试\n\n' + '这是电子书正文。\n' * 200).encode('utf-8')
+    with open(os.path.join(root_path, 'library', 'books', 'sample.txt'), 'wb') as f:
+        f.write(book_text)
+    large_text = ('大文件测试\n' * (9 * 1024 * 1024 // len('大文件测试\n'.encode('utf-8')))).encode('utf-8')
+    with open(os.path.join(root_path, 'library', 'books', 'large.txt'), 'wb') as f:
+        f.write(large_text)
+    browse = app_call(session, 'ebooks', 'browse', {'path': ''})
+    assert any(item['name'] == 'sample.txt' and item['file_type'] == 'file' for item in browse['files']), browse
+    scanned = app_call(session, 'ebooks', 'shelfAdd', {'items': [{'path': 'sample.txt'}, {'path': 'large.txt'}]})
+    assert len(scanned['added']) == 2, scanned
+    batch = scanned['batch_id']
+    for _ in range(40):
+        progress = app_call(session, 'ebooks', 'scanProgress', {'batchId': batch})
+        if not progress['is_running'] and progress['state'] in ('succeeded', 'failed', 'missing'):
+            break
+        import time
+        time.sleep(0.5)
+    books = app_call(session, 'ebooks', 'listBooks', {})
+    book = next(item for item in books['books'] if item['path'] == 'sample.txt')
+    large_book = next(item for item in books['books'] if item['path'] == 'large.txt')
+    read = app_file(session, 'ebooks', 'downloadBook', {'bookId': book['id']})
+    assert read.startswith('第一回'.encode('utf-8'))
+    resp = app_file(session, 'ebooks', 'downloadBook', {'bookId': large_book['id']})
+    assert resp == large_text, (len(resp), len(large_text))
+    app_call(session, 'ebooks', 'saveProgress', {'bookId': book['id'], 'slot': 1, 'coord': '{"page":50}', 'summary': '第 50 页'})
+    progress = app_call(session, 'ebooks', 'getProgress', {'bookId': book['id']})
+    assert progress['slots'][0]['summary'] == '第 50 页', progress
+    relink = app_call(session, 'ebooks', 'shelfRelink', {'bookId': book['id'], 'newPath': ''}, expect=False)
+    assert not relink.get('success') and relink.get('fail_code') in ('FILE_NOT_FOUND', 'INVALID_FILE_PATH', 'APP_METHOD_FAILED'), relink
+    app_call(session, 'ebooks', 'shelfRemove', {'bookId': book['id']})
+    assert os.path.exists(os.path.join(root_path, 'library', 'books', 'sample.txt'))
+    remaining = app_call(session, 'ebooks', 'listBooks', {})
+    assert all(item['id'] != book['id'] for item in remaining['books']), remaining
+
+    print('--- 页面与内置保护 ---')
+    resp = session.get(f'{BASE_URL}/api/apps/notes/site/')
+    assert resp.status_code == 200
+    assert 'id="app"' in resp.text and 'assets/index-' in resp.text
+    assert 'window.BF_APP' in resp.text and '/_appkit/1/bf.js' in resp.text
+    resp = session.get(f'{BASE_URL}/api/apps/passwords/site/')
+    assert resp.status_code == 200
+    assert 'id="app"' in resp.text and 'assets/index-' in resp.text
+    resp = session.get(f'{BASE_URL}/api/apps/ebooks/site/')
+    assert resp.status_code == 200
+    assert 'id="app"' in resp.text and 'assets/index-' in resp.text
+    assert 'window.BF_APP' in resp.text and '/_appkit/1/bf.js' in resp.text
+    data = api(session, '/ai/admin/apps/delete', {'id': 'notes'}, expect=False)
+    assert not data.get('success') and data.get('fail_code') == 'BUILTIN_APP_PROTECTED', data
+
+
+if __name__ == '__main__':
+    run_tests(test_builtin_apps)

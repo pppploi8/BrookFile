@@ -10,7 +10,7 @@ import {
   ebookNoteList,
   ebookNoteRead,
   ebookNoteRename,
-} from '@/api/ebook'
+} from '../../apps/ebooks/src/ebook'
 
 export interface ReadingNote {
   name: string

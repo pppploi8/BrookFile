@@ -55,10 +55,6 @@ pub fn configure(app: &mut web::ServiceConfig, app_state: web::Data<AppState>) {
             web::post().to(handlers::update_settings),
         )
         .route(
-            "/api/system/rebuild_notebook_index",
-            web::post().to(handlers::rebuild_notebook_index),
-        )
-        .route(
             "/api/system/upload_logo",
             web::post().to(handlers::upload_system_logo),
         )
@@ -72,130 +68,6 @@ pub fn configure(app: &mut web::ServiceConfig, app_state: web::Data<AppState>) {
         )
         .route("/api/auth/login", web::post().to(handlers::login))
         .route("/api/auth/logout", web::post().to(handlers::logout))
-        .route(
-            "/api/ebook/test_pdf",
-            web::post().to(handlers::test_pdf),
-        )
-        .route(
-            "/api/user/set_ebook_path",
-            web::post().to(handlers::set_ebook_path),
-        )
-        .route(
-            "/api/ebook/config/get",
-            web::post().to(handlers::ebook_get_config),
-        )
-        .route(
-            "/api/ebook/config/set",
-            web::post().to(handlers::ebook_set_config),
-        )
-        .route(
-            "/api/ebook/shelf/list",
-            web::post().to(handlers::ebook_shelf_list),
-        )
-        .route(
-            "/api/ebook/shelf/add",
-            web::post().to(handlers::ebook_shelf_add),
-        )
-        .route(
-            "/api/ebook/shelf/remove",
-            web::post().to(handlers::ebook_shelf_remove),
-        )
-        .route(
-            "/api/ebook/shelf/relink",
-            web::post().to(handlers::ebook_shelf_relink),
-        )
-        .route(
-            "/api/ebook/shelf/cover",
-            web::post().to(handlers::ebook_shelf_cover),
-        )
-        .route(
-            "/api/ebook/scan/discover",
-            web::post().to(handlers::ebook_scan_discover),
-        )
-        .route(
-            "/api/ebook/scan/progress",
-            web::post().to(handlers::ebook_scan_progress),
-        )
-        .route(
-            "/api/ebook/category/list",
-            web::post().to(handlers::ebook_category_list),
-        )
-        .route(
-            "/api/ebook/category/add",
-            web::post().to(handlers::ebook_category_add),
-        )
-        .route(
-            "/api/ebook/category/rename",
-            web::post().to(handlers::ebook_category_rename),
-        )
-        .route(
-            "/api/ebook/category/remove",
-            web::post().to(handlers::ebook_category_remove),
-        )
-        .route(
-            "/api/ebook/category/move-book",
-            web::post().to(handlers::ebook_category_move_book),
-        )
-        .route(
-            "/api/ebook/book/meta",
-            web::post().to(handlers::ebook_book_meta),
-        )
-        .route(
-            "/api/ebook/book/download",
-            web::post().to(handlers::ebook_book_download),
-        )
-        .route(
-            "/api/ebook/preview/get",
-            web::post().to(handlers::ebook_preview_get),
-        )
-        .route(
-            "/api/ebook/progress/save",
-            web::post().to(handlers::ebook_progress_save),
-        )
-        .route(
-            "/api/ebook/progress/get",
-            web::post().to(handlers::ebook_progress_get),
-        )
-        .route(
-            "/api/ebook/bookmark/add",
-            web::post().to(handlers::ebook_bookmark_add),
-        )
-        .route(
-            "/api/ebook/bookmark/list",
-            web::post().to(handlers::ebook_bookmark_list),
-        )
-        .route(
-            "/api/ebook/bookmark/remove",
-            web::post().to(handlers::ebook_bookmark_remove),
-        )
-        .route(
-            "/api/ebook/note/list",
-            web::post().to(handlers::ebook_note_list),
-        )
-        .route(
-            "/api/ebook/note/read",
-            web::post().to(handlers::ebook_note_read),
-        )
-        .route(
-            "/api/ebook/note/create",
-            web::post().to(handlers::ebook_note_create),
-        )
-        .route(
-            "/api/ebook/note/rename",
-            web::post().to(handlers::ebook_note_rename),
-        )
-        .route(
-            "/api/ebook/note/delete",
-            web::post().to(handlers::ebook_note_delete),
-        )
-        .route(
-            "/api/ebook/note/asset/upload",
-            web::post().to(handlers::ebook_note_asset_upload),
-        )
-        .route(
-            "/api/ebook/note/asset",
-            web::get().to(handlers::ebook_note_asset),
-        )
         .route("/api/session/list", web::post().to(handlers::list_sessions))
         .route(
             "/api/session/update_name",
@@ -337,85 +209,6 @@ pub fn configure(app: &mut web::ServiceConfig, app_state: web::Data<AppState>) {
             "/api/recycle/empty",
             web::post().to(handlers::empty_recycle_bin),
         )
-        .route("/api/vault/list", web::post().to(handlers::list_vaults))
-        .route("/api/vault/create", web::post().to(handlers::create_vault))
-        .route("/api/vault/update", web::post().to(handlers::update_vault))
-        .route("/api/vault/update_meta", web::post().to(handlers::update_vault_meta))
-        .route("/api/vault/delete", web::post().to(handlers::delete_vault))
-        .route("/api/vault/import", web::post().to(handlers::import_vault))
-        .route(
-            "/api/vault/upload_single",
-            web::post().to(handlers::upload_single),
-        )
-        .route(
-            "/api/notebook/list",
-            web::post().to(handlers::list_notebooks),
-        )
-        .route(
-            "/api/notebook/create",
-            web::post().to(handlers::create_notebook),
-        )
-        .route(
-            "/api/notebook/open",
-            web::post().to(handlers::open_notebook),
-        )
-        .route(
-            "/api/notebook/update",
-            web::post().to(handlers::update_notebook),
-        )
-        .route(
-            "/api/notebook/delete",
-            web::post().to(handlers::delete_notebook),
-        )
-        .route(
-            "/api/notebook/read_note",
-            web::post().to(handlers::read_note),
-        )
-        .route(
-            "/api/notebook/create_folder",
-            web::post().to(handlers::create_notebook_folder),
-        )
-        .route(
-            "/api/notebook/save_note",
-            web::post().to(handlers::save_note),
-        )
-        .route(
-            "/api/notebook/save_conflict",
-            web::post().to(handlers::save_conflict),
-        )
-        .route(
-            "/api/notebook/file_tree",
-            web::post().to(handlers::file_tree),
-        )
-        .route(
-            "/api/notebook/rename",
-            web::post().to(handlers::rename_note),
-        )
-        .route("/api/notebook/move", web::post().to(handlers::move_note))
-        .route(
-            "/api/notebook/attachment",
-            web::get().to(handlers::get_notebook_attachment),
-        )
-        .route(
-            "/api/notebook/attachment_token",
-            web::post().to(handlers::attachment_token),
-        )
-        .route(
-            "/api/notebook/search",
-            web::post().to(handlers::search_notes),
-        )
-        .route(
-            "/api/notebook/upload_attachment",
-            web::post().to(handlers::upload_notebook_attachment),
-        )
-        .route(
-            "/api/notebook/delete_folder",
-            web::post().to(handlers::delete_notebook_folder),
-        )
-        .route(
-            "/api/notebook/batch_delete",
-            web::post().to(handlers::batch_delete_notebook_files),
-        )
         .route("/api/share/info", web::post().to(handlers::get_share_info))
         .route(
             "/api/share/get_download_token",
@@ -456,10 +249,91 @@ pub fn configure(app: &mut web::ServiceConfig, app_state: web::Data<AppState>) {
             "/api/webdav/cors/save",
             web::post().to(handlers::save_webdav_cors),
         )
-        .route(
-            "/ws/note",
-            web::get().to(handlers::note_ws),
-        )
+        .route("/api/ai/connections/list", web::post().to(handlers::ai::connection_list))
+        .route("/api/ai/connections/update", web::post().to(handlers::ai::connection_update))
+        .route("/api/ai/connections/delete", web::post().to(handlers::ai::connection_delete))
+        .route("/api/ai/access/get", web::post().to(handlers::ai::access_get))
+        .route("/api/ai/access/save", web::post().to(handlers::ai::access_save))
+        .route("/api/ai/device/info", web::post().to(handlers::ai::device_info))
+        .route("/api/ai/device/authorize", web::post().to(handlers::ai::authorize))
+        .route("/api/ai/device/authorize_reject", web::post().to(handlers::ai::authorize_reject))
+        .route("/api/ai/apps/list", web::post().to(handlers::ai::apps_list))
+        .route("/api/ai/apps/enable", web::post().to(handlers::ai::apps_enable))
+        .route("/api/ai/apps/order", web::post().to(handlers::ai::apps_order))
+        .route("/api/ai/apps/bindings/get", web::post().to(handlers::ai::app_bindings_get))
+        .route("/api/ai/apps/bindings/save", web::post().to(handlers::ai::app_bindings_save))
+        .route("/api/ai/apps/runner_info", web::post().to(handlers::ai::runner_info))
+        .route("/api/ai/admin/apps/list", web::post().to(handlers::ai::admin_apps_list))
+        .route("/api/ai/admin/apps/icon", web::post().to(handlers::ai::admin_app_icon))
+        .route("/api/ai/admin/apps/publish", web::post().to(handlers::ai::admin_publish))
+        .route("/api/ai/admin/apps/unpublish", web::post().to(handlers::ai::admin_unpublish))
+        .route("/api/ai/admin/apps/delete", web::post().to(handlers::ai::admin_delete))
+        .route("/api/ai/admin/apps/accept_update", web::post().to(handlers::ai::admin_accept_update))
+        .route("/api/ai/admin/apps/reject_update", web::post().to(handlers::ai::admin_reject_update))
+        .route("/api/ai/admin/apps/dev_close", web::post().to(handlers::ai::admin_dev_close))
+        .route("/api/ai/admin/apps/dev_destroy", web::post().to(handlers::ai::admin_dev_destroy))
+        .route("/api/ai/admin/apps/export", web::post().to(handlers::ai::admin_export))
+        .route("/api/ai/admin/apps/import", web::post().to(handlers::ai::admin_import))
+        .route("/api/ai/admin/apps/backup_all", web::post().to(handlers::ai::admin_backup_all))
+        .route("/api/ai/admin/apps/backup_inspect", web::post().to(handlers::ai::admin_backup_inspect))
+        .route("/api/ai/admin/apps/restore", web::post().to(handlers::ai::admin_restore_apps))
+        .route("/api/ai/logs/list", web::post().to(handlers::ai::logs_list))
+        .route("/api/ai/logs/clear", web::post().to(handlers::ai::logs_clear))
+        .route("/api/ai/notices/list", web::post().to(handlers::ai::notices_list))
+        .route("/api/ai/notices/unread", web::post().to(handlers::ai::notices_unread))
+        .route("/api/ai/notices/read", web::post().to(handlers::ai::notices_read))
+        .route("/api/ai/notices/read_all", web::post().to(handlers::ai::notices_read_all))
+        .route("/api/ai/notices/delete", web::post().to(handlers::ai::notices_delete))
+        .route("/api/ai/activities/list", web::post().to(handlers::ai::activities_list))
+        .route("/api/ai/mail/config/get", web::post().to(handlers::ai::mail_config_get))
+        .route("/api/ai/mail/config/save", web::post().to(handlers::ai::mail_config_save))
+        .route("/api/ai/mail/config/test", web::post().to(handlers::ai::mail_test))
+        .route("/api/ai/mail/history", web::post().to(handlers::ai::mail_history))
+        .route("/api/ai/mail/user/get", web::post().to(handlers::ai::mail_user_get))
+        .route("/api/ai/mail/user/save", web::post().to(handlers::ai::mail_user_save))
+        .route("/api/ai/mail/user/test", web::post().to(handlers::ai::mail_user_test))
+        .route("/api/ai/settings/get", web::post().to(handlers::ai::settings_get))
+        .route("/api/ai/settings/save", web::post().to(handlers::ai::settings_save))
+        .route("/api/skill/auth/start", web::post().to(handlers::skill::auth_start))
+        .route("/api/skill/auth/poll", web::post().to(handlers::skill::auth_poll))
+        .route("/api/skill/auth/logout", web::post().to(handlers::skill::auth_logout))
+        .route("/api/skill/fs/roots", web::post().to(handlers::skill::fs_roots))
+        .route("/api/skill/fs/list", web::post().to(handlers::skill::fs_list))
+        .route("/api/skill/fs/stat", web::post().to(handlers::skill::fs_stat))
+        .route("/api/skill/fs/read", web::post().to(handlers::skill::fs_read))
+        .route("/api/skill/fs/search", web::post().to(handlers::skill::fs_search))
+        .route("/api/skill/fs/write", web::post().to(handlers::skill::fs_write))
+        .route("/api/skill/fs/mkdir", web::post().to(handlers::skill::fs_mkdir))
+        .route("/api/skill/fs/rename", web::post().to(handlers::skill::fs_rename))
+        .route("/api/skill/fs/move", web::post().to(handlers::skill::fs_move))
+        .route("/api/skill/fs/delete", web::post().to(handlers::skill::fs_delete))
+        .route("/api/skill/fs/upload_start", web::post().to(handlers::skill::fs_upload_start))
+        .route("/api/skill/fs/upload_chunk", web::post().to(handlers::skill::fs_upload_chunk))
+        .route("/api/skill/fs/upload_complete", web::post().to(handlers::skill::fs_upload_complete))
+        .route("/api/skill/memory/list", web::post().to(handlers::skill::memory_list))
+        .route("/api/skill/memory/read", web::post().to(handlers::skill::memory_read))
+        .route("/api/skill/memory/write", web::post().to(handlers::skill::memory_write))
+        .route("/api/skill/memory/edit", web::post().to(handlers::skill::memory_edit))
+        .route("/api/skill/memory/delete", web::post().to(handlers::skill::memory_delete))
+        .route("/api/skill/memory/search", web::post().to(handlers::skill::memory_search))
+        .route("/api/skill/notify", web::post().to(handlers::skill::notify))
+        .route("/api/skill/app/submit", web::post().to(handlers::skill::app_submit))
+        .route("/api/skill/app/list", web::post().to(handlers::skill::app_list))
+        .route("/api/skill/app/status", web::post().to(handlers::skill::app_status))
+        .route("/api/skill/app/call", web::post().to(handlers::skill::app_call))
+        .route("/api/skill/app/update", web::post().to(handlers::skill::app_update))
+        .route("/api/skill/app/source", web::post().to(handlers::skill::app_source))
+        .route("/api/skill/app/logs", web::post().to(handlers::skill::app_logs))
+        .route("/api/skill/docs/install", web::get().to(handlers::skill::docs_install))
+        .route("/api/skill/docs/skill", web::get().to(handlers::skill::docs_skill))
+        .route("/api/skill/docs/app", web::get().to(handlers::skill::docs_app))
+        .route("/api/skill/docs/cli", web::get().to(handlers::skill::docs_cli))
+        .route("/api/skill/docs/cli_download", web::get().to(handlers::skill::docs_cli_download))
+        .route("/ai/skill", web::get().to(handlers::skill::docs_install))
+        .route("/ai/skill/INSTALL.md", web::get().to(handlers::skill::docs_install))
+        .route("/ai/skill/SKILL.md", web::get().to(handlers::skill::docs_skill))
+        .route("/ai/skill/cli.py", web::get().to(handlers::skill::docs_cli))
+        .configure(handlers::apps::register)
         .service(
             web::scope("/dav")
                 .wrap(dav_cors)

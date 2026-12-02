@@ -1,0 +1,1163 @@
+use crate::ai::access::AccessScope;
+use crate::apps::hub::AppHub;
+use rquickjs::loader::Resolver;
+use rquickjs::{CatchResultExt, CaughtError, Context, Ctx, Function, Module, Object, Promise, Runtime, Value};
+use serde_json::{json, Map, Value as Json};
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+pub const BF_MODULE: &str = r#"
+const host = globalThis.__bfInvoke;
+function call(op, payload) {
+  const raw = host(op, JSON.stringify(payload === undefined ? {} : payload));
+  let res;
+  try { res = JSON.parse(raw); } catch (e) { throw new Error('主机返回无法解析'); }
+  if (!res.ok) {
+    const err = new Error(res.message || res.code || '执行失败');
+    err.code = res.code || 'E_RUNTIME';
+    throw err;
+  }
+  return res.data;
+}
+class Database {
+  constructor(id) { this.id = id; }
+  exec(sql, params) { return call('sqlite.exec', { id: this.id, sql, params: params || [] }); }
+  query(sql, params) { return call('sqlite.query', { id: this.id, sql, params: params || [] }); }
+  transaction(fn) {
+    this.exec('BEGIN');
+    try { const out = fn(this); this.exec('COMMIT'); return out; }
+    catch (e) { try { this.exec('ROLLBACK'); } catch (_) {} throw e; }
+  }
+  close() { return call('sqlite.close', { id: this.id }); }
+}
+function fsHandle(key) {
+  return {
+    list: (path) => call('fs.list', { key, path: path || '' }).items,
+    stat: (path) => call('fs.stat', { key, path }),
+    read: (path, encoding) => call('fs.read', { key, path, encoding: encoding || 'utf8' }).data,
+    write: (path, data, encoding) => call('fs.write', { key, path, data, encoding: encoding || 'utf8' }).ok,
+    mkdir: (path) => call('fs.mkdir', { key, path }),
+    remove: (path) => call('fs.remove', { key, path }),
+    delete: (path) => call('fs.remove', { key, path }),
+    rename: (path, name) => call('fs.rename', { key, path, name })
+  };
+}
+function fs(key) { return fsHandle(key); }
+fs.list = (key, path) => fsHandle(key).list(path);
+fs.stat = (key, path) => fsHandle(key).stat(path);
+fs.read = (key, path, encoding) => fsHandle(key).read(path, encoding);
+fs.write = (key, path, data, encoding) => fsHandle(key).write(path, data, encoding);
+fs.mkdir = (key, path) => fsHandle(key).mkdir(path);
+fs.remove = (key, path) => fsHandle(key).remove(path);
+fs.delete = (key, path) => fsHandle(key).delete(path);
+fs.rename = (key, path, name) => fsHandle(key).rename(path, name);
+export { fs };
+export const sqlite = {
+  open: (key, path) => new Database(call('sqlite.open', { key, path }).id)
+};
+export const text = {
+  encode: (value) => call('text.encode', { value }),
+  decode: (value) => call('text.decode', { value }),
+  tokenize: (value) => call('text.tokenize', { value })
+};
+export const http = { request: (options) => call('http.request', options || {}) };
+export const hash = { file: (key, path, algorithm) => call('hash.file', { key, path, algorithm: algorithm || 'sha256' }) };
+export const notify = { send: (message) => call('notify.send', message || {}) };
+export const push = { send: (data) => call('push.send', { data }) };
+export const log = {
+  debug: (message) => call('log.write', { level: 'debug', message: String(message) }),
+  info: (message) => call('log.write', { level: 'info', message: String(message) }),
+  warn: (message) => call('log.write', { level: 'warn', message: String(message) }),
+  error: (message) => call('log.write', { level: 'error', message: String(message) })
+};
+export const channel = {
+  on: (name, handler) => {
+    globalThis.__bfHandlers = globalThis.__bfHandlers || {};
+    globalThis.__bfHandlers[name] = (data, from) => {
+      globalThis.__bfChannel = name;
+      return handler(data, from);
+    };
+  },
+  send: (peer, data, name) => call('channel.send', { peer, name: name || globalThis.__bfChannel || '', data }),
+  broadcast: (name, data, except) => call('channel.broadcast', { name, data, except }),
+  peers: (name) => call('channel.peers', { name })
+};
+export const background = {
+  call: (name, payload) => call('background.call', { name, payload }),
+  submit: (name, payload) => call('background.submit', { name, payload }),
+  status: (jobId) => call('background.status', { job_id: jobId }),
+  cancel: (jobId) => call('background.cancel', { job_id: jobId })
+};
+export const config = { get: (key) => call('config.get', { key }) };
+export const ws = {
+  open: (url, options) => call('ws.open', Object.assign({ url }, options || {})).id,
+  on: (id, event, handler) => {
+    globalThis.__bfHandlers = globalThis.__bfHandlers || {};
+    globalThis.__bfHandlers['ws:' + id + ':' + event] = handler;
+  },
+  start: (id) => call('ws.start', { id }),
+  send: (id, text) => call('ws.send', { id, text }),
+  close: (id) => call('ws.close', { id })
+};
+export function fileRef(key, path, options) {
+  return { __bfFile: Object.assign({ key, path }, options || {}) };
+}
+export function uploadRef(key, path, options) {
+  return { __bfUpload: Object.assign({ key, path }, options || {}) };
+}
+export default { fs, sqlite, text, http, hash, notify, push, log, channel, background, config, ws, fileRef, uploadRef };
+"#;
+
+const JS_HELPERS: &str = r#"
+globalThis.__bfJson = function (value) {
+  try { return JSON.stringify(value === undefined ? null : value); }
+  catch (e) { return 'null'; }
+};
+globalThis.__bfRun = async function (mod, name, payloadJson) {
+  const fn = mod ? mod[name] : undefined;
+  if (typeof fn !== 'function') {
+    const err = new Error('方法不存在: ' + name);
+    err.code = 'E_METHOD';
+    throw err;
+  }
+  const payload = payloadJson ? JSON.parse(payloadJson) : {};
+  return await fn(payload);
+};
+globalThis.__bfDispatch = function (event, from, dataJson) {
+  const handlers = globalThis.__bfHandlers || {};
+  const fn = handlers[event];
+  if (typeof fn !== 'function') return false;
+  const data = dataJson ? JSON.parse(dataJson) : null;
+  fn(data, from);
+  return true;
+};
+"#;
+
+#[derive(Debug, Clone)]
+pub struct RunError {
+    pub code: String,
+    pub message: String,
+    pub stack: String,
+}
+
+impl RunError {
+    pub fn new(code: &str, message: &str) -> Self {
+        RunError {
+            code: code.to_string(),
+            message: message.to_string(),
+            stack: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct HostError {
+    pub code: String,
+    pub message: String,
+}
+
+impl HostError {
+    fn new(code: &str, message: impl Into<String>) -> Self {
+        HostError {
+            code: code.to_string(),
+            message: message.into(),
+        }
+    }
+}
+
+pub struct ExecCtx {
+    pub app_id: String,
+    pub user_id: String,
+    pub hub: Arc<AppHub>,
+    pub dirs: HashMap<String, PathBuf>,
+    pub source: String,
+    pub source_name: Option<String>,
+    pub notify_allowed: bool,
+    pub sqlite: Mutex<HashMap<String, rusqlite::Connection>>,
+    pub dev: bool,
+}
+
+fn now_millis() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+fn normalize_relative(value: &str) -> Result<String, HostError> {
+    AccessScope::normalize_rel(value).map_err(|e| HostError::new("E_PATH", e))
+}
+
+fn dir_size(path: &Path) -> i64 {
+    let mut total = 0i64;
+    let mut stack = vec![path.to_path_buf()];
+    while let Some(current) = stack.pop() {
+        if let Ok(entries) = std::fs::read_dir(&current) {
+            for entry in entries.flatten() {
+                let meta = match entry.metadata() {
+                    Ok(m) => m,
+                    Err(_) => continue,
+                };
+                if meta.is_dir() {
+                    stack.push(entry.path());
+                } else {
+                    total += meta.len() as i64;
+                }
+            }
+        }
+    }
+    total
+}
+
+fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        if entry.metadata()?.is_dir() {
+            copy_dir(&entry.path(), &target)?;
+        } else {
+            std::fs::copy(entry.path(), &target)?;
+        }
+    }
+    Ok(())
+}
+
+impl ExecCtx {
+    fn record_activity(&self, action: &str, path: Option<&str>) {
+        let _ = self.hub.models.activity_model.insert(
+            &self.user_id,
+            None,
+            Some(&self.app_id),
+            action,
+            path,
+            "success",
+            None,
+        );
+    }
+
+    fn dir_base(&self, key: &str) -> Result<PathBuf, HostError> {
+        match self.dirs.get(key) {
+            Some(path) => {
+                if !path.is_dir() {
+                    return Err(HostError::new("E_DIR", format!("目录不存在：{}", key)));
+                }
+                Ok(path.clone())
+            }
+            None => Err(HostError::new("E_DIR", format!("数据目录未绑定：{}", key))),
+        }
+    }
+
+    fn resolve(&self, key: &str, relative: &str) -> Result<(PathBuf, PathBuf), HostError> {
+        let base = self.dir_base(key)?;
+        let norm = normalize_relative(relative)?;
+        let abs = if norm.is_empty() { base.clone() } else { base.join(&norm) };
+        let base_canon = std::fs::canonicalize(&base).map_err(|_| HostError::new("E_DIR", "目录不存在"))?;
+        let target_canon = if abs.exists() {
+            std::fs::canonicalize(&abs).map_err(|_| HostError::new("E_PATH", "路径不存在"))?
+        } else {
+            match abs.parent() {
+                Some(parent) => match std::fs::canonicalize(parent) {
+                    Ok(parent_canon) => parent_canon.join(abs.file_name().unwrap_or_default()),
+                    Err(_) => base_canon.join(&norm),
+                },
+                None => base_canon.clone(),
+            }
+        };
+        if !target_canon.starts_with(&base_canon) {
+            return Err(HostError::new("E_PATH", "越界路径"));
+        }
+        Ok((base, abs))
+    }
+
+    fn invoke(&self, op: &str, payload: &Json) -> Result<Json, HostError> {
+        match op {
+            "fs.list" => self.op_fs_list(payload),
+            "fs.stat" => self.op_fs_stat(payload),
+            "fs.read" => self.op_fs_read(payload),
+            "fs.write" => self.op_fs_write(payload),
+            "fs.mkdir" => self.op_fs_mkdir(payload),
+            "fs.remove" => self.op_fs_remove(payload),
+            "fs.rename" => self.op_fs_rename(payload),
+            "sqlite.open" => self.op_sqlite_open(payload),
+            "sqlite.exec" => self.op_sqlite_exec(payload),
+            "sqlite.query" => self.op_sqlite_query(payload),
+            "sqlite.close" => self.op_sqlite_close(payload),
+            "text.encode" => self.op_text_encode(payload),
+            "text.decode" => self.op_text_decode(payload),
+            "text.tokenize" => self.op_text_tokenize(payload),
+            "hash.file" => self.op_hash_file(payload),
+            "http.request" => self.op_http(payload),
+            "notify.send" => self.op_notify(payload),
+            "push.send" => self.op_push(payload),
+            "log.write" => self.op_log(payload),
+            "channel.send" => self.op_channel_send(payload),
+            "channel.broadcast" => self.op_channel_broadcast(payload),
+            "channel.peers" => self.op_channel_peers(payload),
+            "background.call" => self.op_background_call(payload),
+            "background.submit" => self.op_background_submit(payload),
+            "background.status" => self.op_background_status(payload),
+            "background.cancel" => self.op_background_cancel(payload),
+            "ws.open" => self.op_ws_open(payload),
+            "ws.start" => self.op_ws_start(payload),
+            "ws.send" => self.op_ws_send(payload),
+            "ws.close" => self.op_ws_close(payload),
+            "config.get" => self.op_config_get(payload),
+            _ => Err(HostError::new("E_OP", format!("未定义的操作：{}", op))),
+        }
+    }
+
+    fn key_of(payload: &Json) -> Result<&str, HostError> {
+        payload
+            .get("key")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| HostError::new("E_DIR", "缺少目录 key"))
+    }
+
+    fn op_fs_list(&self, payload: &Json) -> Result<Json, HostError> {
+        let key = Self::key_of(payload)?;
+        let rel = payload.get("path").and_then(|v| v.as_str()).unwrap_or("");
+        let (base, abs) = self.resolve(key, rel)?;
+        if !abs.is_dir() {
+            return Err(HostError::new("E_NOTDIR", "不是目录"));
+        }
+        let mut items = Vec::new();
+        let entries = std::fs::read_dir(&abs).map_err(|e| HostError::new("E_IO", e.to_string()))?;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = match path.file_name().and_then(|n| n.to_str()) {
+                Some(n) => n.to_string(),
+                None => continue,
+            };
+            let meta = match entry.metadata() {
+                Ok(m) => m,
+                Err(_) => continue,
+            };
+            let rel_path = path
+                .strip_prefix(&base)
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_else(|_| name.clone());
+            items.push(json!({
+                "name": name,
+                "path": rel_path,
+                "type": if meta.is_dir() { "dir" } else { "file" },
+                "size": meta.len(),
+                "mtime": meta.modified().ok()
+                    .map(|t| chrono::DateTime::<chrono::Local>::from(t).format("%Y-%m-%d %H:%M:%S").to_string())
+                    .unwrap_or_default(),
+            }));
+        }
+        items.sort_by(|a, b| {
+            let a_dir = a.get("type").and_then(|v| v.as_str()) == Some("dir");
+            let b_dir = b.get("type").and_then(|v| v.as_str()) == Some("dir");
+            b_dir.cmp(&a_dir).then_with(|| {
+                a.get("name").and_then(|v| v.as_str()).unwrap_or("")
+                    .cmp(b.get("name").and_then(|v| v.as_str()).unwrap_or(""))
+            })
+        });
+        Ok(json!({ "items": items }))
+    }
+
+    fn op_fs_stat(&self, payload: &Json) -> Result<Json, HostError> {
+        let key = Self::key_of(payload)?;
+        let rel = payload.get("path").and_then(|v| v.as_str()).unwrap_or("");
+        let (base, abs) = self.resolve(key, rel)?;
+        let meta = std::fs::metadata(&abs).map_err(|_| HostError::new("E_NOTFOUND", "路径不存在"))?;
+        let name = abs.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
+        let rel_path = abs
+            .strip_prefix(&base)
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_default();
+        Ok(json!({
+            "name": name,
+            "path": rel_path,
+            "type": if meta.is_dir() { "dir" } else { "file" },
+            "size": meta.len(),
+            "mtime": meta.modified().ok()
+                .map(|t| chrono::DateTime::<chrono::Local>::from(t).format("%Y-%m-%d %H:%M:%S").to_string())
+                .unwrap_or_default(),
+        }))
+    }
+
+    fn op_fs_read(&self, payload: &Json) -> Result<Json, HostError> {
+        let key = Self::key_of(payload)?;
+        let rel = payload.get("path").and_then(|v| v.as_str()).unwrap_or("");
+        let encoding = payload.get("encoding").and_then(|v| v.as_str()).unwrap_or("utf8");
+        let (_, abs) = self.resolve(key, rel)?;
+        let bytes = std::fs::read(&abs).map_err(|e| HostError::new("E_IO", e.to_string()))?;
+        use base64::Engine;
+        let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
+        self.record_activity("download", Some(rel));
+        if encoding == "base64" {
+            Ok(json!({ "data": encoded }))
+        } else {
+            Ok(json!({ "data": String::from_utf8_lossy(&bytes).to_string() }))
+        }
+    }
+
+    fn op_fs_write(&self, payload: &Json) -> Result<Json, HostError> {
+        let key = Self::key_of(payload)?;
+        let rel = payload.get("path").and_then(|v| v.as_str()).unwrap_or("");
+        let encoding = payload.get("encoding").and_then(|v| v.as_str()).unwrap_or("utf8");
+        let data = payload.get("data").and_then(|v| v.as_str()).unwrap_or("");
+        let (_, abs) = self.resolve(key, rel)?;
+        if let Some(parent) = abs.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| HostError::new("E_IO", e.to_string()))?;
+        }
+        let bytes = if encoding == "base64" {
+            use base64::Engine;
+            base64::engine::general_purpose::STANDARD
+                .decode(data.as_bytes())
+                .map_err(|_| HostError::new("E_DATA", "base64 解码失败"))?
+        } else {
+            data.as_bytes().to_vec()
+        };
+        std::fs::write(&abs, bytes).map_err(|e| HostError::new("E_IO", e.to_string()))?;
+        self.record_activity("upload", Some(rel));
+        Ok(json!({ "ok": true }))
+    }
+
+    fn op_fs_mkdir(&self, payload: &Json) -> Result<Json, HostError> {
+        let key = Self::key_of(payload)?;
+        let rel = payload.get("path").and_then(|v| v.as_str()).unwrap_or("");
+        let (_, abs) = self.resolve(key, rel)?;
+        std::fs::create_dir_all(&abs).map_err(|e| HostError::new("E_IO", e.to_string()))?;
+        self.record_activity("upload", Some(rel));
+        Ok(json!({ "ok": true }))
+    }
+
+    fn op_fs_remove(&self, payload: &Json) -> Result<Json, HostError> {
+        let key = Self::key_of(payload)?;
+        let rel = payload.get("path").and_then(|v| v.as_str()).unwrap_or("");
+        let normalized = normalize_relative(rel)?;
+        if normalized.is_empty() {
+            return Err(HostError::new("E_PATH", "不能删除数据目录根"));
+        }
+        let (_, abs) = self.resolve(key, rel)?;
+        let is_dir = abs.is_dir();
+        let size = if is_dir { dir_size(&abs) } else { abs.metadata().map(|m| m.len() as i64).unwrap_or(0) };
+        let recycle = self
+            .hub
+            .models
+            .user_model
+            .get_recycle_bin_path(&self.user_id)
+            .ok()
+            .flatten();
+        if let Some(rb_path) = recycle {
+            let record_id = uuid::Uuid::new_v4().to_string();
+            let dest = Path::new(&rb_path).join(&record_id);
+            std::fs::create_dir_all(&dest).map_err(|e| HostError::new("E_IO", e.to_string()))?;
+            let name = abs.file_name().and_then(|n| n.to_str()).unwrap_or("file").to_string();
+            let moved = std::fs::rename(&abs, dest.join(&name))
+                .or_else(|_| {
+                    if is_dir { copy_dir(&abs, &dest.join(&name)) } else { std::fs::copy(&abs, dest.join(&name)).map(|_| ()) }
+                });
+            if moved.is_err() {
+                return Err(HostError::new("E_IO", "移入回收站失败"));
+            }
+            if is_dir {
+                let _ = std::fs::remove_dir_all(&abs);
+            } else {
+                let _ = std::fs::remove_file(&abs);
+            }
+            let model = crate::models::RecycleBinModel::new(&self.hub.models.pool);
+            let original = normalized;
+            model
+                .insert(&record_id, &self.user_id, &original, &name, is_dir, size)
+                .map_err(|e| HostError::new("E_IO", e))?;
+            self.hub.log(&self.app_id, &self.user_id, self.source.as_str(), self.source_name.as_deref(), "info", &format!("删除 {}（已移入回收站）", original), None, None);
+            self.record_activity("delete", Some(rel));
+            return Ok(json!({ "ok": true, "recycled": true }));
+        }
+        if is_dir {
+            std::fs::remove_dir_all(&abs).map_err(|e| HostError::new("E_IO", e.to_string()))?;
+        } else {
+            std::fs::remove_file(&abs).map_err(|e| HostError::new("E_IO", e.to_string()))?;
+        }
+        self.record_activity("delete", Some(rel));
+        Ok(json!({ "ok": true }))
+    }
+
+    fn op_fs_rename(&self, payload: &Json) -> Result<Json, HostError> {
+        let key = Self::key_of(payload)?;
+        let rel = payload.get("path").and_then(|v| v.as_str()).unwrap_or("");
+        let name = payload.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
+        if name.is_empty() || name.contains('/') || name.contains('\\') || name == "." || name == ".." {
+            return Err(HostError::new("E_NAME", "名称非法"));
+        }
+        let (_, abs) = self.resolve(key, rel)?;
+        let target = abs.parent().ok_or_else(|| HostError::new("E_PATH", "路径非法"))?.join(name);
+        std::fs::rename(&abs, &target).map_err(|e| HostError::new("E_IO", e.to_string()))?;
+        self.record_activity("rename", Some(rel));
+        Ok(json!({ "ok": true }))
+    }
+
+    fn op_sqlite_open(&self, payload: &Json) -> Result<Json, HostError> {
+        let key = Self::key_of(payload)?;
+        let rel = payload.get("path").and_then(|v| v.as_str()).unwrap_or("app.db");
+        let (_, abs) = self.resolve(key, rel)?;
+        if let Some(parent) = abs.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| HostError::new("E_IO", e.to_string()))?;
+        }
+        let conn = rusqlite::Connection::open(&abs).map_err(|e| HostError::new("E_SQLITE", e.to_string()))?;
+        let _ = conn.busy_timeout(Duration::from_secs(5));
+        let id = uuid::Uuid::new_v4().to_string();
+        let mut guard = self.sqlite.lock().unwrap_or_else(|e| e.into_inner());
+        guard.insert(id.clone(), conn);
+        Ok(json!({ "id": id }))
+    }
+
+    fn with_conn<T>(&self, payload: &Json, f: impl FnOnce(&rusqlite::Connection) -> Result<T, HostError>) -> Result<T, HostError> {
+        let id = payload.get("id").and_then(|v| v.as_str()).unwrap_or("");
+        let guard = self.sqlite.lock().unwrap_or_else(|e| e.into_inner());
+        let conn = guard.get(id).ok_or_else(|| HostError::new("E_SQLITE", "数据库连接不存在"))?;
+        f(conn)
+    }
+
+    fn op_sqlite_exec(&self, payload: &Json) -> Result<Json, HostError> {
+        let sql = payload.get("sql").and_then(|v| v.as_str()).unwrap_or("");
+        let params = json_params(payload.get("params"));
+        let changes = self.with_conn(payload, |conn| {
+            conn.execute(sql, rusqlite::params_from_iter(params.iter()))
+                .map(|n| n as i64)
+                .map_err(|e| HostError::new("E_SQLITE", e.to_string()))
+        })?;
+        Ok(json!({ "changes": changes }))
+    }
+
+    fn op_sqlite_query(&self, payload: &Json) -> Result<Json, HostError> {
+        let sql = payload.get("sql").and_then(|v| v.as_str()).unwrap_or("");
+        let params = json_params(payload.get("params"));
+        let rows = self.with_conn(payload, |conn| {
+            let mut stmt = conn.prepare(sql).map_err(|e| HostError::new("E_SQLITE", e.to_string()))?;
+            let columns: Vec<String> = stmt
+                .column_names()
+                .iter()
+                .map(|c| c.to_string())
+                .collect();
+            let mut rows = stmt
+                .query(rusqlite::params_from_iter(params.iter()))
+                .map_err(|e| HostError::new("E_SQLITE", e.to_string()))?;
+            let mut out: Vec<Json> = Vec::new();
+            loop {
+                match rows.next() {
+                    Ok(Some(row)) => {
+                        let mut obj = Map::new();
+                        for (index, name) in columns.iter().enumerate() {
+                            let value = row.get::<_, rusqlite::types::Value>(index)
+                                .map_err(|e| HostError::new("E_SQLITE", e.to_string()))?;
+                            obj.insert(name.clone(), sql_value_to_json(value));
+                        }
+                        out.push(Json::Object(obj));
+                    }
+                    Ok(None) => break,
+                    Err(e) => return Err(HostError::new("E_SQLITE", e.to_string())),
+                }
+            }
+            Ok(out)
+        })?;
+        Ok(json!({ "rows": rows }))
+    }
+
+    fn op_sqlite_close(&self, payload: &Json) -> Result<Json, HostError> {
+        let id = payload.get("id").and_then(|v| v.as_str()).unwrap_or("");
+        let mut guard = self.sqlite.lock().unwrap_or_else(|e| e.into_inner());
+        guard.remove(id);
+        Ok(json!({ "ok": true }))
+    }
+
+    fn op_text_encode(&self, payload: &Json) -> Result<Json, HostError> {
+        use base64::Engine;
+        let value = payload.get("value").and_then(|v| v.as_str()).unwrap_or("");
+        Ok(json!({ "data": base64::engine::general_purpose::STANDARD.encode(value.as_bytes()) }))
+    }
+
+    fn op_text_decode(&self, payload: &Json) -> Result<Json, HostError> {
+        use base64::Engine;
+        let value = payload.get("value").and_then(|v| v.as_str()).unwrap_or("");
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(value.as_bytes())
+            .map_err(|_| HostError::new("E_DATA", "base64 解码失败"))?;
+        Ok(json!({ "data": String::from_utf8_lossy(&bytes).to_string() }))
+    }
+
+    fn op_text_tokenize(&self, payload: &Json) -> Result<Json, HostError> {
+        let value = payload.get("value").and_then(|v| v.as_str()).unwrap_or("");
+        let jieba = jieba_rs::Jieba::new();
+        let words: Vec<String> = jieba
+            .cut(value, false)
+            .into_iter()
+            .filter(|w| !w.trim().is_empty())
+            .map(|w| w.to_string())
+            .collect();
+        Ok(json!({ "words": words }))
+    }
+
+    fn op_hash_file(&self, payload: &Json) -> Result<Json, HostError> {
+        let key = Self::key_of(payload)?;
+        let rel = payload.get("path").and_then(|v| v.as_str()).unwrap_or("");
+        let algorithm = payload.get("algorithm").and_then(|v| v.as_str()).unwrap_or("sha256");
+        if algorithm != "sha256" {
+            return Err(HostError::new("E_PARAM", "仅支持 sha256"));
+        }
+        let (_, abs) = self.resolve(key, rel)?;
+        let meta = std::fs::metadata(&abs).map_err(|e| HostError::new("E_IO", e.to_string()))?;
+        if !meta.is_file() {
+            return Err(HostError::new("E_NOTFILE", "不是文件"));
+        }
+        let mut file = std::fs::File::open(&abs).map_err(|e| HostError::new("E_IO", e.to_string()))?;
+        let mut hasher = Sha256::new();
+        let mut buffer = vec![0u8; 1024 * 1024];
+        loop {
+            let read = file.read(&mut buffer).map_err(|e| HostError::new("E_IO", e.to_string()))?;
+            if read == 0 {
+                break;
+            }
+            hasher.update(&buffer[..read]);
+        }
+        Ok(json!({
+            "hash": hex::encode(hasher.finalize()),
+            "size": meta.len(),
+            "algorithm": algorithm
+        }))
+    }
+
+
+    fn op_http(&self, payload: &Json) -> Result<Json, HostError> {
+        let url = payload.get("url").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+        if !(url.starts_with("http://") || url.starts_with("https://")) {
+            return Err(HostError::new("E_URL", "只支持 http/https"));
+        }
+        let method = payload.get("method").and_then(|v| v.as_str()).unwrap_or("GET").to_uppercase();
+        let client = reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(15))
+            .build()
+            .map_err(|e| HostError::new("E_HTTP", e.to_string()))?;
+        let mut request = match method.as_str() {
+            "POST" => client.post(&url),
+            "PUT" => client.put(&url),
+            "DELETE" => client.delete(&url),
+            "PATCH" => client.patch(&url),
+            _ => client.get(&url),
+        };
+        if let Some(headers) = payload.get("headers").and_then(|v| v.as_object()) {
+            for (name, value) in headers {
+                if let Some(text) = value.as_str() {
+                    if let Ok(header_name) = name.parse::<reqwest::header::HeaderName>() {
+                        if let Ok(header_value) = reqwest::header::HeaderValue::from_str(text) {
+                            request = request.header(header_name, header_value);
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(body) = payload.get("body") {
+            let text = match body {
+                Json::String(s) => s.clone(),
+                other => other.to_string(),
+            };
+            request = request.body(text);
+        }
+        let response = request.send().map_err(|e| HostError::new("E_HTTP", e.to_string()))?;
+        let status = response.status().as_u16();
+        let headers: Map<String, Json> = response
+            .headers()
+            .iter()
+            .map(|(k, v)| (k.to_string(), Json::String(v.to_str().unwrap_or("").to_string())))
+            .collect();
+        let body = response.text().unwrap_or_default();
+        Ok(json!({ "status": status, "headers": headers, "body": body }))
+    }
+
+    fn op_notify(&self, payload: &Json) -> Result<Json, HostError> {
+        if !self.notify_allowed {
+            return Err(HostError::new("E_PERM", "应用未声明 notify 权限"));
+        }
+        let title = payload.get("title").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+        if title.is_empty() {
+            return Err(HostError::new("E_PARAM", "title 必填"));
+        }
+        let body = payload.get("body").and_then(|v| v.as_str()).unwrap_or("");
+        let level = match payload.get("level").and_then(|v| v.as_str()) {
+            Some("warn") => "warn",
+            Some("error") => "error",
+            _ => "info",
+        };
+        let app_name = crate::apps::registry::load(&self.app_id)
+            .map(|r| r.manifest.name)
+            .unwrap_or_else(|| self.app_id.clone());
+        let id = self
+            .hub
+            .notify_app(
+                &self.app_id,
+                &self.user_id,
+                &app_name,
+                level,
+                &title,
+                body,
+                if self.dev { Some(format!("/ai/dev/{}", self.app_id)) } else { None },
+            )
+            .map_err(|e| HostError::new("E_NOTIFY", e))?;
+        self.record_activity("notify", None);
+        Ok(json!({ "id": id }))
+    }
+
+    fn op_push(&self, payload: &Json) -> Result<Json, HostError> {
+        let data = payload.get("data").cloned().unwrap_or(Json::Null);
+        self.hub.observe_background_push(&self.app_id, &self.user_id, &data);
+        let room_app = if self.dev { format!("dev:{}", self.app_id) } else { self.app_id.clone() };
+        self.hub.rooms.broadcast_app(&room_app, &self.user_id, &data);
+        Ok(json!({ "ok": true }))
+    }
+
+    fn op_log(&self, payload: &Json) -> Result<Json, HostError> {
+        let level = match payload.get("level").and_then(|v| v.as_str()) {
+            Some("debug") => "debug",
+            Some("warn") => "warn",
+            Some("error") => "error",
+            _ => "info",
+        };
+        let message = payload.get("message").and_then(|v| v.as_str()).unwrap_or("");
+        self.hub.log(
+            &self.app_id,
+            &self.user_id,
+            &self.source,
+            self.source_name.as_deref(),
+            level,
+            message,
+            None,
+            None,
+        );
+        Ok(json!({ "ok": true }))
+    }
+
+    fn op_channel_send(&self, payload: &Json) -> Result<Json, HostError> {
+        let peer = payload.get("peer").and_then(|v| v.as_str()).unwrap_or("");
+        let channel = payload.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        let data = payload.get("data").cloned().unwrap_or(Json::Null);
+        let room_app = if self.dev { format!("dev:{}", self.app_id) } else { self.app_id.clone() };
+        let sent = self
+            .hub
+            .rooms
+            .send_peer(&room_app, &self.user_id, channel, peer, &data);
+        Ok(json!({ "sent": sent }))
+    }
+
+    fn op_channel_broadcast(&self, payload: &Json) -> Result<Json, HostError> {
+        let channel = payload.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        let except = payload.get("except").and_then(|v| v.as_str());
+        let data = payload.get("data").cloned().unwrap_or(Json::Null);
+        let room_app = if self.dev { format!("dev:{}", self.app_id) } else { self.app_id.clone() };
+        self.hub
+            .rooms
+            .broadcast_except(&room_app, &self.user_id, channel, &data, except);
+        Ok(json!({ "ok": true }))
+    }
+
+    fn op_channel_peers(&self, payload: &Json) -> Result<Json, HostError> {
+        let channel = payload.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        let room_app = if self.dev { format!("dev:{}", self.app_id) } else { self.app_id.clone() };
+        let peers = self.hub.rooms.peers_of(&room_app, channel);
+        Ok(json!({ "peers": peers }))
+    }
+
+    fn op_background_call(&self, payload: &Json) -> Result<Json, HostError> {
+        if self.source.starts_with("background") {
+            return Err(HostError::new("E_BACKGROUND", "后台脚本不能调用自身"));
+        }
+        let name = payload.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        if name.is_empty() {
+            return Err(HostError::new("E_PARAM", "name 必填"));
+        }
+        let argument = payload.get("payload").cloned().unwrap_or(Json::Null);
+        let result = if self.dev {
+            self.hub.dev_background_call(&self.app_id, &self.user_id, name, argument)
+        } else {
+            self.hub.background_call(&self.app_id, &self.user_id, name, argument)
+        };
+        result.map_err(|e| HostError::new(&e.code, e.message))
+    }
+
+    fn op_background_submit(&self, payload: &Json) -> Result<Json, HostError> {
+        let name = payload.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        if name.is_empty() {
+            return Err(HostError::new("E_PARAM", "name 必填"));
+        }
+        let argument = payload.get("payload").cloned().unwrap_or(Json::Null);
+        let result = if self.dev {
+            self.hub.dev_background_submit(&self.app_id, &self.user_id, name, argument)
+        } else {
+            self.hub.background_submit(&self.app_id, &self.user_id, name, argument)
+        };
+        result.map_err(|e| HostError::new(&e.code, e.message))
+    }
+
+    fn op_background_status(&self, payload: &Json) -> Result<Json, HostError> {
+        let job_id = payload.get("job_id").and_then(|v| v.as_str()).unwrap_or("");
+        if job_id.is_empty() {
+            return Err(HostError::new("E_PARAM", "job_id 必填"));
+        }
+        self.hub
+            .background_status(&self.app_id, &self.user_id, job_id)
+            .map_err(|e| HostError::new(&e.code, e.message))
+    }
+
+    fn op_background_cancel(&self, payload: &Json) -> Result<Json, HostError> {
+        let job_id = payload.get("job_id").and_then(|v| v.as_str()).unwrap_or("");
+        if job_id.is_empty() {
+            return Err(HostError::new("E_PARAM", "job_id 必填"));
+        }
+        self.hub
+            .background_cancel(&self.app_id, &self.user_id, job_id)
+            .map_err(|e| HostError::new(&e.code, e.message))
+    }
+
+    fn op_ws_open(&self, payload: &Json) -> Result<Json, HostError> {
+        if !self.source.starts_with("background") {
+            return Err(HostError::new("E_PERM", "只有后台脚本可以创建外部 WebSocket"));
+        }
+        let url = payload.get("url").and_then(|v| v.as_str()).unwrap_or("").trim();
+        if url.is_empty() {
+            return Err(HostError::new("E_PARAM", "url 必填"));
+        }
+        let headers = match payload.get("headers").and_then(|v| v.as_object()) {
+            Some(items) => items
+                .iter()
+                .filter_map(|(name, value)| value.as_str().map(|text| (name.clone(), text.to_string())))
+                .collect(),
+            None => Vec::new(),
+        };
+        let reconnect = payload.get("reconnect").and_then(|v| v.as_bool()).unwrap_or(true);
+        let reconnect_delay_ms = payload
+            .get("reconnectDelayMs")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(3000);
+        let id = self
+            .hub
+            .ws_open(
+                &self.app_id,
+                &self.user_id,
+                self.dev,
+                url,
+                headers,
+                reconnect,
+                reconnect_delay_ms,
+            )
+            .map_err(|e| HostError::new(&e.code, e.message))?;
+        Ok(json!({ "id": id }))
+    }
+
+    fn op_ws_start(&self, payload: &Json) -> Result<Json, HostError> {
+        if !self.source.starts_with("background") {
+            return Err(HostError::new("E_PERM", "只有后台脚本可以启动外部 WebSocket"));
+        }
+        let id = payload.get("id").and_then(|v| v.as_str()).unwrap_or("");
+        if id.is_empty() {
+            return Err(HostError::new("E_PARAM", "id 必填"));
+        }
+        self.hub
+            .ws_start(&self.app_id, &self.user_id, id)
+            .map_err(|e| HostError::new(&e.code, e.message))?;
+        Ok(json!({ "ok": true }))
+    }
+
+    fn op_ws_send(&self, payload: &Json) -> Result<Json, HostError> {
+        if !self.source.starts_with("background") {
+            return Err(HostError::new("E_PERM", "只有后台脚本可以发送外部 WebSocket 消息"));
+        }
+        let id = payload.get("id").and_then(|v| v.as_str()).unwrap_or("");
+        let text = payload.get("text").and_then(|v| v.as_str()).unwrap_or("");
+        if id.is_empty() {
+            return Err(HostError::new("E_PARAM", "id 必填"));
+        }
+        self.hub
+            .ws_send(&self.app_id, &self.user_id, id, text)
+            .map_err(|e| HostError::new(&e.code, e.message))?;
+        Ok(json!({ "ok": true }))
+    }
+
+    fn op_ws_close(&self, payload: &Json) -> Result<Json, HostError> {
+        if !self.source.starts_with("background") {
+            return Err(HostError::new("E_PERM", "只有后台脚本可以关闭外部 WebSocket"));
+        }
+        let id = payload.get("id").and_then(|v| v.as_str()).unwrap_or("");
+        if id.is_empty() {
+            return Err(HostError::new("E_PARAM", "id 必填"));
+        }
+        self.hub
+            .ws_close(&self.app_id, &self.user_id, id)
+            .map_err(|e| HostError::new(&e.code, e.message))?;
+        Ok(json!({ "ok": true }))
+    }
+
+    fn op_config_get(&self, payload: &Json) -> Result<Json, HostError> {
+        let key = payload.get("key").and_then(|v| v.as_str()).unwrap_or("");
+        if key != "fulltext_search_enabled" {
+            return Err(HostError::new("E_PERM", "该配置不允许读取"));
+        }
+        let value = self
+            .hub
+            .models
+            .sys_config
+            .get_config(key)
+            .map_err(|e| HostError::new("E_DATA", e))?
+            .unwrap_or_else(|| "true".to_string());
+        Ok(json!({ "key": key, "value": value == "true" }))
+    }
+}
+
+fn json_params(params: Option<&Json>) -> Vec<rusqlite::types::Value> {
+    match params.and_then(|v| v.as_array()) {
+        Some(items) => items.iter().map(json_to_sql_value).collect(),
+        None => Vec::new(),
+    }
+}
+
+fn json_to_sql_value(value: &Json) -> rusqlite::types::Value {
+    match value {
+        Json::Null => rusqlite::types::Value::Null,
+        Json::Bool(b) => rusqlite::types::Value::Integer(if *b { 1 } else { 0 }),
+        Json::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                rusqlite::types::Value::Integer(i)
+            } else {
+                rusqlite::types::Value::Real(n.as_f64().unwrap_or(0.0))
+            }
+        }
+        Json::String(s) => rusqlite::types::Value::Text(s.clone()),
+        other => rusqlite::types::Value::Text(other.to_string()),
+    }
+}
+
+fn sql_value_to_json(value: rusqlite::types::Value) -> Json {
+    use base64::Engine;
+    match value {
+        rusqlite::types::Value::Null => Json::Null,
+        rusqlite::types::Value::Integer(i) => json!(i),
+        rusqlite::types::Value::Real(f) => json!(f),
+        rusqlite::types::Value::Text(s) => Json::String(s),
+        rusqlite::types::Value::Blob(b) => json!(base64::engine::general_purpose::STANDARD.encode(b)),
+    }
+}
+
+struct AppResolver;
+
+impl Resolver for AppResolver {
+    fn resolve<'js>(&mut self, _ctx: &Ctx<'js>, base: &str, name: &str) -> rquickjs::Result<String> {
+        if name == "bf" || name == "appkit" {
+            return Ok("bf".to_string());
+        }
+        let mut parts: Vec<&str> = base.split('/').collect();
+        parts.pop();
+        if name.starts_with("./") || name.starts_with("../") {
+            for segment in name.split('/') {
+                match segment {
+                    "" | "." => {}
+                    ".." => {
+                        parts.pop();
+                    }
+                    other => parts.push(other),
+                }
+            }
+            return Ok(parts.join("/"));
+        }
+        Ok(name.to_string())
+    }
+}
+
+struct AppLoader {
+    dir: PathBuf,
+}
+
+impl rquickjs::loader::Loader for AppLoader {
+    fn load<'js>(&mut self, ctx: &Ctx<'js>, name: &str) -> rquickjs::Result<Module<'js, rquickjs::module::Declared>> {
+        if name == "bf" {
+            return Module::declare(ctx.clone(), "bf", BF_MODULE);
+        }
+        let relative = name.strip_prefix("pkg/").unwrap_or(name);
+        let path = self.dir.join(relative);
+        let source = std::fs::read_to_string(&path)
+            .map_err(|_| rquickjs::Error::new_loading_message(name, "模块文件不存在"))?;
+        Module::declare(ctx.clone(), name, source)
+    }
+}
+
+fn caught_to_run_error(ctx: &Ctx<'_>, error: CaughtError) -> RunError {
+    let _ = ctx;
+    match error {
+        CaughtError::Exception(ex) => {
+            let message = ex.message().unwrap_or_else(|| "脚本异常".to_string());
+            let stack = ex.stack().unwrap_or_default();
+            let code = ex
+                .get::<_, Option<String>>("code")
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| "E_RUNTIME".to_string());
+            RunError { code, message, stack }
+        }
+        CaughtError::Value(value) => {
+            let message = value
+                .as_string()
+                .and_then(|s| s.to_string().ok())
+                .unwrap_or_else(|| "脚本抛出非异常值".to_string());
+            RunError::new("E_RUNTIME", &message)
+        }
+        CaughtError::Error(error) => RunError::new("E_RUNTIME", &error.to_string()),
+    }
+}
+
+pub struct JsSession {
+    rt: Runtime,
+    ctx: Context,
+    deadline: Arc<AtomicU64>,
+    cancel: Arc<AtomicBool>,
+}
+
+impl JsSession {
+    pub fn new(package_dir: &Path, exec: Arc<ExecCtx>, script: &str) -> Result<Self, String> {
+        Self::new_with_cancel(package_dir, exec, script, None)
+    }
+
+    pub fn new_with_cancel(
+        package_dir: &Path,
+        exec: Arc<ExecCtx>,
+        script: &str,
+        cancel: Option<Arc<AtomicBool>>,
+    ) -> Result<Self, String> {
+        let rt = Runtime::new().map_err(|e| e.to_string())?;
+        rt.set_memory_limit(64 * 1024 * 1024);
+        rt.set_max_stack_size(4 * 1024 * 1024);
+        let deadline = Arc::new(AtomicU64::new(u64::MAX));
+        let cancel = cancel.unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
+        let handler_deadline = Arc::clone(&deadline);
+        let handler_cancel = Arc::clone(&cancel);
+        rt.set_interrupt_handler(Some(Box::new(move || {
+            let limit = handler_deadline.load(Ordering::Relaxed);
+            (limit != u64::MAX && now_millis() > limit) || handler_cancel.load(Ordering::Relaxed)
+        })));
+        rt.set_loader(AppResolver, AppLoader {
+            dir: package_dir.to_path_buf(),
+        });
+
+        let exec_for_host = Arc::clone(&exec);
+        let source_path = package_dir.join(script);
+        let module_name = format!("pkg/{}", script);
+        let source = std::fs::read_to_string(&source_path).map_err(|e| format!("{}: {}", script, e))?;
+
+        let ctx = Context::full(&rt).map_err(|e| e.to_string())?;
+        ctx.with(|ctx| -> Result<(), String> {
+            let host = Function::new(ctx.clone(), move |op: String, payload: String| -> String {
+                let payload_json: Json = serde_json::from_str(&payload).unwrap_or(Json::Null);
+                match exec_for_host.invoke(&op, &payload_json) {
+                    Ok(data) => json!({ "ok": true, "data": data }).to_string(),
+                    Err(e) => json!({ "ok": false, "code": e.code, "message": e.message }).to_string(),
+                }
+            })
+            .map_err(|e| e.to_string())?;
+            ctx.globals().set("__bfInvoke", host).map_err(|e| e.to_string())?;
+            ctx.eval::<(), _>(JS_HELPERS).map_err(|e| e.to_string())?;
+            let declared = Module::declare(ctx.clone(), module_name, source).catch(&ctx).map_err(|e| caught_to_run_error(&ctx, e).message)?;
+            let (module, promise) = declared.eval().catch(&ctx).map_err(|e| caught_to_run_error(&ctx, e).message)?;
+            let _: Value = promise.finish().catch(&ctx).map_err(|e| caught_to_run_error(&ctx, e).message)?;
+            let namespace: Object = module.namespace().catch(&ctx).map_err(|e| caught_to_run_error(&ctx, e).message)?;
+            ctx.globals().set("__bfModule", namespace).map_err(|e| e.to_string())?;
+            Ok(())
+        })?;
+
+        Ok(JsSession { rt, ctx, deadline, cancel })
+    }
+
+    fn set_deadline(&self, timeout: Duration) {
+        let limit = now_millis().saturating_add(timeout.as_millis() as u64);
+        self.deadline.store(limit, Ordering::Relaxed);
+    }
+
+    fn clear_deadline(&self) {
+        self.deadline.store(u64::MAX, Ordering::Relaxed);
+    }
+
+    pub fn call(&self, method: &str, payload: Json, timeout: Duration) -> Result<Json, RunError> {
+        self.set_deadline(timeout);
+        let result = self.call_inner(method, payload);
+        self.clear_deadline();
+        result
+    }
+
+    pub fn call_untimed(&self, method: &str, payload: Json) -> Result<Json, RunError> {
+        if self.cancel.load(Ordering::Relaxed) {
+            return Err(RunError::new("E_CANCELLED", "后台任务已取消"));
+        }
+        self.clear_deadline();
+        self.call_inner(method, payload)
+    }
+
+    fn call_inner(&self, method: &str, payload: Json) -> Result<Json, RunError> {
+        self.ctx.with(|ctx| -> Result<Json, RunError> {
+            let run: Function = match ctx.globals().get("__bfRun") {
+                Ok(f) => f,
+                Err(e) => return Err(RunError::new("E_RUNTIME", &e.to_string())),
+            };
+            let module: Value = match ctx.globals().get("__bfModule") {
+                Ok(v) => v,
+                Err(e) => return Err(RunError::new("E_RUNTIME", &e.to_string())),
+            };
+            let payload_json = payload.to_string();
+            let promise: Promise = match run.call((module, method.to_string(), payload_json)) {
+                Ok(p) => p,
+                Err(e) => return Err(RunError::new("E_RUNTIME", &e.to_string())),
+            };
+            let value: Value = match promise.finish().catch(&ctx) {
+                Ok(v) => v,
+                Err(e) => return Err(caught_to_run_error(&ctx, e)),
+            };
+            let stringify: Function = match ctx.globals().get("__bfJson") {
+                Ok(f) => f,
+                Err(e) => return Err(RunError::new("E_RUNTIME", &e.to_string())),
+            };
+            let text: String = match stringify.call((value,)) {
+                Ok(t) => t,
+                Err(e) => return Err(RunError::new("E_RUNTIME", &e.to_string())),
+            };
+            Ok(serde_json::from_str::<Json>(&text).unwrap_or(Json::Null))
+        })
+    }
+
+    pub fn dispatch(&self, event: &str, from: &str, data_json: &str) -> Result<(), RunError> {
+        let code = format!(
+            "globalThis.__bfDispatch({}, {}, {})",
+            serde_json::to_string(event).unwrap_or_else(|_| "\"\"".to_string()),
+            serde_json::to_string(from).unwrap_or_else(|_| "\"\"".to_string()),
+            serde_json::to_string(data_json).unwrap_or_else(|_| "\"\"".to_string()),
+        );
+        self.ctx.with(|ctx| -> Result<(), RunError> {
+            ctx.eval::<Value, _>(code)
+                .catch(&ctx)
+                .map(|_| ())
+                .map_err(|e| caught_to_run_error(&ctx, e))
+        })
+    }
+}
+
+impl Drop for JsSession {
+    fn drop(&mut self) {
+        let _ = &self.rt;
+    }
+}
+
+pub fn run_with_session(
+    package_dir: &Path,
+    exec: Arc<ExecCtx>,
+    script: &str,
+    method: &str,
+    payload: Json,
+    timeout: Duration,
+) -> Result<Json, RunError> {
+    let session = JsSession::new(package_dir, exec, script)
+        .map_err(|e| RunError::new("E_RUNTIME", &e))?;
+    session.call(method, payload, timeout)
+}

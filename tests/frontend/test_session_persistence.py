@@ -11,6 +11,7 @@ from common import (
     FRONTEND_URL,
     DEFAULT_USERNAME, DEFAULT_PASSWORD, DEFAULT_SYSTEM_NAME,
     print_error_log,
+    stop_process_tree,
 )
 from test_utils import VueAgent
 
@@ -105,12 +106,7 @@ def test_session_persistence():
         if pw:
             pw.stop()
         if frontend_proc:
-            frontend_proc.terminate()
-            try:
-                frontend_proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                frontend_proc.kill()
-                frontend_proc.wait()
+            stop_process_tree(frontend_proc)
         if backend_proc:
             backend_proc.terminate()
             try:

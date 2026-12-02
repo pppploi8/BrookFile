@@ -28,29 +28,30 @@ const routes: RouteRecordRaw[] = [
         component: () => import('@/views/categories/Files.vue'),
       },
       {
-        path: 'notes',
-        name: 'Notes',
-        component: () => import('@/views/categories/Notes.vue'),
-      },
-      {
-        path: 'passwords',
-        name: 'Passwords',
-        component: () => import('@/views/categories/Passwords.vue'),
-      },
-      {
-        path: 'ebooks',
-        name: 'Ebooks',
-        component: () => import('@/views/categories/Ebooks.vue'),
-      },
-      {
-        path: 'ai-apps',
-        name: 'AiApps',
+        path: 'apps',
+        name: 'Apps',
         component: () => import('@/views/ai/AiApps.vue'),
       },
       {
-        path: 'ai-apps/:id',
-        name: 'AiAppRunnerEmbedded',
+        path: 'apps/admin',
+        name: 'AppsAdmin',
+        component: () => import('@/views/ai/AiAppsAdmin.vue'),
+      },
+      {
+        path: 'apps/:id/full',
+        name: 'AppRunnerFullscreen',
         component: () => import('@/views/ai/AiAppRunner.vue'),
+        props: { fullscreen: true },
+      },
+      {
+        path: 'apps/:id',
+        name: 'AppRunnerEmbedded',
+        component: () => import('@/views/ai/AiAppRunner.vue'),
+      },
+      {
+        path: 'ai/dev/:id',
+        name: 'AiDevPreview',
+        component: () => import('@/views/ai/AiDevPreview.vue'),
       },
       {
         path: 'notifications',
@@ -66,11 +67,6 @@ const routes: RouteRecordRaw[] = [
         path: 'ai/connections',
         name: 'AiConnections',
         component: () => import('@/views/ai/AiConnections.vue'),
-      },
-      {
-        path: 'ai/admin',
-        name: 'AiAppsAdmin',
-        component: () => import('@/views/ai/AiAppsAdmin.vue'),
       },
       {
         path: 'ai/manage',
@@ -111,15 +107,9 @@ const routes: RouteRecordRaw[] = [
     meta: { public: true },
   },
   {
-    path: '/ebooks/read/:id',
-    name: 'EbookReader',
-    component: () => import('@/views/reader/Reader.vue'),
-    meta: { requiresAuth: true },
-  },
-  {
-    path: '/ai/app/:id',
-    name: 'AiAppRunnerFullscreen',
-    component: () => import('@/views/ai/AiAppRunner.vue'),
+    path: '/ai/dev-full/:id',
+    name: 'AiDevPreviewFullscreen',
+    component: () => import('@/views/ai/AiDevPreview.vue'),
     props: { fullscreen: true },
     meta: { requiresAuth: true },
   },
@@ -128,11 +118,6 @@ const routes: RouteRecordRaw[] = [
     name: 'Authorize',
     component: () => import('@/views/ai/Authorize.vue'),
     meta: { requiresAuth: true },
-  },
-  {
-    path: '/ai/skill',
-    name: 'SkillDoc',
-    component: () => import('@/views/ai/SkillDoc.vue'),
   },
   { path: '/:pathMatch(.*)*', redirect: '/' },
 ]
@@ -158,12 +143,7 @@ router.beforeEach((to) => {
   }
 
   if (to.meta.requiresAuth && !userStore.loggedIn) {
-    return { path: '/login', replace: true }
-  }
-
-  // 电子书模块按需显示：未设置存储目录（未启用）时禁止访问
-  if (to.path.startsWith('/ebooks') && !userStore.user?.ebook_enabled) {
-    return { path: '/', replace: true }
+    return { path: '/login', query: { redirect: to.fullPath }, replace: true }
   }
 
   if (to.meta.requiresNoLogin && userStore.loggedIn) {

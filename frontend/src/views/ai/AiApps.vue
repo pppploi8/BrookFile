@@ -1,9 +1,7 @@
 <template>
   <div class="apps-page">
     <div v-if="items.length === 0" class="apps-empty">
-      <el-empty :description="t('aiOpen.appsEmpty')">
-        <el-button type="primary" @click="router.push('/ai/guide')">{{ t('aiOpen.guide') }}</el-button>
-      </el-empty>
+      <el-empty :description="t('aiOpen.appsEmpty')" />
     </div>
     <div v-else class="apps-grid">
       <div
@@ -21,8 +19,8 @@
         @drop.prevent="onDrop(index)"
       >
         <div class="card-top">
-          <div class="card-icon" :style="{ background: item.app.accent }">{{ item.app.name.charAt(0) }}</div>
-          <div class="card-name">{{ item.app.name }}</div>
+          <AppIcon :app="item.app" :size="38" />
+          <div class="card-name">{{ appDisplayName(item.app) }}</div>
           <span
             class="drag-handle"
             draggable="true"
@@ -33,14 +31,13 @@
           >
             <el-icon><Rank /></el-icon>
           </span>
-          <el-switch v-model="item.pref.enabled" size="small" @click.stop />
+          <el-switch v-model="item.pref.enabled" size="small" @click.stop @change="onToggle(item.pref)" />
         </div>
-        <div class="card-desc">{{ item.app.description }}</div>
+        <div class="card-desc">{{ appDescription(item.app) }}</div>
         <div class="card-tags">
           <span class="tag" :class="{ builtin: item.app.origin === 'builtin' }">
             {{ item.app.origin === 'builtin' ? t('aiOpen.builtin') : t('aiOpen.custom') }}
           </span>
-          <span class="tag">{{ formLabel(item.app.form) }}</span>
           <span class="tag">{{ item.app.renderMode === 'fullscreen' ? t('aiOpen.renderFull') : t('aiOpen.renderEmbedded') }}</span>
           <span v-if="item.app.form === 'tunnel'" class="tag" :class="item.app.channelOnline ? 'online' : 'offline'">
             {{ item.app.channelOnline ? t('aiOpen.channelOnline') : t('aiOpen.channelOffline') }}
@@ -59,9 +56,10 @@
       </div>
     </div>
 
-    <el-drawer v-model="drawerVisible" :title="t('aiOpen.setDataDir')" size="440px">
+    <el-drawer v-model="drawerVisible" :title="t('aiOpen.setDataDir')" :size="drawerSize">
       <AppDataBindingDrawer
         v-if="drawerApp"
+        :key="drawerApp.id"
         ref="bindingRef"
         :app="drawerApp"
         @saved="onBindingsSaved"
@@ -80,21 +78,26 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
+import { appDescription, appDisplayName } from '@/utils/appI18n'
 import { ElMessage } from 'element-plus'
 import { Rank } from '@element-plus/icons-vue'
-import { apps, userAppPrefs, type AiApp, type AppForm, type UserAppPref } from '@/mock/aiOpen'
-import { lastLogOf, type LogLevel } from '@/mock/aiLogs'
+import { appsState, getBindings, listApps, prefsState, saveAppOrder, saveBindings as saveBindingsApi, setAppEnabled, type AiApp, type LogLevel, type UserAppPref } from '@/api/ai'
 import AppDataBindingDrawer from '@/components/ai/AppDataBindingDrawer.vue'
+import AppIcon from '@/components/ai/AppIcon.vue'
 import AppLogsDrawer from '@/components/ai/AppLogsDrawer.vue'
+import { useAppRunnerStore } from '@/stores/appRunner'
 
 const { t } = useI18n()
 const router = useRouter()
-const appList = ref<AiApp[]>(apps)
-const prefs = ref<UserAppPref[]>(userAppPrefs)
+const runnerStore = useAppRunnerStore()
+const appList = computed(() => appsState)
+const prefs = computed(() => prefsState)
 const drawerVisible = ref(false)
+const isMobile = ref(window.innerWidth <= 768)
+const drawerSize = computed(() => isMobile.value ? '100%' : '440px')
 const drawerApp = ref<AiApp | null>(null)
 const bindingRef = ref<{ save: () => void } | null>(null)
 const canSave = ref(false)
@@ -107,40 +110,57 @@ const items = computed(() => appList.value
   .filter(a => a.status === 'active')
   .map(app => ({
     app,
-    pref: prefs.value.find(p => p.appId === app.id) ?? { appId: app.id, enabled: true, order: 999 },
+    pref: prefs.value.find(p => p.appId === app.id) ?? { appId: app.id, enabled: app.enabled, order: Number.MAX_SAFE_INTEGER },
   }))
   .sort((a, b) => a.pref.order - b.pref.order))
 
-onMounted(() => {
-  for (const app of appList.value) {
-    if (app.status === 'active' && !prefs.value.some(p => p.appId === app.id)) {
-      prefs.value.push({ appId: app.id, enabled: true, order: prefs.value.length })
-    }
-  }
+function checkLayout(): void {
+  isMobile.value = window.innerWidth <= 768
+}
+
+onMounted(async () => {
+  checkLayout()
+  window.addEventListener('resize', checkLayout)
+  try {
+    await listApps()
+  } catch {}
 })
 
-function formLabel(form: AppForm): string {
-  return form === 'static' ? t('aiOpen.formStatic') : t('aiOpen.formTunnel')
+onUnmounted(() => {
+  window.removeEventListener('resize', checkLayout)
+})
+
+function onToggle(pref: UserAppPref): void {
+  setAppEnabled(pref.appId, pref.enabled).catch(() => {
+    pref.enabled = !pref.enabled
+  })
+}
+
+function dirReady(app: AiApp): boolean {
+  return app.dirNeeds
+    .filter(need => need.required !== false)
+    .every(need => app.bindings.some(binding => binding.dirKey === need.key && binding.path.trim().length > 0))
 }
 
 function dirLabel(app: AiApp): string {
   if (app.dirNeeds.length === 0) return t('aiOpen.dirNone')
-  return app.bindings.length === app.dirNeeds.length ? t('aiOpen.dirSet') : t('aiOpen.dirPending')
+  return dirReady(app) ? t('aiOpen.dirSet') : t('aiOpen.dirPending')
 }
 
 function dirClass(app: AiApp): string {
   if (app.dirNeeds.length === 0) return ''
-  return app.bindings.length === app.dirNeeds.length ? 'online' : 'warn'
+  return dirReady(app) ? 'online' : 'warn'
 }
 
 function lastLevel(app: AiApp): LogLevel | '' {
-  return lastLogOf(app.name)?.level ?? ''
+  return app.lastLogLevel ?? ''
 }
 
 function logLabel(app: AiApp): string {
   const level = lastLevel(app)
   if (!level) return t('aiOpen.logs')
   const map: Record<LogLevel, string> = {
+    debug: t('aiOpen.logsLevelDebug'),
     info: t('aiOpen.logsLevelInfo'),
     warn: t('aiOpen.logsLevelWarn'),
     error: t('aiOpen.logsLevelError'),
@@ -184,6 +204,7 @@ function reorder(from: number, to: number): void {
   if (!moved) return
   ordered.splice(to, 0, moved)
   ordered.forEach((pref, i) => { pref.order = i })
+  saveAppOrder(ordered.map(p => p.appId)).catch(() => {})
 }
 
 function openLogs(app: AiApp): void {
@@ -191,7 +212,16 @@ function openLogs(app: AiApp): void {
   logsVisible.value = true
 }
 
-function openDrawer(app: AiApp): void {
+async function openDrawer(app: AiApp): Promise<void> {
+  try {
+    const data = await getBindings(app.id)
+    const requiredByKey = new Map(app.dirNeeds.map(need => [need.key, need.required]))
+    app.dirNeeds = data.dirs.map(need => ({
+      ...need,
+      required: need.required ?? requiredByKey.get(need.key) ?? true,
+    }))
+    app.bindings = data.bindings
+  } catch {}
   drawerApp.value = app
   drawerVisible.value = true
 }
@@ -201,14 +231,18 @@ function openApp(item: { app: AiApp; pref: UserAppPref }): void {
     ElMessage.warning(t('aiOpen.enableFirst'))
     return
   }
-  if (item.app.dirNeeds.length > 0 && item.app.bindings.length < item.app.dirNeeds.length) {
+  if (!dirReady(item.app)) {
     openDrawer(item.app)
     return
   }
   if (item.app.form === 'tunnel' && !item.app.channelOnline) {
     ElMessage.warning(t('aiOpen.runnerChannelOffline'))
   }
-  router.push(item.app.renderMode === 'fullscreen' ? `/ai/app/${item.app.id}` : `/ai-apps/${item.app.id}`)
+  if (item.app.renderMode === 'fullscreen') {
+    runnerStore.openFullscreen(item.app.id)
+    return
+  }
+  router.push(`/apps/${item.app.id}`)
 }
 
 function saveBindings(): void {
@@ -216,9 +250,13 @@ function saveBindings(): void {
 }
 
 function onBindingsSaved(bindings: AiApp['bindings']): void {
-  if (drawerApp.value) drawerApp.value.bindings = bindings
-  drawerVisible.value = false
-  ElMessage.success(t('common.submit'))
+  const app = drawerApp.value
+  if (!app) return
+  saveBindingsApi(app.id, bindings).then(() => {
+    app.bindings = bindings.map(b => ({ ...b }))
+    drawerVisible.value = false
+    ElMessage.success(t('common.submit'))
+  }).catch(() => {})
 }
 </script>
 
@@ -359,5 +397,25 @@ function onBindingsSaved(bindings: AiApp['bindings']): void {
 }
 .drawer-footer {
   text-align: right;
+}
+@media (max-width: 768px) {
+  .apps-page {
+    padding: 12px;
+  }
+  .apps-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+  .app-card {
+    padding: 14px;
+  }
+  .drawer-footer {
+    display: flex;
+    gap: 8px;
+  }
+  .drawer-footer .el-button {
+    flex: 1;
+    margin-left: 0;
+  }
 }
 </style>

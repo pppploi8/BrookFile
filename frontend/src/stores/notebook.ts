@@ -13,13 +13,14 @@ import {
   batchDeleteNotebookFiles as apiBatchDeleteNotebookFiles,
   deleteNotebookFolder as apiDeleteNotebookFolder,
   getAttachmentToken as apiGetAttachmentToken,
-} from '@/api/system'
+} from '../../apps/notes/src/api'
 import type {
   NotebookItem,
   CreateNotebookRequest,
   OpenNotebookRequest,
   FileTreeNode,
-} from '@/api/system'
+} from '../../apps/notes/src/api'
+
 import { useCryptoStore } from './crypto'
 
 interface CachedAttachmentToken {

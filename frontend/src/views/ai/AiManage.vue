@@ -44,4 +44,23 @@ const tab = ref(initial)
 .manage-tabs :deep(.el-tabs__content) {
   overflow: visible;
 }
+@media (max-width: 768px) {
+  .manage-page {
+    padding: 12px;
+  }
+  .manage-tabs :deep(.el-tabs__nav-wrap) {
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .manage-tabs :deep(.el-tabs__nav-wrap::-webkit-scrollbar) {
+    display: none;
+  }
+  .manage-tabs :deep(.el-tabs__nav) {
+    white-space: nowrap;
+  }
+  .manage-tabs :deep(.el-tabs__item) {
+    padding: 0 12px;
+    font-size: 13px;
+  }
+}
 </style>

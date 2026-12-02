@@ -1,0 +1,36 @@
+{
+  "api": 1,
+  "name": "电子书",
+  "version": "1.6.0",
+  "description": "书架、阅读进度与 EPUB/PDF/TXT 阅读器",
+  "icon": "assets/ebooks.svg",
+  "form": "static",
+  "page": "site/index.html",
+  "render": "full",
+  "background": { "script": "scripts/main.js", "module": "init" },
+  "dirs": [
+    {
+      "key": "library",
+      "name": "元数据目录",
+      "required": true
+    },
+    {
+      "key": "books",
+      "name": "电子书文件夹",
+      "required": true
+    }
+  ],
+  "entry": {
+    "script": "scripts/main.js",
+    "method": "listBooks"
+  },
+  "requires": [
+    "fs",
+    "sqlite",
+    "text",
+    "log",
+    "hash",
+    "background",
+    "push"
+  ]
+}

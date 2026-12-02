@@ -2,7 +2,6 @@ use actix_multipart::Multipart;
 use actix_web::{web, HttpRequest, HttpResponse, Responder};
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
 use crate::app_state::AppState;
 use crate::handlers::{internal_error_response, check_admin, ApiResponse};
 use crate::middleware::get_session_id;
@@ -23,9 +22,6 @@ pub struct UserInfoResponse {
     pub feature_order: String,
     pub recycle_bin_enabled: bool,
     pub has_shares: bool,
-    pub ebook_path: Option<String>,
-    pub ebook_enabled: bool,
-    pub ebook_db_status: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -68,22 +64,6 @@ pub async fn get_system_info(
                 Ok(Some(user_info)) => {
                     let has_shares = app_state.share_model.has_shares_by_user(&user_info.id).unwrap_or(false);
 
-                    // 电子书元数据数据库状态检测：重复打开时校验库是否合法，
-                    // 不合法则拒绝启用（ebook_enabled=false），由用户在个人中心删除文件或换目录。
-                    let ebook_db_status = match (&user_info.root_path, &user_info.ebook_path) {
-                        (Some(rp), Some(ep)) => {
-                            match crate::ebook_metadata::check_ebook_metadata_db(std::path::Path::new(rp), ep) {
-                                Ok(crate::ebook_metadata::EbookDbStatus::Ok) => "ok".to_string(),
-                                Ok(crate::ebook_metadata::EbookDbStatus::Missing) => "missing".to_string(),
-                                Ok(crate::ebook_metadata::EbookDbStatus::Corrupt) => "corrupt".to_string(),
-                                Ok(crate::ebook_metadata::EbookDbStatus::SchemaMismatch) => "schema_mismatch".to_string(),
-                                Err(_) => "corrupt".to_string(),
-                            }
-                        }
-                        _ => "missing".to_string(),
-                    };
-                    let ebook_enabled = user_info.ebook_path.is_some() && ebook_db_status == "ok";
-
                     Some(UserInfoResponse {
                         id: user_info.id,
                         username: user_info.username,
@@ -91,9 +71,6 @@ pub async fn get_system_info(
                         feature_order: user_info.feature_order,
                         recycle_bin_enabled: user_info.recycle_bin_path.is_some(),
                         has_shares,
-                        ebook_path: user_info.ebook_path.clone(),
-                        ebook_enabled,
-                        ebook_db_status,
                     })
                 }
                 _ => None,
@@ -239,7 +216,7 @@ pub struct SystemSettingsResponse {
     pub system_name: String,
     pub session_timeout_days: u64,
     pub max_login_devices: u64,
-    pub notebook_fulltext_search: bool,
+    pub fulltext_search_enabled: bool,
     pub has_logo: bool,
 }
 
@@ -266,7 +243,7 @@ pub async fn get_settings(
         _ => 3,
     };
 
-    let notebook_fulltext_search = match app_state.system_config_model.get_config("notebook_fulltext_search") {
+    let fulltext_search_enabled = match app_state.system_config_model.get_config("fulltext_search_enabled") {
         Ok(Some(v)) => v == "true",
         _ => true,
     };
@@ -283,7 +260,7 @@ pub async fn get_settings(
         system_name,
         session_timeout_days,
         max_login_devices,
-        notebook_fulltext_search,
+        fulltext_search_enabled,
         has_logo,
     })
 }
@@ -293,7 +270,7 @@ pub struct UpdateSettingsRequest {
     pub system_name: String,
     pub session_timeout_days: u64,
     pub max_login_devices: u64,
-    pub notebook_fulltext_search: bool,
+    pub fulltext_search_enabled: bool,
 }
 
 pub async fn update_settings(
@@ -336,63 +313,9 @@ pub async fn update_settings(
         return internal_error_response("/api/system/update_settings", &e);
     }
     app_state.session_manager.update_config(body.session_timeout_days, body.max_login_devices);
-    let old_fulltext = match app_state.system_config_model.get_config("notebook_fulltext_search") {
-        Ok(Some(v)) => v == "true",
-        _ => !body.notebook_fulltext_search,
-    };
-    if let Err(e) = app_state.system_config_model.set_config("notebook_fulltext_search", if body.notebook_fulltext_search { "true" } else { "false" }) {
+    if let Err(e) = app_state.system_config_model.set_config("fulltext_search_enabled", if body.fulltext_search_enabled { "true" } else { "false" }) {
         return internal_error_response("/api/system/update_settings", &e);
     }
-    if old_fulltext != body.notebook_fulltext_search {
-        if let Err(e) = app_state.system_config_model.set_config("notebook_needs_rebuild", "true") {
-            return internal_error_response("/api/system/update_settings", &e);
-        }
-    }
-
-    HttpResponse::Ok().json(ApiResponse {
-        success: true,
-        fail_code: None,
-    })
-}
-
-pub async fn rebuild_notebook_index(
-    http_req: HttpRequest,
-    app_state: web::Data<AppState>,
-) -> impl Responder {
-    if let Err(response) = check_admin(&http_req, &app_state) {
-        return response;
-    }
-
-    if !app_state.search_manager.is_enabled() {
-        return HttpResponse::Ok().json(ApiResponse {
-            success: false,
-            fail_code: Some("FULLTEXT_SEARCH_DISABLED".to_string()),
-        });
-    }
-
-    let search_mgr = Arc::clone(&app_state.search_manager);
-    let pool = app_state.notebook_model.pool.clone();
-    std::thread::spawn(move || {
-        let notebook_model = crate::models::NotebookModel::new(&pool);
-        let user_model = crate::models::UserModel::new(&pool);
-        match notebook_model.list_all_non_encrypted() {
-            Ok(notebooks) => {
-                for (user_id, nb) in &notebooks {
-                    if let Ok(Some(user)) = user_model.get_user_full(user_id) {
-                        if let Some(rp) = user.root_path {
-                            let full_path = format!("{}/{}", rp, nb.path);
-                            if let Err(e) = search_mgr.rebuild_notebook_index(&nb.id, &full_path) {
-                                crate::error_logger::log_error("rebuild_notebook_index", &e);
-                            }
-                        }
-                    }
-                }
-            }
-            Err(e) => {
-                crate::error_logger::log_error("rebuild_notebook_index", &format!("list_all_non_encrypted: {}", e));
-            }
-        }
-    });
 
     HttpResponse::Ok().json(ApiResponse {
         success: true,

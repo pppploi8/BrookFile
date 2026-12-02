@@ -44,15 +44,22 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { notices, type Notice } from '@/mock/aiOpen'
+import { deleteNotice, listNotices, noticesState, readAllNotices, readNotice, type Notice } from '@/api/ai'
 
 const { t } = useI18n()
 const filter = ref<'all' | 'unread'>('all')
 const page = ref(1)
 const pageSize = 8
-const items = ref<Notice[]>(notices.map(n => ({ ...n })))
+const items = ref<Notice[]>(noticesState.map(n => ({ ...n })))
+
+onMounted(async () => {
+  try {
+    const data = await listNotices(200, 0)
+    items.value = data.map(n => ({ ...n }))
+  } catch {}
+})
 
 const unreadCount = computed(() => items.value.filter(n => !n.read).length)
 const filtered = computed(() => filter.value === 'all' ? items.value : items.value.filter(n => !n.read))
@@ -67,17 +74,26 @@ const grouped = computed(() => [
 
 watch(filter, () => { page.value = 1 })
 
-function markRead(item: Notice): void {
-  item.read = true
+async function markRead(item: Notice): Promise<void> {
+  try {
+    await readNotice(item.id)
+    item.read = true
+  } catch {}
 }
 
-function markAll(): void {
-  items.value.forEach(n => { n.read = true })
+async function markAll(): Promise<void> {
+  try {
+    await readAllNotices()
+    items.value.forEach(n => { n.read = true })
+  } catch {}
 }
 
-function remove(item: Notice): void {
-  items.value = items.value.filter(n => n.id !== item.id)
-  if (pageItems.value.length === 0 && page.value > 1) page.value -= 1
+async function remove(item: Notice): Promise<void> {
+  try {
+    await deleteNotice(item.id)
+    items.value = items.value.filter(n => n.id !== item.id)
+    if (pageItems.value.length === 0 && page.value > 1) page.value -= 1
+  } catch {}
 }
 </script>
 
@@ -168,5 +184,74 @@ function remove(item: Notice): void {
   align-items: center;
   gap: 16px;
   flex-shrink: 0;
+}
+@media (max-width: 768px) {
+  .notice-page {
+    padding: 12px;
+    gap: 12px;
+  }
+  .notice-head {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+  .notice-head :deep(.el-radio-group) {
+    display: flex;
+    width: 100%;
+  }
+  .notice-head :deep(.el-radio-button) {
+    flex: 1;
+  }
+  .notice-head :deep(.el-radio-button__inner) {
+    width: 100%;
+    padding: 8px 10px;
+  }
+  .notice-head .el-button {
+    width: 100%;
+    margin-left: 0;
+  }
+  .notice-list {
+    border-radius: 10px;
+  }
+  .notice-item {
+    gap: 8px;
+    padding: 14px 12px;
+    flex-wrap: wrap;
+  }
+  .notice-dot {
+    margin-top: 5px;
+  }
+  .notice-body {
+    flex-basis: calc(100% - 20px);
+  }
+  .notice-meta {
+    gap: 6px;
+  }
+  .notice-title {
+    font-size: 15px;
+  }
+  .notice-text {
+    font-size: 12px;
+  }
+  .notice-row-actions {
+    flex-direction: row;
+    width: 100%;
+    margin-left: 20px;
+    justify-content: flex-end;
+    gap: 16px;
+  }
+  .notice-bottom {
+    justify-content: center;
+    gap: 8px;
+  }
+  .notice-bottom :deep(.el-pagination) {
+    width: 100%;
+    justify-content: center;
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+  .notice-bottom :deep(.el-pagination__jump) {
+    display: none;
+  }
 }
 </style>

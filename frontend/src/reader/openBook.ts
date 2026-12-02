@@ -3,7 +3,7 @@
 // 书架页与阅读页都要走这条流程，只是结果画成不同的界面（弹窗 / 全屏进度页），
 // 所以判断与下载放在这里，两处都不再各写一遍。
 
-import { ebookBookMeta, type BookMetaResponse, type SourceStatus } from '@/api/ebook'
+import { ebookBookMeta, type BookMetaResponse, type SourceStatus } from '../../apps/ebooks/src/ebook'
 import { cacheBookData, downloadWithProgress, getCachedBookData } from '@/utils/ebookCache'
 
 export type OpenBookResult =

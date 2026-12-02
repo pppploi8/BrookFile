@@ -1,4 +1,5 @@
 import os
+import sqlite3
 import requests
 from test_utils import run_tests, BASE_URL
 
@@ -300,7 +301,32 @@ def test_recycle_api(session, root_path):
     assert resp.json()['success'] is False
     assert resp.json()['fail_code'] == 'RECYCLE_ITEM_NOT_FOUND'
 
-    # --- 24. Cross-user isolation ---
+    # --- 24. Legacy leading-slash original_path can restore ---
+    legacy_id = 'legacy-leading-slash'
+    legacy_rel = 'legacy_restore/vault.dat'
+    legacy_file = os.path.join(root_path, 'legacy_restore', 'vault.dat')
+    os.makedirs(os.path.dirname(legacy_file), exist_ok=True)
+    with open(legacy_file, 'w', encoding='utf-8') as f:
+        f.write('vault-data')
+    legacy_bin = os.path.join(recycle_bin_path, legacy_id)
+    os.makedirs(legacy_bin, exist_ok=True)
+    with open(os.path.join(legacy_bin, 'vault.dat'), 'w', encoding='utf-8') as f:
+        f.write('vault-data')
+    os.remove(legacy_file)
+    conn = sqlite3.connect(os.path.join(workdir, 'database.db'))
+    uid = conn.execute('SELECT id FROM users ORDER BY rowid LIMIT 1').fetchone()[0]
+    conn.execute(
+        'INSERT INTO recycle_bin (id, user_id, original_path, original_name, is_directory, file_size) '
+        'VALUES (?, ?, ?, ?, 0, ?)',
+        (legacy_id, uid, '/' + legacy_rel, 'vault.dat', 7),
+    )
+    conn.commit()
+    conn.close()
+    resp = session.post(f'{BASE_URL}/api/recycle/restore', json={'id': legacy_id})
+    assert resp.json()['success'] is True, resp.json()
+    assert os.path.exists(legacy_file), '带前导斜杠的历史回收站记录应能恢复'
+
+    # --- 25. Cross-user isolation ---
     session.post(f'{BASE_URL}/api/recycle/empty', json={})
 
     user3_recycle = os.path.join(workdir, 'user3_recycle_cross')

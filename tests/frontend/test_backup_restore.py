@@ -5,7 +5,7 @@ import tempfile
 import hashlib
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
-from common import build_backend, start_backend, start_frontend, init_system, login, BASE_URL, FRONTEND_URL, DEFAULT_USERNAME, DEFAULT_PASSWORD
+from common import build_backend, start_backend, start_frontend, init_system, login, BASE_URL, FRONTEND_URL, DEFAULT_USERNAME, DEFAULT_PASSWORD, stop_process_tree
 from test_utils import _ref, VueAgent
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'backend'))
@@ -544,12 +544,7 @@ def main():
         print_error_log(workdir, 'test_backup_restore_frontend')
         browser.close()
         pw.stop()
-        frontend_proc.terminate()
-        try:
-            frontend_proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            frontend_proc.kill()
-            frontend_proc.wait()
+        stop_process_tree(frontend_proc)
         backend_proc.terminate()
         try:
             backend_proc.wait(timeout=5)

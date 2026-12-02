@@ -2,7 +2,7 @@
 
 ## 项目概述
 
-个人云存储管理系统，后端 Rust/Actix-web/SQLite，前端 Vue 3/Element Plus/TypeScript，测试 Python。
+个人云存储与 AI 轻应用平台，后端 Rust/Actix-web/SQLite/QuickJS，前端 Vue 3/Element Plus/TypeScript，测试 Python。轻应用是静态站点 + QuickJS 脚本，可由外部 AI 客户端通过 Skill CLI 提交、调试和更新。
 
 ## 构建 / 检查 / 测试命令
 
@@ -20,8 +20,17 @@ cargo run            # 编译并运行，监听 0.0.0.0:3000
 npm install          # 安装依赖
 npm run check        # vue-tsc 类型检查（必须通过）
 npm run build        # 类型检查 + vite 构建
+npm run build:apps   # 构建 notes/passwords/ebooks 内置轻应用到 backend/builtin-apps/*/site
 npm run dev          # 开发服务器，0.0.0.0:8080，代理 /api → localhost:3000
 ```
+
+### 发布构建（项目根目录）
+
+```bash
+python build.py      # 前端 + 内置轻应用 + 后端打包，产物在 output/
+```
+
+内置轻应用构建后必须存在 `backend/builtin-apps/{app_id}/{site/index.html,scripts/main.js}`，否则 `build.py` 会失败。`site/` 是生成物、已被忽略；新克隆的仓库在 `cargo check` 或 `cargo run` 前先执行一次 `npm run build:apps`。
 
 ### 调试启动脚本（dev.py）
 
@@ -56,32 +65,32 @@ python backend/test_compress_api.py       # 压缩下载测试
 python backend/test_backup_api.py         # 备份功能测试
 python backend/test_backup_restore_api.py # 备份恢复测试
 python backend/test_backup_restore_error.py # 备份恢复错误处理测试
-python backend/test_notebook_api.py       # 笔记本测试
 python backend/test_recycle_api.py        # 回收站测试
 python backend/test_share_api.py          # 分享测试
 python backend/test_user_api.py           # 用户管理测试
-python backend/test_vault_api.py          # 保险箱测试
 python backend/test_webdav_api.py         # WebDAV 测试
 python backend/test_webdav_protocol.py    # WebDAV 协议测试
 python backend/test_session_api.py        # Session 管理测试
+python backend/test_ai_open_api.py        # AI 授权/Skill/轻应用完整链路
+python backend/test_skill_cli.py          # Skill CLI 文件/记忆/应用/隧道
+python backend/test_builtin_apps.py       # notes/passwords/ebooks 内置应用
 
 # 前端页面测试
 python frontend/test_system_init.py       # 系统初始化页面测试
 python frontend/test_login.py             # 登录页面测试
 python frontend/test_session_persistence.py # Session 持久化测试（重启后端后刷新页面）
 python frontend/test_file_manager.py      # 文件管理器页面测试
-python frontend/test_notes.py             # 笔记页面测试
-python frontend/test_passwords.py         # 密码管理页面测试
 python frontend/test_recycle_bin.py       # 回收站页面测试
 python frontend/test_share_page.py        # 分享页面测试
 python frontend/test_webdav.py            # WebDAV 页面测试
 python frontend/test_backup_restore.py    # 备份恢复页面测试
 python frontend/test_account_management.py # 账号管理页面测试
 python frontend/test_profile_center.py    # 个人中心页面测试
+python frontend/test_builtin_apps_ui.py   # 内置轻应用页面与宿主工具栏测试
 python frontend/test_i18n.py              # 国际化键值检查
 ```
 
-运行单个测试：直接执行对应的 `python tests/backend/xxx.py` 或 `python tests/frontend/xxx.py` 即可。
+运行单个测试：直接执行对应的 `python tests/backend/xxx.py` 或 `python tests/frontend/xxx.py` 即可。批量执行用 `python tests/run_all.py backend|frontend|all`。
 
 测试公共脚本在 `tests/common.py`，提供编译后端、启动后端/前端、初始化系统、登录、错误日志打印等公共函数，被 `tests/backend/test_utils.py` 和 `tests/frontend/test_utils.py` 复用。
 
@@ -106,9 +115,15 @@ backend/src/
 ├── handlers/            # 请求处理器（每个模块一个文件）
 ├── models/              # 数据模型（每个表一个文件）
 ├── middleware/           # 中间件（auth、session）
+├── ai/                  # AI 授权、连接、记忆、通知、邮件、定时任务
+├── apps/                # 轻应用注册表、清单校验、QuickJS 运行时、推送/隧道
 ├── backup/              # 备份功能模块
 ├── restore/             # 恢复功能模块
-└── storage/             # 存储功能模块
+├── storage/             # 存储功能模块
+├── static_files.rs      # 宿主与内置应用静态资源
+├── builtin-apps/        # 内置轻应用包（app.json、scripts、site）
+├── assets/appkit/       # /_appkit 共享 UI 脚本与样式
+└── skill/               # SKILL.md、INSTALL.md、cli.py
 ```
 
 ### 接口规范
@@ -139,6 +154,22 @@ backend/src/
 
 - 路由全部集中在 `routes.rs` 中注册
 
+### 轻应用与 AI 开放
+
+- 轻应用是「静态站点 + 可选 QuickJS 脚本」，清单规范见 `api/apps.md`，提交/上架/权限见 `api/ai_open.md`，Skill CLI 见 `api/skill.md`
+
+- `app.json` 的 `icon` 必填，必须是包内单色线性 SVG；`render` 默认 `embedded`，仅用户明确要求全屏才用 `full`
+
+- 更新包先进入 `pending/`，必须由管理员在轻应用管理中确认；不要在代码里自动接受更新
+
+- 内置应用源码在 `frontend/apps/{app_id}`，构建产物写入 `backend/builtin-apps/{app_id}/site`；内置应用由 `apps::registry::install_builtins()` 同步
+
+- 页面统一引用 `/_appkit/{version}/` 的 `bf.js`、`ui.js`、`ui.css`、`tokens.css`，不要各自打包 Element Plus；`backend/assets/appkit/v1` 是随仓库提交的运行时资产，不要忽略
+
+- 应用脚本通过 `import { fs, sqlite, text, http, notify, push, log, channel, background, config, ws, fileRef, uploadRef } from 'bf'` 访问能力；文件上传/下载走 `fileRef`/`uploadRef`，文件字节不进入 QuickJS
+
+- 成功操作不写日志；`log.debug/info` 只在 dev 会话或 dev 预览落库，正式运行忽略，测试断言日志请用 `log.warn/error`
+
 ### 数据库
 
 - SQLite，连接池 r2d2，SQL 使用 `params![]` 宏
@@ -166,12 +197,16 @@ frontend/src/
 ├── main.ts              # 入口，注册插件
 ├── App.vue              # 根组件
 ├── style.css            # 全局样式
-├── api/system.ts        # 所有 API 调用及类型定义
+├── api/system.ts        # 文件/系统 API 调用及类型定义
+├── api/ai.ts            # AI 授权、连接、通知等接口
+├── api/apps.ts          # 轻应用运行时与管理接口
 ├── views/               # 页面视图
+├── views/ai/            # 轻应用列表、管理、运行器、调试预览、授权页
 ├── components/          # 可复用组件
 ├── stores/              # Pinia 状态管理
 ├── router/              # 路由配置
-└── i18n/locales/        # 中英文翻译文件
+├── i18n/locales/        # 中英文翻译文件
+└── apps/                # 内置轻应用 SPA 源码（notes/passwords/ebooks）
 ```
 
 ### TypeScript
@@ -191,6 +226,10 @@ frontend/src/
 - 连续使用 `el-button`/`el-link` 时，全局样式已有间距，不额外添加
 
 - 充满高度时使用 flex 布局，禁止用绝对尺寸计算
+
+- 轻应用默认使用局部页面（`render: embedded`），只有用户明确要求全屏时才使用 `full`，不得自行开发全屏应用
+
+- 轻应用 `app.json` 必须声明 `icon`，图标统一使用包内单色线性 SVG，并与“文件”“轻应用”导航图标保持一致；不新增彩色底、渐变底 SVG
 
 ### 组件规范
 

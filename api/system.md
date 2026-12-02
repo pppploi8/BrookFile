@@ -149,7 +149,7 @@
 
 **路径**：POST /api/system/get_settings
 
-**功能**：获取系统设置，包括系统名称、会话有效期、最大登录设备数、笔记全文搜索状态。仅管理员可调用。
+**功能**：获取系统设置，包括系统名称、会话有效期、最大登录设备数和系统全文搜索状态。仅管理员可调用。
 
 **请求参数**：无
 
@@ -162,7 +162,7 @@
   "system_name": "BrookFile",
   "session_timeout_days": 7,
   "max_login_devices": 3,
-  "notebook_fulltext_search": true,
+  "fulltext_search_enabled": true,
   "has_logo": false
 }
 ```
@@ -172,14 +172,14 @@
 | system_name | string | 系统名称 |
 | session_timeout_days | number | 会话有效期（天） |
 | max_login_devices | number | 最大登录设备数 |
-| notebook_fulltext_search | boolean | 是否启用笔记全文搜索 |
+| fulltext_search_enabled | boolean | 是否启用系统全文搜索能力 |
 | has_logo | boolean | 是否已上传系统 Logo |
 
 ## 5. 更新系统设置
 
 **路径**：POST /api/system/update_settings
 
-**功能**：更新系统设置。当笔记全文搜索状态变更时，自动标记需要重建索引。仅管理员可调用。
+**功能**：更新系统设置。仅管理员可调用。
 
 **请求参数**：
 ```json
@@ -187,7 +187,7 @@
   "system_name": "BrookFile",
   "session_timeout_days": 7,
   "max_login_devices": 3,
-  "notebook_fulltext_search": true
+  "fulltext_search_enabled": true
 }
 ```
 
@@ -196,7 +196,7 @@
 | system_name | string | 是 | 系统名称，不能为空 |
 | session_timeout_days | number | 是 | 会话有效期（天），最小 1 |
 | max_login_devices | number | 是 | 最大登录设备数，最小 1 |
-| notebook_fulltext_search | boolean | 是 | 是否启用笔记全文搜索 |
+| fulltext_search_enabled | boolean | 是 | 是否启用系统全文搜索能力 |
 
 **返回值**：
 
@@ -220,37 +220,7 @@
 |---------|------|
 | `INVALID_PARAM` | 系统名称为空、会话有效期为 0 或最大登录设备数为 0 |
 
-## 6. 重建笔记索引
-
-**路径**：POST /api/system/rebuild_notebook_index
-
-**功能**：手动触发重建所有非加密笔记的全文索引，在后台线程执行。仅管理员可调用。
-
-**请求参数**：无
-
-**返回值**：
-
-**成功响应**：
-```json
-{
-  "success": true
-}
-```
-
-**失败响应**：
-```json
-{
-  "success": false,
-  "fail_code": "FULLTEXT_SEARCH_DISABLED"
-}
-```
-
-**错误编码说明**：
-| 错误编码 | 说明 |
-|---------|------|
-| `FULLTEXT_SEARCH_DISABLED` | 全文搜索未启用 |
-
-## 7. 上传系统 Logo
+## 6. 上传系统 Logo
 
 **路径**：POST /api/system/upload_logo
 
@@ -282,7 +252,7 @@
 | `FILE_TOO_LARGE` | 文件超过 2MB |
 | `NO_FILE_UPLOADED` | 未上传文件 |
 
-## 8. 获取系统 Logo
+## 7. 获取系统 Logo
 
 **路径**：POST /api/system/logo
 
@@ -292,7 +262,7 @@
 
 **返回值**：图片二进制数据，Content-Type 为对应 MIME 类型。未找到时返回 404。
 
-## 9. 删除系统 Logo
+## 8. 删除系统 Logo
 
 **路径**：POST /api/system/delete_logo
 

@@ -439,7 +439,7 @@ import {
   uploadSingleFile,
   fetchDownloadFile,
   type VaultListItem,
-} from '@/api/system'
+} from '../../../apps/passwords/src/api'
 import { backend, arrayBufferToBase64, base64ToArrayBuffer } from '@/stores/crypto'
 
 const { t } = useI18n()

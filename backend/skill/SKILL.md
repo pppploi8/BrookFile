@@ -82,6 +82,7 @@ python3 cli.py app update <app_id> ./我的应用
 python3 cli.py app call <app_id> <函数名> --body '{"...": "..."}'
 python3 cli.py app source <app_id> --output ./源码目录
 python3 cli.py app logs <app_id>
+python3 cli.py app logs <app_id> --level error --source timer
 python3 cli.py app logs <app_id> --user <用户ID>   # 管理员
 ```
 

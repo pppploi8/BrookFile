@@ -1,6 +1,7 @@
 import base64
 import json
 import os
+import re
 import sys
 import time
 
@@ -55,19 +56,22 @@ def bind_many(session, app_id, bindings):
 
 
 def test_builtin_apps(session, root_path):
-    for name in ['notes', 'vault', 'library', 'library/books']:
+    for name in ['notes', 'vault', 'library', 'library/books', 'schedule']:
         os.makedirs(os.path.join(root_path, name), exist_ok=True)
 
     data = api(session, '/ai/apps/list', {})
     ids = {item['id'] for item in data['items']}
-    assert {'notes', 'passwords', 'ebooks'} <= ids, ids
-    builtin_items = [item for item in data['items'] if item['id'] in {'notes', 'passwords', 'ebooks'}]
+    assert {'notes', 'passwords', 'ebooks', 'schedule'} <= ids, ids
+    builtin_items = [item for item in data['items'] if item['id'] in {'notes', 'passwords', 'ebooks', 'schedule'}]
     assert all(item.get('enabled') for item in builtin_items), builtin_items
     ebooks_item = next(item for item in builtin_items if item['id'] == 'ebooks')
     assert ebooks_item['renderMode'] == 'fullscreen', ebooks_item
+    schedule_item = next(item for item in builtin_items if item['id'] == 'schedule')
+    assert {'workdayGet', 'workdayRange'} <= {item['name'] for item in schedule_item['exports']}, schedule_item
 
     bind(session, 'notes', 'notes', 'notes')
     bind(session, 'passwords', 'vault', 'vault')
+    bind(session, 'schedule', 'data', 'schedule')
     bind_many(session, 'ebooks', [
         {'dir_key': 'library', 'path': 'library'},
         {'dir_key': 'books', 'path': 'library/books'},
@@ -86,6 +90,16 @@ def test_builtin_apps(session, root_path):
     resp = session.get(f'{BASE_URL}/_appkit/1/tokens.css')
     assert resp.status_code == 200 and '--bf-bg' in resp.text
     assert session.get(f'{BASE_URL}/_appkit/9/ui.js').status_code == 404
+
+    print('--- 内置应用缓存 ---')
+    page = session.get(f'{BASE_URL}/api/apps/notes/site/')
+    assert page.status_code == 200, page.text
+    assert page.headers.get('cache-control') == 'no-store'
+    asset_path = re.search(r'src="\./(assets/[^"]+\.js)"', page.text)
+    assert asset_path, page.text[:500]
+    asset = session.get(f'{BASE_URL}/api/apps/notes/site/{asset_path.group(1)}')
+    assert asset.status_code == 200, asset.text
+    assert 'immutable' in asset.headers.get('cache-control', ''), asset.headers
 
     print('--- 云笔记 ---')
     orphan_notebook = os.path.join(root_path, 'notes', 'orphan')
@@ -197,6 +211,63 @@ def test_builtin_apps(session, root_path):
     remaining = app_call(session, 'ebooks', 'listBooks', {})
     assert all(item['id'] != book['id'] for item in remaining['books']), remaining
 
+    print('--- 日程 ---')
+    weekly = app_call(session, 'schedule', 'eventSave', {
+        'title': '每周例会', 'start': '2026-12-02 17:30', 'duration': 60,
+        'all_day': False, 'repeat': 'weekly', 'reminder': 15,
+        'location': '会议室', 'description': '测试重复日程',
+    })
+    assert weekly['id'], weekly
+    event = app_call(session, 'schedule', 'eventGet', {'id': weekly['id']})['event']
+    assert event['title'] == '每周例会' and event['repeat'] == 'weekly', event
+    items = app_call(session, 'schedule', 'eventList', {'start': '2026-12-02', 'end': '2026-12-31'})['items']
+    assert [item['date'] for item in items if item['title'] == '每周例会'] == ['2026-12-02', '2026-12-09', '2026-12-16', '2026-12-23', '2026-12-30'], items
+    monthly = app_call(session, 'schedule', 'eventSave', {
+        'title': '月末对账', 'start': '2026-01-31 09:00', 'duration': 30,
+        'all_day': False, 'repeat': 'monthly', 'reminder': -1,
+        'location': '', 'description': '',
+    })
+    feb = app_call(session, 'schedule', 'eventList', {'start': '2026-02-01', 'end': '2026-02-28'})['items']
+    assert [item['date'] for item in feb if item['title'] == '月末对账'] == ['2026-02-28'], feb
+    all_day = app_call(session, 'schedule', 'eventSave', {
+        'title': '全天提醒', 'start': '2026-12-03', 'duration': 1440,
+        'all_day': True, 'repeat': 'none', 'reminder': 0,
+        'reminder_day': -1, 'reminder_time': '18:30',
+        'location': '', 'description': '',
+    })
+    all_day_event = app_call(session, 'schedule', 'eventGet', {'id': all_day['id']})['event']
+    assert all_day_event['reminder_day'] == -1, all_day_event
+    assert all_day_event['reminder_time'] == '18:30', all_day_event
+    app_call(session, 'schedule', 'eventDelete', {'id': weekly['id']})
+    app_call(session, 'schedule', 'eventDelete', {'id': monthly['id']})
+    app_call(session, 'schedule', 'eventDelete', {'id': all_day['id']})
+    holidays = app_call(session, 'schedule', 'holidayGet', {'year': 2026})
+    assert holidays['year'] == 2026 and isinstance(holidays['days'], list), holidays
+    if holidays['days']:
+        jan1 = [item for item in holidays['days'] if item['date'] == '2026-01-01']
+        assert jan1 and jan1[0]['off'] is True, holidays['days'][:5]
+        jan4 = [item for item in holidays['days'] if item['date'] == '2026-01-04']
+        assert jan4 and jan4[0]['off'] is False, holidays['days'][:5]
+    cached = app_call(session, 'schedule', 'holidayGet', {'year': 2026})
+    assert cached['cached'] is True, cached
+    weekend = app_call(session, 'schedule', 'workdayGet', {'date': '2026-01-03'})
+    assert weekend['workday'] is False and weekend['weekend'] is True, weekend
+    monday = app_call(session, 'schedule', 'workdayGet', {'date': '2026-01-05'})
+    assert monday['workday'] is True and monday['weekend'] is False, monday
+    if holidays['days']:
+        off = app_call(session, 'schedule', 'workdayGet', {'date': '2026-01-01'})
+        assert off['workday'] is False and off['holiday'] is True, off
+        makeup = app_call(session, 'schedule', 'workdayGet', {'date': '2026-01-04'})
+        assert makeup['workday'] is True and makeup['makeup'] is True, makeup
+    rng = app_call(session, 'schedule', 'workdayRange', {'start': '2026-01-01', 'end': '2026-01-04'})
+    assert len(rng['days']) == 4, rng
+    assert rng['workdays'] + rng['restdays'] == 4, rng
+    bad_workday = app_call(session, 'schedule', 'workdayGet', {'date': '2026-13-01'}, expect=False)
+    assert bad_workday.get('fail_code') == 'INVALID_DATE', bad_workday
+    bad_year = app_call(session, 'schedule', 'holidayGet', {'year': 0}, expect=False)
+    assert bad_year.get('fail_code') == 'INVALID_PARAMETER', bad_year
+    assert os.path.exists(os.path.join(root_path, 'schedule', 'schedule.db'))
+
     print('--- 页面与内置保护 ---')
     resp = session.get(f'{BASE_URL}/api/apps/notes/site/')
     assert resp.status_code == 200
@@ -206,6 +277,10 @@ def test_builtin_apps(session, root_path):
     assert resp.status_code == 200
     assert 'id="app"' in resp.text and 'assets/index-' in resp.text
     resp = session.get(f'{BASE_URL}/api/apps/ebooks/site/')
+    assert resp.status_code == 200
+    assert 'id="app"' in resp.text and 'assets/index-' in resp.text
+    assert 'window.BF_APP' in resp.text and '/_appkit/1/bf.js' in resp.text
+    resp = session.get(f'{BASE_URL}/api/apps/schedule/site/')
     assert resp.status_code == 200
     assert 'id="app"' in resp.text and 'assets/index-' in resp.text
     assert 'window.BF_APP' in resp.text and '/_appkit/1/bf.js' in resp.text

@@ -52,17 +52,16 @@ const { t } = useI18n()
 const filter = ref<'all' | 'unread'>('all')
 const page = ref(1)
 const pageSize = 8
-const items = ref<Notice[]>(noticesState.map(n => ({ ...n })))
+const items = noticesState
 
 onMounted(async () => {
   try {
-    const data = await listNotices(200, 0)
-    items.value = data.map(n => ({ ...n }))
+    await listNotices(200, 0)
   } catch {}
 })
 
-const unreadCount = computed(() => items.value.filter(n => !n.read).length)
-const filtered = computed(() => filter.value === 'all' ? items.value : items.value.filter(n => !n.read))
+const unreadCount = computed(() => items.filter(n => !n.read).length)
+const filtered = computed(() => filter.value === 'all' ? items : items.filter(n => !n.read))
 const pageItems = computed(() => filtered.value.slice((page.value - 1) * pageSize, page.value * pageSize))
 const emptyText = computed(() => filter.value === 'all' ? t('aiOpen.noticeEmpty') : t('aiOpen.noticeFilteredEmpty'))
 
@@ -84,14 +83,12 @@ async function markRead(item: Notice): Promise<void> {
 async function markAll(): Promise<void> {
   try {
     await readAllNotices()
-    items.value.forEach(n => { n.read = true })
   } catch {}
 }
 
 async function remove(item: Notice): Promise<void> {
   try {
     await deleteNotice(item.id)
-    items.value = items.value.filter(n => n.id !== item.id)
     if (pageItems.value.length === 0 && page.value > 1) page.value -= 1
   } catch {}
 }

@@ -427,8 +427,13 @@ impl AppHub {
         duration_ms: Option<i64>,
         detail: Option<Value>,
     ) {
-        // 应用成功操作统一降为调试日志；只有调试运行时才落库，发布后直接忽略。
-        let level = if level == "info" { "debug" } else { level };
+        // 日志只有 debug/warn/error 三级；info 及未知级别统一按 debug 处理。
+        // debug 只在调试运行时落库，正式运行直接忽略。
+        let level = match level {
+            "warn" => "warn",
+            "error" => "error",
+            _ => "debug",
+        };
         if level == "debug"
             && !self.has_dev_runtime(app_id, user_id)
             && !self.has_dev_background(app_id, user_id)
@@ -574,6 +579,7 @@ impl AppHub {
             notify_allowed: launch.manifest.permissions.notify,
             sqlite: Mutex::new(HashMap::new()),
             dev: true,
+            imports: launch.manifest.imports.clone(),
         });
 
         let init_name = if bg.module.is_empty() { "init".to_string() } else { bg.module.clone() };
@@ -703,6 +709,7 @@ impl AppHub {
             notify_allowed: launch.manifest.permissions.notify,
             sqlite: Mutex::new(HashMap::new()),
             dev: true,
+            imports: launch.manifest.imports.clone(),
         });
 
         let init_name = if bg.module.is_empty() { "init".to_string() } else { bg.module.clone() };
@@ -853,6 +860,7 @@ impl AppHub {
             notify_allowed: record.manifest.permissions.notify,
             sqlite: Mutex::new(HashMap::new()),
             dev: false,
+            imports: record.manifest.imports.clone(),
         });
 
         let init_name = if bg.module.is_empty() { "init".to_string() } else { bg.module.clone() };
@@ -1037,6 +1045,7 @@ impl AppHub {
             notify_allowed: record.manifest.permissions.notify,
             sqlite: Mutex::new(HashMap::new()),
             dev: false,
+            imports: record.manifest.imports.clone(),
         });
 
         let init_name = if bg.module.is_empty() { "init".to_string() } else { bg.module.clone() };
@@ -1303,12 +1312,13 @@ impl AppHub {
             notify_allowed: record.manifest.permissions.notify,
             sqlite: Mutex::new(HashMap::new()),
             dev: false,
+            imports: record.manifest.imports.clone(),
         });
         let started = Instant::now();
         let result = run_with_session(&record.dir, Arc::clone(&exec), &record.manifest.entry.script, method, json!({}), Duration::from_secs(15));
         let duration = started.elapsed().as_millis() as i64;
         match result {
-            Ok(_) => self.log(app_id, user_id, "lifecycle", Some(which), "info", &format!("生命周期 {} 完成", which), Some(duration), None),
+            Ok(_) => self.log(app_id, user_id, "lifecycle", Some(which), "debug", &format!("生命周期 {} 完成", which), Some(duration), None),
             Err(e) => self.log(
                 app_id,
                 user_id,
@@ -1432,6 +1442,7 @@ impl AppHub {
                     let timer_name = timer.name.clone();
                     let dir = record.dir.clone();
                     let notify_allowed = record.manifest.permissions.notify;
+                    let imports = record.manifest.imports.clone();
                     std::thread::spawn(move || {
                         let bindings = hub.binding_paths(&user, &app_id);
                         let exec = Arc::new(ExecCtx {
@@ -1444,12 +1455,13 @@ impl AppHub {
                             notify_allowed,
                             sqlite: Mutex::new(HashMap::new()),
                             dev: false,
+                            imports: imports.clone(),
                         });
                         let started = Instant::now();
                         let result = run_with_session(&dir, exec, &script, &method, json!({}), Duration::from_secs(60));
                         let duration = started.elapsed().as_millis() as i64;
                         match result {
-                            Ok(_) => hub.log(&app_id, &user, "timer", Some(&timer_name), "info", &format!("定时任务 {} 完成", timer_name), Some(duration), None),
+                            Ok(_) => hub.log(&app_id, &user, "timer", Some(&timer_name), "debug", &format!("定时任务 {} 完成", timer_name), Some(duration), None),
                             Err(e) => hub.log(
                                 &app_id,
                                 &user,
@@ -1564,6 +1576,7 @@ impl AppHub {
                 let timer_name = timer.name.clone();
                 let dir = package.record.dir.clone();
                 let notify_allowed = package.record.manifest.permissions.notify;
+                let imports = package.record.manifest.imports.clone();
                 let timer_bindings = bindings.clone();
                 std::thread::spawn(move || {
                     let exec = Arc::new(ExecCtx {
@@ -1576,12 +1589,13 @@ impl AppHub {
                         notify_allowed,
                         sqlite: Mutex::new(HashMap::new()),
                         dev: true,
+                        imports,
                     });
                     let started = Instant::now();
                     let result = run_with_session(&dir, exec, &script, &method, json!({}), Duration::from_secs(60));
                     let duration = started.elapsed().as_millis() as i64;
                     match result {
-                        Ok(_) => hub.log(&app_id, &user, "timer", Some(&timer_name), "info", &format!("定时任务 {} 完成", timer_name), Some(duration), None),
+                        Ok(_) => hub.log(&app_id, &user, "timer", Some(&timer_name), "debug", &format!("定时任务 {} 完成", timer_name), Some(duration), None),
                         Err(e) => hub.log(
                             &app_id,
                             &user,

@@ -10,7 +10,8 @@
     "build:apps:ebooks": "vite build --config apps/ebooks/vite.config.ts",
     "build:apps:notes": "vite build --config apps/notes/vite.config.ts",
     "build:apps:passwords": "vite build --config apps/passwords/vite.config.ts",
-    "build:apps": "npm run build:apps:ebooks && npm run build:apps:notes && npm run build:apps:passwords",
+    "build:apps:schedule": "vite build --config apps/schedule/vite.config.ts",
+    "build:apps": "npm run build:apps:ebooks && npm run build:apps:notes && npm run build:apps:passwords && npm run build:apps:schedule",
     "preview": "vite preview"
   },
   "dependencies": {

@@ -1190,10 +1190,11 @@ fn user_is_admin(state: &AppState, user_id: &str) -> bool {
         .unwrap_or(false)
 }
 
-fn new_meta(app_id: &str, version: &str, conn: &crate::models::AiConnection) -> registry::AppMeta {
+fn new_meta(app_id: &str, version: &str, revision: u64, conn: &crate::models::AiConnection) -> registry::AppMeta {
     registry::AppMeta {
         app_id: app_id.to_string(),
         version: version.to_string(),
+        revision,
         submitted_at: chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string(),
         source: registry::SOURCE_APP.to_string(),
         connection_id: Some(conn.id.clone()),
@@ -1282,7 +1283,7 @@ pub async fn app_submit(
                 let _ = std::fs::remove_dir_all(&prepared.staging);
                 return crate::handlers::response::internal_error_response("/api/skill/app/submit", &e);
             }
-            let meta = new_meta(&record.app_id, &prepared.manifest.version, &conn);
+            let meta = new_meta(&record.app_id, &prepared.manifest.version, record.revision().saturating_add(1), &conn);
             let _ = registry::write_meta(&pending_dir, &meta);
             let _ = std::fs::remove_dir_all(&prepared.staging);
             if dev {
@@ -1310,7 +1311,7 @@ pub async fn app_submit(
             let _ = std::fs::remove_dir_all(&prepared.staging);
             return crate::handlers::response::internal_error_response("/api/skill/app/submit", &e);
         }
-        let meta = new_meta(&record.app_id, &prepared.manifest.version, &conn);
+        let meta = new_meta(&record.app_id, &prepared.manifest.version, record.revision().saturating_add(1), &conn);
         let _ = registry::write_meta(&record.dir, &meta);
         let _ = std::fs::remove_dir_all(&prepared.staging);
         if dev {
@@ -1338,7 +1339,7 @@ pub async fn app_submit(
         let _ = std::fs::remove_dir_all(&prepared.staging);
         return crate::handlers::response::internal_error_response("/api/skill/app/submit", &e);
     }
-    let meta = new_meta(&final_app_id, &prepared.manifest.version, &conn);
+    let meta = new_meta(&final_app_id, &prepared.manifest.version, 1, &conn);
     let _ = registry::write_meta(&target, &meta);
     let _ = std::fs::remove_dir_all(&prepared.staging);
     if dev {
@@ -1428,7 +1429,7 @@ pub async fn app_list(req: HttpRequest, state: web::Data<AppState>) -> HttpRespo
             "dirs": dirs,
             "bound_dirs": bound_dirs,
             "dir_ready": dir_ready,
-            "page": if record.manifest.form == "static" { json!(crate::apps::pages::page_url(&record.app_id)) } else { Value::Null },
+            "page": if record.manifest.form == "static" { json!(crate::apps::pages::page_url_for(&record)) } else { Value::Null },
         }));
     }
 
@@ -1529,7 +1530,7 @@ pub async fn app_status(req: HttpRequest, state: web::Data<AppState>, body: web:
     let page = if dev.is_some() {
         format!("/api/dev-apps/{}/site/", record.app_id)
     } else if record.manifest.form == "static" {
-        crate::apps::pages::page_url(&record.app_id)
+        crate::apps::pages::page_url_for(&record)
     } else {
         String::new()
     };
@@ -1609,7 +1610,7 @@ pub async fn app_update(
             let _ = std::fs::remove_dir_all(&prepared.staging);
             return crate::handlers::response::internal_error_response("/api/skill/app/update", &e);
         }
-        let meta = new_meta(&record.app_id, &prepared.manifest.version, &conn);
+        let meta = new_meta(&record.app_id, &prepared.manifest.version, record.revision().saturating_add(1), &conn);
         let _ = registry::write_meta(&record.dir, &meta);
         let _ = std::fs::remove_dir_all(&prepared.staging);
         if let Err(code) = start_dev_session(&state, &conn, &record.app_id, "root") {
@@ -1621,7 +1622,7 @@ pub async fn app_update(
             let _ = std::fs::remove_dir_all(&prepared.staging);
             return crate::handlers::response::internal_error_response("/api/skill/app/update", &e);
         }
-        let meta = new_meta(&record.app_id, &prepared.manifest.version, &conn);
+        let meta = new_meta(&record.app_id, &prepared.manifest.version, record.revision().saturating_add(1), &conn);
         let _ = registry::write_meta(&pending_dir, &meta);
         let _ = std::fs::remove_dir_all(&prepared.staging);
         if dev {

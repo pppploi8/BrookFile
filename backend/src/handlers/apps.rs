@@ -207,6 +207,7 @@ pub(crate) async fn execute_app_method(
         notify_allowed: record.manifest.permissions.notify,
         sqlite: Mutex::new(HashMap::new()),
         dev,
+        imports: record.manifest.imports.clone(),
     });
 
     let package_dir = record.dir.clone();
@@ -255,7 +256,7 @@ pub(crate) async fn execute_app_method(
                     &user_for_log,
                     "http",
                     Some(method),
-                    "info",
+                    "debug",
                     &format!("{} 返回文件 {}", method, target.path.display()),
                     Some(duration),
                     Some(json!({ "request": request_text })),
@@ -289,7 +290,7 @@ pub(crate) async fn execute_app_method(
                     &user_for_log,
                     "http",
                     Some(method),
-                    "info",
+                    "debug",
                     &format!("{} 签发上传目标", method),
                     Some(duration),
                     Some(json!({ "request": request_text })),
@@ -305,7 +306,7 @@ pub(crate) async fn execute_app_method(
                 &user_for_log,
                 "http",
                 Some(method),
-                "info",
+                "debug",
                 &format!("{} 调用成功", method),
                 Some(duration),
                 Some(json!({ "request": request_text, "response": response_text })),
@@ -349,7 +350,21 @@ pub(crate) async fn execute_app_method(
     }
 }
 
-fn serve_site(state: &AppState, app_id: &str, tail: &str) -> HttpResponse {
+fn app_asset_cache_control(record: &registry::AppRecord, versioned: bool, file: &Path) -> &'static str {
+    if record.is_builtin() {
+        if pages::is_hashed_asset(file) {
+            "public, max-age=31536000, immutable"
+        } else {
+            "no-cache"
+        }
+    } else if versioned {
+        "public, max-age=31536000, immutable"
+    } else {
+        "no-cache"
+    }
+}
+
+fn serve_site(req: &HttpRequest, state: &AppState, app_id: &str, tail: &str) -> HttpResponse {
     let record = match registry::load(app_id) {
         Some(r) => r,
         None => return HttpResponse::NotFound().finish(),
@@ -360,7 +375,36 @@ fn serve_site(state: &AppState, app_id: &str, tail: &str) -> HttpResponse {
     if record.manifest.page.is_empty() {
         return HttpResponse::NotFound().finish();
     }
-    let file = match pages::resolve(&record, tail) {
+
+    let mut relative = tail.trim_start_matches('/').to_string();
+    let mut versioned = false;
+    if !record.is_builtin() {
+        let first = relative.split('/').next().unwrap_or("");
+        let requested = first.strip_prefix('v').and_then(|value| value.parse::<u64>().ok());
+        if let Some(requested) = requested {
+            if requested != record.revision() {
+                return HttpResponse::NotFound().finish();
+            }
+            versioned = true;
+            relative = relative[first.len()..].trim_start_matches('/').to_string();
+        } else {
+            let mut location = format!(
+                "/api/apps/{}/site/v{}/{}",
+                record.app_id,
+                record.revision(),
+                relative
+            );
+            if !req.query_string().is_empty() {
+                location.push('?');
+                location.push_str(req.query_string());
+            }
+            return HttpResponse::TemporaryRedirect()
+                .insert_header(("Location", location))
+                .finish();
+        }
+    }
+
+    let file = match pages::resolve(&record, &relative) {
         Some(f) => f,
         None => return HttpResponse::NotFound().finish(),
     };
@@ -381,6 +425,7 @@ fn serve_site(state: &AppState, app_id: &str, tail: &str) -> HttpResponse {
             &record.app_id,
             &record.manifest.name,
             &record.effective_version(),
+            record.revision(),
             &tunnels,
         );
         HttpResponse::Ok()
@@ -391,7 +436,7 @@ fn serve_site(state: &AppState, app_id: &str, tail: &str) -> HttpResponse {
         match std::fs::read(&file) {
             Ok(bytes) => HttpResponse::Ok()
                 .content_type(content_type)
-                .insert_header(("Cache-Control", "public, max-age=300"))
+                .insert_header(("Cache-Control", app_asset_cache_control(&record, versioned, &file)))
                 .body(bytes),
             Err(_) => HttpResponse::NotFound().finish(),
         }
@@ -407,7 +452,7 @@ pub async fn app_site_root(
     if session_user(&req, &state).is_none() {
         return HttpResponse::Unauthorized().finish();
     }
-    serve_site(&state, &app_id, "")
+    serve_site(&req, &state, &app_id, "")
 }
 
 pub async fn app_site_file(
@@ -419,7 +464,7 @@ pub async fn app_site_file(
     if session_user(&req, &state).is_none() {
         return HttpResponse::Unauthorized().finish();
     }
-    serve_site(&state, &app_id, &tail)
+    serve_site(&req, &state, &app_id, &tail)
 }
 
 pub async fn appkit(path: web::Path<(String, String)>) -> HttpResponse {
@@ -634,6 +679,7 @@ fn serve_dev_site(_state: &AppState, package: &DevPackage, tail: &str) -> HttpRe
             &package.record.app_id,
             &package.record.manifest.name,
             &package.record.effective_version(),
+            0,
             &tunnels,
             "/api/dev-apps",
         );
@@ -1223,7 +1269,7 @@ async fn handle_upload(
         &user_id,
         "http",
         Some("upload"),
-        "info",
+        "debug",
         &format!("写入 {}", display),
         None,
         None,
@@ -1868,12 +1914,12 @@ pub async fn skill_tunnel_ws(
                         let _ = session
                             .text(json!({ "t": "ready", "app_id": app_id, "name": name }).to_string())
                             .await;
-                        state_clone.ai.models.app_log_model.insert(
+                        state_clone.apps.log(
                             &app_id,
                             &user_id,
                             "background",
                             Some(&name),
-                            "info",
+                            "debug",
                             "通道已连接",
                             None,
                             None,

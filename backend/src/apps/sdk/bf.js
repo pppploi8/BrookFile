@@ -4,7 +4,7 @@
   var APP = window.BF_APP || {};
   var appId = APP.id || APP.appId || '';
   var apiBase = (APP.api || '/api/apps') + '/' + appId;
-  var siteBase = apiBase + '/site/';
+  var siteBase = apiBase + '/site/' + (APP.revision ? 'v' + APP.revision + '/' : '');
   var tunnels = APP.tunnels || [];
 
   function fail(code, message) {

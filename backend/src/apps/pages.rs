@@ -71,8 +71,8 @@ pub fn resolve(record: &AppRecord, relative: &str) -> Option<PathBuf> {
     Some(canon)
 }
 
-pub fn inject_sdk(html: &str, app_id: &str, app_name: &str, version: &str, tunnels: &[(String, String)]) -> String {
-    inject_sdk_at(html, app_id, app_name, version, tunnels, "/api/apps")
+pub fn inject_sdk(html: &str, app_id: &str, app_name: &str, version: &str, revision: u64, tunnels: &[(String, String)]) -> String {
+    inject_sdk_at(html, app_id, app_name, version, revision, tunnels, "/api/apps")
 }
 
 pub fn inject_sdk_at(
@@ -80,6 +80,7 @@ pub fn inject_sdk_at(
     app_id: &str,
     app_name: &str,
     version: &str,
+    revision: u64,
     tunnels: &[(String, String)],
     api_base: &str,
 ) -> String {
@@ -91,11 +92,12 @@ pub fn inject_sdk_at(
     )
     .unwrap_or_else(|_| "[]".to_string());
     let config = format!(
-        "<script>window.BF_APP={{id:{},appId:{},name:{},version:{},api:{},tunnels:{}}};</script>",
+        "<script>window.BF_APP={{id:{},appId:{},name:{},version:{},revision:{},api:{},tunnels:{}}};</script>",
         serde_json::to_string(app_id).unwrap_or_else(|_| "\"\"".to_string()),
         serde_json::to_string(app_id).unwrap_or_else(|_| "\"\"".to_string()),
         serde_json::to_string(app_name).unwrap_or_else(|_| "\"\"".to_string()),
         serde_json::to_string(version).unwrap_or_else(|_| "\"\"".to_string()),
+        revision,
         serde_json::to_string(api_base).unwrap_or_else(|_| "\"/api/apps\"".to_string()),
         tunnel_json,
     );
@@ -119,4 +121,25 @@ pub fn inject_sdk_at(
 
 pub fn page_url(app_id: &str) -> String {
     format!("/api/apps/{}/site/", app_id)
+}
+
+pub fn page_url_for(record: &AppRecord) -> String {
+    if record.is_builtin() {
+        page_url(&record.app_id)
+    } else {
+        format!("/api/apps/{}/site/v{}/", record.app_id, record.revision())
+    }
+}
+
+pub fn is_hashed_asset(path: &Path) -> bool {
+    let stem = match path.file_stem().and_then(|s| s.to_str()) {
+        Some(stem) => stem,
+        None => return false,
+    };
+    stem.match_indices('-').any(|(index, _)| {
+        let suffix = &stem[index + 1..];
+        suffix.len() >= 8
+            && suffix.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            && suffix.chars().any(|c| c.is_ascii_alphabetic())
+    })
 }

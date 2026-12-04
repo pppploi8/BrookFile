@@ -161,11 +161,10 @@ function logLabel(app: AiApp): string {
   if (!level) return t('aiOpen.logs')
   const map: Record<LogLevel, string> = {
     debug: t('aiOpen.logsLevelDebug'),
-    info: t('aiOpen.logsLevelInfo'),
     warn: t('aiOpen.logsLevelWarn'),
     error: t('aiOpen.logsLevelError'),
   }
-  return `${t('aiOpen.logs')} · ${map[level]}`
+  return `${t('aiOpen.logs')} · ${map[level] || map.debug}`
 }
 
 function onDragStart(index: number, e: DragEvent): void {
@@ -389,7 +388,6 @@ function onBindingsSaved(bindings: AiApp['bindings']): void {
   margin-right: 6px;
   background: var(--el-text-color-placeholder);
 }
-.log-dot.info { background: var(--el-color-info); }
 .log-dot.warn { background: var(--el-color-warning); }
 .log-dot.error { background: var(--el-color-error); }
 .apps-empty {

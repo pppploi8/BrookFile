@@ -29,6 +29,11 @@
       </div>
       <div v-else-if="!info?.entryUrl" class="runner-state">{{ t('aiOpen.runnerRemoved') }}</div>
       <div v-else class="runner-frame">
+        <div v-if="frameLoading" class="runner-loading">
+          <el-icon class="is-loading" :size="32"><Loading /></el-icon>
+          <span>{{ t('aiOpen.runnerLoading') }}</span>
+          <span class="runner-loading-hint">{{ t('aiOpen.runnerLoadingHint') }}</span>
+        </div>
         <iframe ref="frameEl" :key="frameKey" :src="frameSrc" class="runner-iframe" allow="clipboard-read; clipboard-write" @load="onFrameLoad"></iframe>
       </div>
     </div>
@@ -57,6 +62,7 @@ import {
   Lock,
   Key,
   Search,
+  Loading,
 } from '@element-plus/icons-vue'
 import { appsState, getRunnerInfo, listApps, type RunnerInfo } from '@/api/ai'
 import { useThemeStore } from '@/stores/theme'
@@ -75,6 +81,7 @@ const info = ref<RunnerInfo | null>(null)
 const runnerEl = ref<HTMLElement>()
 const frameKey = ref(0)
 const frameEl = ref<HTMLIFrameElement>()
+const frameLoading = ref(true)
 const frameTitle = ref('')
 const frameActions = ref<{ id: string; label: string; icon?: string }[]>([])
 const closeGuard = ref(false)
@@ -206,6 +213,7 @@ function sendChromeAction(id: string): void {
 }
 
 function onFrameLoad(): void {
+  frameLoading.value = false
   frameTitle.value = ''
   frameActions.value = []
   closeGuard.value = false
@@ -300,6 +308,7 @@ function resetFrameState(): void {
   closeGuard.value = false
   frameTitle.value = ''
   frameActions.value = []
+  frameLoading.value = true
 }
 </script>
 
@@ -365,6 +374,24 @@ function resetFrameState(): void {
   width: 100%;
   height: 100%;
   display: flex;
+  position: relative;
+}
+.runner-loading {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  background: var(--el-bg-color);
+  color: var(--el-text-color-regular);
+  font-size: 14px;
+}
+.runner-loading-hint {
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
 }
 .runner-iframe {
   flex: 1;

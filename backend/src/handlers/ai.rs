@@ -487,6 +487,11 @@ pub async fn apps_list(http_req: HttpRequest, state: web::Data<AppState>) -> Htt
             "version": record.effective_version(),
             "origin": if record.is_builtin() { "builtin" } else { "custom" },
             "enabled": enabled,
+            "exports": record.manifest.exports.iter().map(|item| json!({
+                "name": item.name,
+                "description": item.description,
+            })).collect::<Vec<_>>(),
+            "imports": record.manifest.imports.clone(),
             "dirReady": record
                 .manifest
                 .dirs
@@ -680,7 +685,7 @@ pub async fn runner_info(
         .collect();
     let tunnel_ready = !record.manifest.tunnels.iter().any(|t| !state.apps.tunnels.is_online(&record.app_id, &t.name));
     let entry_url = if record.manifest.form == "static" {
-        Value::String(pages::page_url(&record.app_id))
+        Value::String(pages::page_url_for(&record))
     } else {
         match record.manifest.tunnels.iter().find(|t| t.r#type == "http") {
             Some(t) => Value::String(format!("/api/apps/{}/tunnel/{}/", record.app_id, t.name)),
@@ -693,7 +698,7 @@ pub async fn runner_info(
         "form": record.manifest.form,
         "renderMode": if record.manifest.render_mode() == "full" { "fullscreen" } else { "embedded" },
         "version": record.effective_version(),
-        "pageUrl": if record.manifest.form == "static" { json!(pages::page_url(&record.app_id)) } else { Value::Null },
+        "pageUrl": if record.manifest.form == "static" { json!(pages::page_url_for(&record)) } else { Value::Null },
         "entryUrl": entry_url,
         "tunnels": tunnels,
         "tunnelReady": tunnel_ready,
@@ -1035,7 +1040,8 @@ pub async fn admin_accept_update(
     if let Err(e) = registry::copy_package(&pending_dir, &record.dir) {
         return crate::handlers::response::internal_error_response("/api/ai/apps/admin/accept_update", &e);
     }
-    let pending_meta = record.pending.as_ref().map(|(m, _)| m.clone()).unwrap_or_default();
+    let mut pending_meta = record.pending.as_ref().map(|(m, _)| m.clone()).unwrap_or_default();
+    pending_meta.revision = record.revision().saturating_add(1);
     let _ = registry::write_meta(&record.dir, &pending_meta);
     let _ = std::fs::remove_dir_all(&pending_dir);
     let _ = state.ai.models.dev_session_model.delete(&record.app_id);
@@ -1266,6 +1272,9 @@ pub async fn admin_import(
     }
     let mut new_meta = meta.unwrap_or_default();
     new_meta.app_id = app_id.clone();
+    if new_meta.revision == 0 {
+        new_meta.revision = 1;
+    }
     if new_meta.source.is_empty() {
         new_meta.source = registry::SOURCE_APP.to_string();
     }

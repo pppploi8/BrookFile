@@ -928,6 +928,9 @@ impl AppLogModel {
         duration_ms: Option<i64>,
         detail: Option<&str>,
     ) {
+        if !matches!(level, "debug" | "warn" | "error") {
+            return;
+        }
         let conn = match self.pool.get() {
             Ok(c) => c,
             Err(e) => {

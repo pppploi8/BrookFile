@@ -6,7 +6,7 @@ export type AppForm = 'static' | 'tunnel'
 export type RenderMode = 'fullscreen' | 'embedded'
 export type AppStatus = 'pending' | 'active' | 'offline' | 'dev'
 export type AppOrigin = 'builtin' | 'custom'
-export type LogLevel = 'debug' | 'info' | 'warn' | 'error'
+export type LogLevel = 'debug' | 'warn' | 'error'
 export type LogSource = 'http' | 'timer' | 'background' | 'lifecycle'
 
 export interface AccessDir {

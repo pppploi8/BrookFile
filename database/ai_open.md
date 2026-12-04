@@ -150,7 +150,7 @@ TTL 到期只把 `running` 置 0，不删除包、绑定、日志或用户数据
 | user_id | TEXT | NOT NULL REFERENCES users(id) | 触发用户 |
 | source | TEXT | NOT NULL CHECK IN ('http','timer','background','lifecycle') | 来源 |
 | source_name | TEXT | NULL | 定时任务名或隧道名 |
-| level | TEXT | NOT NULL CHECK IN ('info','warn','error') | 级别 |
+| level | TEXT | NOT NULL CHECK IN ('debug','warn','error') | 级别；debug 仅调试会话落库 |
 | message | TEXT | NOT NULL | 一行摘要 |
 | duration_ms | INTEGER | NULL | 调用耗时 |
 | detail | TEXT | NULL | JSON 详情，单条截断到 16 KB |

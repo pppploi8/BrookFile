@@ -317,10 +317,6 @@ export async function changePassword(oldPassword: string, newPassword: string): 
   return requestWithSuccess({ method: 'POST', url: '/user/change_password', data: { old_password: oldPassword, new_password: newPassword } })
 }
 
-export async function updateFeatureOrder(featureOrder: string): Promise<ApiResponse> {
-  return requestWithSuccess({ method: 'POST', url: '/user/update_feature_order', data: { feature_order: featureOrder } })
-}
-
 export async function browseFolders(path?: string): Promise<BrowseResponse> {
   const data = path ? { path } : {}
   return request({ method: 'POST', url: '/system/browse', data })

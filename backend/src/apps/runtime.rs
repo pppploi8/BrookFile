@@ -71,7 +71,6 @@ export const notify = { send: (message) => call('notify.send', message || {}) };
 export const push = { send: (data) => call('push.send', { data }) };
 export const log = {
   debug: (message) => call('log.write', { level: 'debug', message: String(message) }),
-  info: (message) => call('log.write', { level: 'info', message: String(message) }),
   warn: (message) => call('log.write', { level: 'warn', message: String(message) }),
   error: (message) => call('log.write', { level: 'error', message: String(message) })
 };
@@ -94,6 +93,13 @@ export const background = {
   cancel: (jobId) => call('background.cancel', { job_id: jobId })
 };
 export const config = { get: (key) => call('config.get', { key }) };
+export const apps = {
+  call: (appId, method, payload) => call('apps.call', {
+    app_id: appId,
+    method: method,
+    payload: payload === undefined ? {} : payload
+  })
+};
 export const ws = {
   open: (url, options) => call('ws.open', Object.assign({ url }, options || {})).id,
   on: (id, event, handler) => {
@@ -110,7 +116,7 @@ export function fileRef(key, path, options) {
 export function uploadRef(key, path, options) {
   return { __bfUpload: Object.assign({ key, path }, options || {}) };
 }
-export default { fs, sqlite, text, http, hash, notify, push, log, channel, background, config, ws, fileRef, uploadRef };
+export default { fs, sqlite, text, http, hash, notify, push, log, channel, background, config, ws, apps, fileRef, uploadRef };
 "#;
 
 const JS_HELPERS: &str = r#"
@@ -180,6 +186,31 @@ pub struct ExecCtx {
     pub notify_allowed: bool,
     pub sqlite: Mutex<HashMap<String, rusqlite::Connection>>,
     pub dev: bool,
+    pub imports: Vec<String>,
+}
+
+thread_local! {
+    static APP_CALL_DEPTH: std::cell::Cell<u32> = std::cell::Cell::new(0);
+}
+
+struct AppCallGuard;
+
+impl AppCallGuard {
+    fn enter() -> Result<Self, HostError> {
+        APP_CALL_DEPTH.with(|depth| {
+            if depth.get() >= 6 {
+                return Err(HostError::new("APP_CALL_DEPTH_EXCEEDED", "应用间调用层级过深"));
+            }
+            depth.set(depth.get() + 1);
+            Ok(AppCallGuard)
+        })
+    }
+}
+
+impl Drop for AppCallGuard {
+    fn drop(&mut self) {
+        APP_CALL_DEPTH.with(|depth| depth.set(depth.get().saturating_sub(1)));
+    }
 }
 
 fn now_millis() -> u64 {
@@ -308,6 +339,7 @@ impl ExecCtx {
             "ws.send" => self.op_ws_send(payload),
             "ws.close" => self.op_ws_close(payload),
             "config.get" => self.op_config_get(payload),
+            "apps.call" => self.op_apps_call(payload),
             _ => Err(HostError::new("E_OP", format!("未定义的操作：{}", op))),
         }
     }
@@ -470,7 +502,7 @@ impl ExecCtx {
             model
                 .insert(&record_id, &self.user_id, &original, &name, is_dir, size)
                 .map_err(|e| HostError::new("E_IO", e))?;
-            self.hub.log(&self.app_id, &self.user_id, self.source.as_str(), self.source_name.as_deref(), "info", &format!("删除 {}（已移入回收站）", original), None, None);
+            self.hub.log(&self.app_id, &self.user_id, self.source.as_str(), self.source_name.as_deref(), "debug", &format!("删除 {}（已移入回收站）", original), None, None);
             self.record_activity("delete", Some(rel));
             return Ok(json!({ "ok": true, "recycled": true }));
         }
@@ -717,10 +749,9 @@ impl ExecCtx {
 
     fn op_log(&self, payload: &Json) -> Result<Json, HostError> {
         let level = match payload.get("level").and_then(|v| v.as_str()) {
-            Some("debug") => "debug",
             Some("warn") => "warn",
             Some("error") => "error",
-            _ => "info",
+            _ => "debug",
         };
         let message = payload.get("message").and_then(|v| v.as_str()).unwrap_or("");
         self.hub.log(
@@ -908,6 +939,110 @@ impl ExecCtx {
             .map_err(|e| HostError::new("E_DATA", e))?
             .unwrap_or_else(|| "true".to_string());
         Ok(json!({ "key": key, "value": value == "true" }))
+    }
+
+    fn op_apps_call(&self, payload: &Json) -> Result<Json, HostError> {
+        let target_app = payload
+            .get("app_id")
+            .and_then(Json::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let method = payload
+            .get("method")
+            .and_then(Json::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if target_app.is_empty()
+            || target_app.len() > 64
+            || target_app.starts_with('-')
+            || target_app.ends_with('-')
+            || !target_app
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        {
+            return Err(HostError::new("APP_ID_INVALID", "目标 app_id 非法"));
+        }
+        if method.is_empty()
+            || !method.chars().next().map(|c| c.is_ascii_alphabetic()).unwrap_or(false)
+            || !method.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        {
+            return Err(HostError::new("APP_METHOD_INVALID", "目标函数名非法"));
+        }
+        if target_app == self.app_id {
+            return Err(HostError::new("APP_CALL_SELF", "应用不能调用自身"));
+        }
+        if !self.imports.iter().any(|id| id == &target_app) {
+            return Err(HostError::new(
+                "APP_IMPORT_NOT_DECLARED",
+                format!("未在 imports 中声明应用：{}", target_app),
+            ));
+        }
+        let record = crate::apps::registry::load(&target_app)
+            .ok_or_else(|| HostError::new("APP_TARGET_NOT_FOUND", format!("应用不存在：{}", target_app)))?;
+        if !self.hub.is_active(&target_app) {
+            return Err(HostError::new(
+                "APP_TARGET_INACTIVE",
+                format!("应用未上架或已停用：{}", target_app),
+            ));
+        }
+        if !record.manifest.exports.iter().any(|item| item.name == method) {
+            return Err(HostError::new(
+                "APP_EXPORT_NOT_FOUND",
+                format!("应用 {} 未对外暴露 {}", target_app, method),
+            ));
+        }
+
+        let mut dirs = self.hub.bindings_for(&self.user_id, &target_app);
+        dirs.retain(|key, _| record.manifest.dirs.iter().any(|item| &item.key == key));
+        let missing: Vec<String> = record
+            .manifest
+            .dirs
+            .iter()
+            .filter(|item| item.required && !dirs.contains_key(&item.key))
+            .map(|item| item.key.clone())
+            .collect();
+        if !missing.is_empty() {
+            return Err(HostError::new(
+                "APP_TARGET_NO_DATA_DIR",
+                format!("应用 {} 未绑定数据目录：{}", target_app, missing.join("、")),
+            ));
+        }
+
+        let _guard = AppCallGuard::enter()?;
+        let argument = payload.get("payload").cloned().unwrap_or(json!({}));
+        let timeout = payload
+            .get("timeout_ms")
+            .and_then(Json::as_u64)
+            .unwrap_or(10000)
+            .clamp(1000, 30000);
+        let exec = Arc::new(ExecCtx {
+            app_id: target_app.clone(),
+            user_id: self.user_id.clone(),
+            hub: Arc::clone(&self.hub),
+            dirs,
+            source: "app".to_string(),
+            source_name: Some(format!("{}:{}", self.app_id, method)),
+            notify_allowed: record.manifest.permissions.notify,
+            sqlite: Mutex::new(HashMap::new()),
+            dev: false,
+            imports: record.manifest.imports.clone(),
+        });
+        run_with_session(
+            &record.dir,
+            exec,
+            &record.manifest.entry.script,
+            &method,
+            argument,
+            Duration::from_millis(timeout),
+        )
+        .map_err(|error| {
+            HostError::new(
+                &error.code,
+                format!("应用 {} 的 {} 调用失败：{}", target_app, method, error.message),
+            )
+        })
     }
 }
 

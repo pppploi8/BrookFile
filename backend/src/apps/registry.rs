@@ -7,7 +7,11 @@ use std::path::{Path, PathBuf};
 
 pub const SOURCE_APP: &str = "app";
 pub const SOURCE_BUILTIN: &str = "builtin";
-pub const BUILTIN_IDS: &[&str] = &["notes", "passwords", "ebooks"];
+
+fn default_revision() -> u64 {
+    1
+}
+pub const BUILTIN_IDS: &[&str] = &["notes", "passwords", "ebooks", "schedule"];
 
 #[derive(Embed)]
 #[folder = "builtin-apps"]
@@ -20,6 +24,8 @@ pub struct AppMeta {
     pub app_id: String,
     #[serde(default)]
     pub version: String,
+    #[serde(default = "default_revision")]
+    pub revision: u64,
     #[serde(default)]
     pub submitted_at: String,
     #[serde(default)]
@@ -56,6 +62,14 @@ impl AppRecord {
             self.meta.version.clone()
         } else {
             self.manifest.version.clone()
+        }
+    }
+
+    pub fn revision(&self) -> u64 {
+        if self.is_builtin() {
+            0
+        } else {
+            self.meta.revision.max(1)
         }
     }
 }
@@ -143,6 +157,7 @@ pub fn load_meta(dir: &Path, app_id: &str, builtin: bool) -> AppMeta {
         None => AppMeta {
             app_id: app_id.to_string(),
             version: String::new(),
+            revision: 1,
             submitted_at: fs::metadata(dir)
                 .and_then(|m| m.modified())
                 .map(|t| chrono::DateTime::<chrono::Utc>::from(t).format("%Y-%m-%d %H:%M:%S").to_string())
@@ -162,6 +177,9 @@ fn load_record(app_id: &str, dir: &Path, source: &str) -> Option<AppRecord> {
     if meta.app_id.is_empty() {
         meta.app_id = app_id.to_string();
     }
+    if meta.revision == 0 {
+        meta.revision = 1;
+    }
     if meta.source.is_empty() {
         meta.source = source.to_string();
     }
@@ -176,6 +194,9 @@ fn load_record(app_id: &str, dir: &Path, source: &str) -> Option<AppRecord> {
                 let mut pending_meta = load_meta(&pending_dir, app_id, builtin);
                 if pending_meta.app_id.is_empty() {
                     pending_meta.app_id = app_id.to_string();
+                }
+                if pending_meta.revision == 0 {
+                    pending_meta.revision = 1;
                 }
                 Some((pending_meta, pending_manifest))
             }

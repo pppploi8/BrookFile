@@ -281,16 +281,20 @@ def test_ai_open(session, root_path):
             'timers': [{'name': 'tick', 'schedule': '* * * * * *', 'script': 'main.js', 'method': 'tick'}],
             'tunnels': [{'name': 'web', 'type': 'http'}, {'name': 'chat', 'type': 'ws'}],
             'cli': [{'name': 'ping', 'description': '测试 CLI 调用', 'input': '{}'}],
+            'imports': ['schedule'],
         }, ensure_ascii=False))
         zf.writestr('meta.json', json.dumps({'app_id': 'test-app', 'client_name': CLIENT_NAME}))
         zf.writestr('icon.svg', ICON_SVG)
         zf.writestr('main.js', """
-import { fs, log, push } from 'bf';
+import { fs, log, push, apps } from 'bf';
 export async function hello(payload) {
   const items = fs.list('data', '');
   return { echo: payload.name || '', count: items.length };
 }
 export function ping() { return { ok: true }; }
+export function workday(payload) { return apps.call('schedule', 'workdayGet', payload || {}); }
+export function callUndeclared() { return apps.call('notes', 'list', {}); }
+export function callNotExported() { return apps.call('schedule', 'eventGet', { id: '' }); }
 export function boom() { const e = new Error('boom'); e.code = 'E_CUSTOM'; throw e; }
 export function onStart() { log.warn('lifecycle start'); return null; }
 export function onStop() { log.warn('lifecycle stop'); return null; }
@@ -330,6 +334,11 @@ export function pingBg() { return { ok: true }; }
     assert resp.json().get('fail_code') in ('PARAM_INVALID', 'PATH_NOT_FOUND'), resp.text
     resp = session.post(f'{BASE_URL}/api/ai/apps/bindings/save', json={
         'id': 'test-app', 'bindings': [{'dir_key': 'data', 'path': 'docs'}],
+    })
+    assert resp.json().get('success'), resp.text
+    os.makedirs(os.path.join(root_path, 'schedule'), exist_ok=True)
+    resp = session.post(f'{BASE_URL}/api/ai/apps/bindings/save', json={
+        'id': 'schedule', 'bindings': [{'dir_key': 'data', 'path': 'schedule'}],
     })
     assert resp.json().get('success'), resp.text
 
@@ -373,6 +382,16 @@ export function pingBg() { return { ok: true }; }
     call = session.post(f'{BASE_URL}/api/apps/test-app/boom', json={})
     assert call.json().get('success') is False
     assert call.json().get('fail_code') == 'E_CUSTOM', call.text
+
+    print('--- 轻应用：应用间调用 ---')
+    call = session.post(f'{BASE_URL}/api/apps/test-app/workday', json={'date': '2026-01-03'})
+    payload = call.json()
+    assert payload.get('success'), payload
+    assert payload['data']['workday'] is False and payload['data']['weekend'] is True, payload
+    call = session.post(f'{BASE_URL}/api/apps/test-app/callUndeclared', json={})
+    assert call.json().get('fail_code') == 'APP_IMPORT_NOT_DECLARED', call.text
+    call = session.post(f'{BASE_URL}/api/apps/test-app/callNotExported', json={})
+    assert call.json().get('fail_code') == 'APP_EXPORT_NOT_FOUND', call.text
 
     print('--- 轻应用：CLI 调用 ---')
     call = session.post(f'{BASE_URL}/api/skill/app/call',

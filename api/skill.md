@@ -71,6 +71,8 @@
 | `/api/skill/app/source` | `{ app_id }` | 下载应用源码包（zip） |
 | `/api/skill/app/logs` | `{ app_id, limit, cursor, level, source, user? }` | 增量拉取应用日志；普通连接只返回自己的记录，管理员可传 `user` 查看指定用户 |
 
+CLI 支持 `app logs <app_id> --level error --source timer` 按级别和来源筛选。
+
 应用包格式与清单校验见 `api/apps.md`。提交、更新、源码下载与隧道接入只对管理员连接开放，非管理员返回 `APP_FORBIDDEN`；`app status` 任意有效连接可查。
 
 CLI 调试命令：`app submit <目录> --dev`、`app update <app_id> <目录> --dev`、`app dev status|close|resume|destroy --app-id X`、`app dev bind --app-id X --key notes --path /ai_file_test`、`app dev settings --app-id X --ttl 30`、`app dev call --app-id X --method ping --body '{"k":1}'`；dev 隧道使用 `tunnel --app dev --name local --type http --upstream http://127.0.0.1:8123 --dev`。dev 页面地址为 `/ai/dev/<app_id>`，SDK 自动指向 `/api/dev-apps`。

@@ -118,37 +118,6 @@
           </div>
         </el-tab-pane>
 
-        <el-tab-pane :label="t('profile.featureOrder')" name="feature">
-          <div class="tab-content">
-            <div class="feature-order-wrapper">
-              <p class="feature-order-tip">{{ t('profile.featureOrderTip') }}</p>
-              <div class="feature-order-list">
-                <div
-                  v-for="(item, index) in featureItems"
-                  :key="item.key"
-                  class="feature-item"
-                  draggable="true"
-                  @dragstart="handleDragStart(index, $event)"
-                  @dragover.prevent
-                  @drop="handleDrop(index, $event)"
-                  @dragend="handleDragEnd"
-                  :class="{ dragging: dragIndex === index }"
-                >
-                  <el-icon class="drag-handle">
-                    <svg viewBox="0 0 24 24" fill="currentColor">
-                      <path d="M8 6a2 2 0 1 1-4 0 2 2 0 0 1 4 0zM8 12a2 2 0 1 1-4 0 2 2 0 0 1 4 0zM8 18a2 2 0 1 1-4 0 2 2 0 0 1 4 0zM14 6a2 2 0 1 1-4 0 2 2 0 0 1 4 0zM14 12a2 2 0 1 1-4 0 2 2 0 0 1 4 0zM14 18a2 2 0 1 1-4 0 2 2 0 0 1 4 0z"/>
-                    </svg>
-                  </el-icon>
-                  <el-icon class="feature-icon">
-                    <component :is="item.icon" />
-                  </el-icon>
-                  <span class="feature-label">{{ item.label }}</span>
-                </div>
-              </div>
-            </div>
-          </div>
-        </el-tab-pane>
-
         <el-tab-pane :label="t('profile.cloudBackup')" name="backup" style="height: 100%">
           <div class="tab-content backup-content">
             <div class="backup-toolbar">
@@ -477,13 +446,13 @@ import { ref, reactive, onMounted, computed, onUnmounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from '@/utils/message'
 import { ElMessageBox, type FormInstance, type FormRules } from 'element-plus'
-import { Plus, Refresh, Edit, Document, Delete, Link, MagicStick } from '@element-plus/icons-vue'
+import { Plus, Refresh, Edit, Document, Delete, Link } from '@element-plus/icons-vue'
 import { useUserStore } from '@/stores/user'
 import BackupLogDrawer from '@/components/BackupLogDrawer.vue'
 import RestoreDrawer from '@/components/RestoreDrawer.vue'
 import FolderSelect from '@/components/FolderSelect.vue'
 import MessagePushSettings from '@/components/ai/MessagePushSettings.vue'
-import { uploadAvatar, fetchAvatar, deleteAvatar, changePassword, listBackupRules, getBackupRule, createBackupRule, updateBackupRule, deleteBackupRule, updateFeatureOrder, listWebDavConfigs, createWebDavConfig, updateWebDavConfig, deleteWebDavConfig, listWebDavCors, saveWebDavCors, listSessions, updateSessionName, revokeSession } from '@/api/system'
+import { uploadAvatar, fetchAvatar, deleteAvatar, changePassword, listBackupRules, getBackupRule, createBackupRule, updateBackupRule, deleteBackupRule, listWebDavConfigs, createWebDavConfig, updateWebDavConfig, deleteWebDavConfig, listWebDavCors, saveWebDavCors, listSessions, updateSessionName, revokeSession } from '@/api/system'
 import type { SessionInfo } from '@/api/system'
 import router from '@/router'
 
@@ -503,73 +472,6 @@ const restoreDrawerRef = ref<InstanceType<typeof RestoreDrawer> | null>(null)
 const isMobile = ref(window.innerWidth <= 768)
 const handleResize = () => {
   isMobile.value = window.innerWidth <= 768
-}
-
-// 功能排序相关
-const allFeatures = computed(() => [
-  { key: 'file', label: computed(() => t('home.categories.files')), icon: Document },
-  { key: 'ai', label: computed(() => t('aiOpen.apps')), icon: MagicStick },
-])
-
-const featureOrder = ref<string[]>([])
-const dragIndex = ref<number | null>(null)
-
-const featureItems = computed(() => {
-  return featureOrder.value.map(key => {
-    const item = allFeatures.value.find(f => f.key === key)
-    return item ? { ...item, label: item.label.value } : null
-  }).filter((item): item is NonNullable<typeof item> => item !== null)
-})
-
-const initFeatureOrder = () => {
-  const savedOrder = userStore.user?.feature_order
-  const validKeys = allFeatures.value.map(f => f.key)
-  if (savedOrder) {
-    const savedKeys = savedOrder.split(',').filter(key => validKeys.includes(key))
-    validKeys.forEach(key => {
-      if (!savedKeys.includes(key)) {
-        savedKeys.push(key)
-      }
-    })
-    featureOrder.value = savedKeys
-  } else {
-    featureOrder.value = allFeatures.value.map(f => f.key)
-  }
-}
-
-const handleDragStart = (index: number, event: DragEvent) => {
-  dragIndex.value = index
-  if (event.dataTransfer) {
-    event.dataTransfer.effectAllowed = 'move'
-  }
-}
-
-const handleDrop = async (index: number, event: DragEvent) => {
-  event.preventDefault()
-  if (dragIndex.value === null || dragIndex.value === index) return
-
-  const items = [...featureOrder.value]
-  const removed = items.splice(dragIndex.value, 1)[0]
-  if (!removed) return
-  items.splice(index, 0, removed)
-  featureOrder.value = items
-
-  // 保存到后端
-  const orderString = items.join(',')
-  try {
-    const result = await updateFeatureOrder(orderString)
-    if (result.success) {
-      userStore.setFeatureOrder(orderString)
-      ElMessage.success({ __key: 'profile.featureOrderSaved' })
-    }
-  } catch {
-    // 如果保存失败，恢复原顺序
-    initFeatureOrder()
-  }
-}
-
-const handleDragEnd = () => {
-  dragIndex.value = null
 }
 
 const weekDays = computed(() => [
@@ -1196,7 +1098,6 @@ onMounted(() => {
   loadBackupList()
   loadWebdavList()
   loadSessionList()
-  initFeatureOrder()
   window.addEventListener('resize', handleResize)
 })
 
@@ -1351,68 +1252,6 @@ onUnmounted(() => {
   color: #909399;
 }
 
-/* 功能排序样式 */
-.feature-order-wrapper {
-  max-width: 500px;
-  margin: 0 auto;
-}
-
-.feature-order-tip {
-  font-size: 14px;
-  color: var(--el-text-color-secondary);
-  margin-bottom: 20px;
-  text-align: center;
-}
-
-.feature-order-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.feature-item {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 12px 16px;
-  background: var(--el-bg-color);
-  border: 1px solid var(--el-border-color-light);
-  border-radius: 8px;
-  cursor: grab;
-  transition: all 0.2s ease;
-}
-
-.feature-item:hover {
-  border-color: var(--el-color-primary-light-5);
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.06);
-}
-
-.feature-item.dragging {
-  opacity: 0.5;
-  border-color: var(--el-color-primary);
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
-}
-
-.feature-item:active {
-  cursor: grabbing;
-}
-
-.drag-handle {
-  color: var(--el-text-color-placeholder);
-  cursor: grab;
-}
-
-.feature-icon {
-  color: var(--el-color-primary);
-  font-size: 20px;
-}
-
-.feature-label {
-  font-size: 14px;
-  font-weight: 500;
-  color: var(--el-text-color-primary);
-}
-
 /* 移动端适配 */
 @media (max-width: 768px) {
   .profile-container {
@@ -1485,22 +1324,6 @@ onUnmounted(() => {
   .backup-table-wrapper {
     flex: 1;
     overflow: auto;
-  }
-
-  .feature-order-wrapper {
-    padding: 0;
-  }
-
-  .feature-item {
-    padding: 14px 16px;
-  }
-
-  .feature-icon {
-    font-size: 22px;
-  }
-
-  .feature-label {
-    font-size: 15px;
   }
 
   .profile-container .el-link .el-icon {

@@ -8,7 +8,7 @@
   python3 cli.py roots | list <路径> | read <路径> | write <路径> ...
   python3 cli.py memory list|read|write|edit|delete|search
   python3 cli.py notify --title <标题> [--body ...]
-  python3 cli.py app list|submit <目录>|status <app_id>|update <目录>|source <app_id>|logs <app_id>|call <app_id> <method> [--body <JSON>]
+  python3 cli.py app list|submit <目录>|status <app_id>|update <目录>|source <app_id>|logs <app_id> [--level ...] [--source ...]|call <app_id> <method> [--body <JSON>]
   python3 cli.py tunnel --app <app_id> --name <通道名> --type http|ws|tcp --upstream <地址>
   python3 cli.py docs install|skill|app
 """
@@ -567,6 +567,10 @@ def cmd_app(args):
             payload["cursor"] = args.cursor
         if args.user:
             payload["user"] = args.user
+        if args.level:
+            payload["level"] = args.level
+        if args.source:
+            payload["source"] = args.source
         data = request(server, "/api/skill/app/logs", payload)
         for item in data.get("items") or []:
             print("%s [%s] %s %s" % (item.get("time"), item.get("level"), item.get("source"), item.get("message")))
@@ -880,6 +884,8 @@ def main():
     p.add_argument("--output", "-o")
     p.add_argument("--cursor")
     p.add_argument("--user", help="管理员查看指定用户的日志")
+    p.add_argument("--level", choices=["debug", "warn", "error"], help="按日志级别筛选")
+    p.add_argument("--source", help="按日志来源筛选，如 http、timer、background、lifecycle")
     p.add_argument("--json", action="store_true", dest="json_output")
     p.add_argument("--dev", action="store_true", help="上传后创建 dev 调试会话（未启动，需 bind 后 start）")
     p.add_argument("--key", help="dev 绑定的目录 key")

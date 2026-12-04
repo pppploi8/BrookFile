@@ -33,20 +33,19 @@ import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { Bell } from '@element-plus/icons-vue'
 import { ClickOutside as vClickOutside } from 'element-plus'
-import { listNotices, noticesState, readAllNotices, type Notice } from '@/api/ai'
+import { listNotices, noticesState, readAllNotices } from '@/api/ai'
 
 const { t } = useI18n()
 const router = useRouter()
 const open = ref(false)
-const items = ref<Notice[]>(noticesState.map(n => ({ ...n })))
+const items = noticesState
 
-const unreadCount = computed(() => items.value.filter(n => !n.read).length)
-const recent = computed(() => items.value.slice(0, 3))
+const unreadCount = computed(() => items.filter(n => !n.read).length)
+const recent = computed(() => items.slice(0, 3))
 
 async function load(): Promise<void> {
   try {
-    const data = await listNotices(10, 0)
-    items.value = data.map(n => ({ ...n }))
+    await listNotices(200, 0)
   } catch {}
 }
 
@@ -64,7 +63,6 @@ function close(): void {
 async function markAll(): Promise<void> {
   try {
     await readAllNotices()
-    items.value.forEach(n => { n.read = true })
   } catch {}
 }
 

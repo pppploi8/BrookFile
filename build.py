@@ -11,7 +11,7 @@ FRONTEND_DIR = PROJECT_ROOT / "frontend"
 BACKEND_DIR = PROJECT_ROOT / "backend"
 BUILTIN_APPS_DIR = BACKEND_DIR / "builtin-apps"
 OUTPUT_DIR = PROJECT_ROOT / "output"
-BUILTIN_APP_IDS = ("notes", "passwords", "ebooks")
+BUILTIN_APP_IDS = ("notes", "passwords", "ebooks", "schedule")
 
 
 def run(cmd, cwd=None):

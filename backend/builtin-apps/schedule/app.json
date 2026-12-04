@@ -1,0 +1,23 @@
+{
+  "api": 1,
+  "name": "日程",
+  "version": "1.0.0",
+  "description": "日历、日程安排、重复事件与提醒通知",
+  "icon": "assets/schedule.svg",
+  "form": "static",
+  "page": "site/index.html",
+  "render": "embedded",
+  "dirs": [
+    { "key": "data", "name": "日程数据目录", "required": true }
+  ],
+  "entry": { "script": "scripts/main.js", "method": "eventList" },
+  "timers": [
+    { "name": "reminder", "schedule": "0 * * * * *", "script": "scripts/main.js", "method": "reminderTick" }
+  ],
+  "permissions": { "notify": true },
+  "requires": ["sqlite", "http", "notify", "log"],
+  "exports": [
+    { "name": "workdayGet", "description": "判断某天是否为工作日，返回放假、调休与节日名称" },
+    { "name": "workdayRange", "description": "批量判断日期区间内的工作日与休息日" }
+  ]
+}

@@ -26,14 +26,14 @@
 
 | 接口 | 请求 | 说明 |
 | --- | --- | --- |
-| `/api/ai/apps/list` | `{}` | `{ items, prefs }`；只返回已上架应用，并带当前用户的绑定、启用状态与日志摘要 |
+| `/api/ai/apps/list` | `{}` | `{ items, prefs }`；只返回已上架应用，并带当前用户的绑定、启用状态、日志摘要以及 `exports` / `imports` 声明 |
 | `/api/ai/apps/enable` | `{ id, enabled }` | 启用/停用；启用时触发 `onStart` 和后台脚本，停用时触发 `onStop` |
 | `/api/ai/apps/order` | `{ items: [appId] }` | 保存应用排序 |
 | `/api/ai/apps/bindings/get` | `{ id }` | `{ dirs: [{ key, purpose, required }], bindings }`；`dirs` 来自清单（`required` 默认 `true`），`bindings` 为用户已绑定路径 |
 | `/api/ai/apps/bindings/save` | `{ id, bindings: [{ dir_key, path }] }` | 保存目录绑定；绑定必须位于用户根目录内，`/` 表示用户根目录 |
 | `/api/ai/apps/runner_info` | `{ id }` | 运行器信息：`pageUrl`、`entryUrl`、`tunnelReady`、`enabled` 等 |
 
-内置应用 `notes`、`passwords`、`ebooks` 随网盘启动自动同步并上架；`/api/ai/apps/list` 对没有启用偏好的内置应用自动写入并返回 `enabled=true`。管理员删除内置应用返回 `BUILTIN_APP_PROTECTED`，下架/重新上架不受限。
+内置应用 `notes`、`passwords`、`ebooks`、`schedule` 随网盘启动自动同步并上架；`/api/ai/apps/list` 对没有启用偏好的内置应用自动写入并返回 `enabled=true`。管理员删除内置应用返回 `BUILTIN_APP_PROTECTED`，下架/重新上架不受限。
 
 ## 管理员应用管理
 
@@ -58,7 +58,7 @@
 | `/api/ai/logs/list` | `{ id, page, page_size, level, source, keyword }` | 分页返回 `{ items, total }`；普通用户只看自己的日志 |
 | `/api/ai/logs/clear` | `{ id }` | 清空当前用户在该应用的日志 |
 
-日志来源 `source`：`http` / `timer` / `background` / `lifecycle`；级别 `info` / `warn` / `error`。
+日志来源 `source`：`http` / `timer` / `background` / `lifecycle`；级别仅 `debug` / `warn` / `error`。`debug` 只在调试会话中落库，正式运行丢弃。
 
 ## 通知
 

@@ -55,12 +55,6 @@ export const useUserStore = defineStore('user', () => {
     avatarBlob.value = blob
   }
 
-  function setFeatureOrder(order: string) {
-    if (user.value) {
-      user.value = { ...user.value, feature_order: order }
-    }
-  }
-
   function setHasShares(enabled: boolean) {
     if (user.value) {
       user.value = { ...user.value, has_shares: enabled }
@@ -80,7 +74,6 @@ export const useUserStore = defineStore('user', () => {
     logout,
     setInitialized,
     setAvatar,
-    setFeatureOrder,
     setHasShares,
     loadSystemLogo,
   }

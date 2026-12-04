@@ -2,7 +2,7 @@ use r2d2_sqlite::SqliteConnectionManager;
 
 pub type Pool = r2d2::Pool<SqliteConnectionManager>;
 
-const SCHEMA_VERSION: i32 = 12;
+const SCHEMA_VERSION: i32 = 13;
 
 pub struct Database {
     pub pool: Pool,
@@ -378,6 +378,10 @@ impl Database {
             Self::upgrade_app_logs_v12(conn)?;
         }
 
+        if from < 13 {
+            Self::upgrade_app_logs_v13(conn)?;
+        }
+
         Ok(())
     }
 
@@ -409,7 +413,7 @@ impl Database {
                 user_id TEXT NOT NULL REFERENCES users(id),
                 source TEXT NOT NULL,
                 source_name TEXT,
-                level TEXT NOT NULL CHECK (level IN ('debug','info','warn','error')),
+                level TEXT NOT NULL CHECK (level IN ('debug','warn','error')),
                 message TEXT NOT NULL,
                 duration_ms INTEGER,
                 detail TEXT,
@@ -420,10 +424,70 @@ impl Database {
         conn.execute(
             "INSERT INTO app_logs (id, app_id, user_id, source, source_name, level, message, duration_ms, detail, created_at)
              SELECT id, app_id, user_id, source, source_name, level, message, duration_ms, detail, created_at
-             FROM app_logs_v11 WHERE level <> 'info'",
+             FROM app_logs_v11 WHERE level IN ('debug','warn','error')",
             [],
         )?;
         conn.execute("DROP TABLE app_logs_v11", [])?;
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_app_logs_app_created ON app_logs(app_id, created_at)",
+            [],
+        )?;
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_app_logs_app_user_created ON app_logs(app_id, user_id, created_at)",
+            [],
+        )?;
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_app_logs_app_level_created ON app_logs(app_id, level, created_at)",
+            [],
+        )?;
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_app_logs_created ON app_logs(created_at)",
+            [],
+        )?;
+        Ok(())
+    }
+
+    fn upgrade_app_logs_v13(conn: &r2d2::PooledConnection<SqliteConnectionManager>) -> Result<(), Box<dyn std::error::Error>> {
+        let exists: bool = conn.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'app_logs'",
+            [],
+            |row| row.get::<_, i64>(0),
+        )? > 0;
+        if !exists {
+            return Ok(());
+        }
+
+        for index in [
+            "idx_app_logs_app_created",
+            "idx_app_logs_app_user_created",
+            "idx_app_logs_app_level_created",
+            "idx_app_logs_created",
+        ] {
+            conn.execute(&format!("DROP INDEX IF EXISTS {}", index), [])?;
+        }
+        conn.execute("ALTER TABLE app_logs RENAME TO app_logs_v12", [])?;
+        conn.execute(
+            "CREATE TABLE app_logs (
+                id TEXT PRIMARY KEY,
+                app_id TEXT NOT NULL,
+                user_id TEXT NOT NULL REFERENCES users(id),
+                source TEXT NOT NULL,
+                source_name TEXT,
+                level TEXT NOT NULL CHECK (level IN ('debug','warn','error')),
+                message TEXT NOT NULL,
+                duration_ms INTEGER,
+                detail TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )",
+            [],
+        )?;
+        conn.execute(
+            "INSERT INTO app_logs (id, app_id, user_id, source, source_name, level, message, duration_ms, detail, created_at)
+             SELECT id, app_id, user_id, source, source_name, level, message, duration_ms, detail, created_at
+             FROM app_logs_v12 WHERE level IN ('debug','warn','error')",
+            [],
+        )?;
+        conn.execute("DROP TABLE app_logs_v12", [])?;
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_app_logs_app_created ON app_logs(app_id, created_at)",
             [],
@@ -633,7 +697,7 @@ impl Database {
                 user_id TEXT NOT NULL REFERENCES users(id),
                 source TEXT NOT NULL,
                 source_name TEXT,
-                level TEXT NOT NULL CHECK (level IN ('debug','info','warn','error')),
+                level TEXT NOT NULL CHECK (level IN ('debug','warn','error')),
                 message TEXT NOT NULL,
                 duration_ms INTEGER,
                 detail TEXT,

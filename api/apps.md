@@ -9,12 +9,16 @@
 ```json
 {
   "app_id": "my-app",
+  "version": "1.0.0",
+  "revision": 1,
   "client_name": "提交客户端",
   "source": "app",
   "submitted_at": "2026-01-01 00:00:00",
   "builtin": false
 }
 ```
+
+`meta.json` 中 `revision` 是服务端维护的内部缓存版本，与展示用 `app.json.version` 无关；新建应用从 1 开始，每次管理员接受更新时自动递增。不要依赖或手写这个值。
 
 `app.json` 字段：
 
@@ -35,6 +39,8 @@
 | background | object | 可选 `{ script, module }` 常驻脚本 |
 | timers | array | `[{ name, schedule, script, method }]`，六段 cron |
 | cli | array | `[{ name, description, input }]`，声明可供 Agent 通过 `app call` 调用的导出函数；最多 32 项，函数名需唯一。声明非空时，只允许调用声明中的函数，其他导出函数返回 `APP_METHOD_INVALID` |
+| exports | array | `[{ name, description }]`，对外暴露给其他应用调用的函数；最多 32 项，函数名需唯一且合法，`description` 必填、≤120 字 |
+| imports | array | 允许通过 `apps.call` 调用的其他应用 `app_id`；最多 16 项，需唯一 |
 | requires | array | 依赖声明 |
 | permissions | object | `{ "notify": true }` |
 
@@ -67,12 +73,34 @@ Skill CLI 专用，使用 `Authorization: Bearer <skill token>`。请求体：
 
 应用必须已上架、当前用户已启用、所有 required 目录已绑定；函数必须是脚本导出函数，参数按原样传入，返回值直接返回。CLI 对应命令为 `app call <app_id> <method> --body '<json>'`。适合饮食、消费等由 Agent 写入、页面只读的应用场景。未启用返回 `APP_NOT_ENABLED`，目录缺失返回 `APP_NO_DATA_DIR`。
 
+### 应用间调用
+
+应用通过 `apps.call(appId, method, payload)` 调用其他应用对外暴露的函数：
+
+```js
+import { apps } from 'bf';
+
+const day = apps.call('schedule', 'workdayGet', { date: '2026-12-05' });
+```
+
+约束：
+
+- 调用方必须在 `imports` 中声明目标 `app_id`，被调应用必须在 `exports` 中声明 `method`；未声明分别返回 `APP_IMPORT_NOT_DECLARED`、`APP_EXPORT_NOT_FOUND`；目标 `app_id` 非法或应用不存在返回 `APP_ID_INVALID` / `APP_TARGET_NOT_FOUND`。
+- 被调应用必须已上架（`active`），required 目录必须由当前用户绑定；否则返回 `APP_TARGET_INACTIVE` / `APP_TARGET_NO_DATA_DIR`。
+- 禁止调用自身（`APP_CALL_SELF`）；调用链最多 6 层（`APP_CALL_DEPTH_EXCEEDED`），单次调用超时 10 秒。
+- 被调函数需位于被调应用 `entry.script` 中；被调应用以独立 QuickJS 会话执行，返回值必须是 JSON 值；异常作为宿主错误向上抛出，消息包含「应用 X 的 Y 调用失败」。
+- 跨应用调用始终使用被调应用的正式包和当前用户的正式目录绑定，不使用其 dev 包；调用方可以处于 dev 会话。
+- `/api/ai/apps/list` 会返回每个应用的 `exports` 与 `imports`，可用于展示依赖关系。
+
+内置应用 `schedule` 对外暴露 `workdayGet({ date })` 与 `workdayRange({ start, end })`，前者返回指定日期是否工作日（考虑周末、法定节假日与调休），后者最多查询 366 天，返回逐日结果及 `workdays`、`restdays` 汇总。
+
 ### 静态页面
 
 | 接口 | 说明 |
 | --- | --- |
-| `GET /api/apps/{app_id}/site` | 重定向到站点根 |
+| `GET /api/apps/{app_id}/site` | 重定向到站点根；自制应用重定向到当前 `revision` 的版本路径 |
 | `GET /api/apps/{app_id}/site/{tail:.*}` | 返回包内静态文件；入口 HTML 注入 `window.BF_APP` 与 `/_appkit/{version}/bf.js` |
+| `GET /api/apps/{app_id}/site/v{revision}/{tail:.*}` | 自制应用的版本化静态路径；`revision` 不匹配返回 `404` |
 | `GET /_appkit/{version}/bf.js` | 浏览器端 `window.bf` SDK |
 | `GET /_appkit/{version}/ui.js` | Vue 3 + Element Plus 共享组件包，暴露 `window.BfUI` |
 | `GET /_appkit/{version}/ui.css` | Element Plus 主样式与暗色变量 |
@@ -80,7 +108,14 @@ Skill CLI 专用，使用 `Authorization: Bearer <skill token>`。请求体：
 
 `/_appkit` 资产不校验登录，版本必须等于宿主当前版本，不匹配返回 `404`；命中后带 `Cache-Control: public,max-age=31536000,immutable`。内置应用只从该路径引用 UI 资产，不自带 Element Plus、不写死颜色。
 
-页面里的 `bf` 提供 `call(method, payload)`、`file(method, payload)`、`save(method, fileOrBlob, payload)`、`push.on(handler)`、`channel(name)`、`tunnel(name)`、`app`、`setTheme`、`onTheme`、`chrome`。`bf.file` 返回 `Blob`；`bf.save` 先调用脚本方法取得上传票据，再把文件以 `multipart/form-data` 直接流式写入 Rust，文件内容不经过 QuickJS。`bf.app` 为 `{ id, appId, name, version, api, tunnels }`；`bf.tunnel(name)` 对 `http` 返回 `{ url(path), request(path, init) }`，对 `ws`/`tcp` 返回 `{ connect() }`。`bf.channel(name)` 支持 `send`、`onmessage`、`onopen`、`onclose`、`onpeers` 属性与指数退避重连。
+### 静态资源缓存
+
+- 内置应用的入口 HTML 使用 `Cache-Control: no-store`，每次打开重新取；`assets/` 下带内容 hash 的文件（如 `index-DEEyGIdP.js`）使用 `public,max-age=31536000,immutable`，内容不变时长期命中缓存。
+- 内置应用没有内容 hash 的文件使用 `no-cache`，避免文件被替换后继续命中旧缓存。
+- 自制应用的入口 URL 是 `/api/apps/{app_id}/site/v{revision}/`，`revision` 存在 `meta.json`，由服务端在管理员接受更新时递增。版本路径下的非 HTML 资源使用 `public,max-age=31536000,immutable`；旧的 `/site/` 路径会重定向到当前版本路径。
+- 自制应用的资源引用应使用相对路径或 `bf.site(path)`，不要写死 `/api/apps/{app_id}/site/assets/...`，否则更新后仍可能命中旧路径。
+
+页面里的 `bf` 提供 `call(method, payload)`、`file(method, payload)`、`save(method, fileOrBlob, payload)`、`push.on(handler)`、`channel(name)`、`tunnel(name)`、`app`、`setTheme`、`onTheme`、`chrome`。`bf.file` 返回 `Blob`；`bf.save` 先调用脚本方法取得上传票据，再把文件以 `multipart/form-data` 直接流式写入 Rust，文件内容不经过 QuickJS。`bf.app` 为 `{ id, appId, name, version, revision, api, tunnels }`；`bf.site(path)` 返回当前应用带 revision 的静态资源地址；`bf.tunnel(name)` 对 `http` 返回 `{ url(path), request(path, init) }`，对 `ws`/`tcp` 返回 `{ connect() }`。`bf.channel(name)` 支持 `send`、`onmessage`、`onopen`、`onclose`、`onpeers` 属性与指数退避重连。
 
 `bf.theme()` 返回当前主题 `light` / `dark`；`bf.onTheme(handler)` 注册后立即以当前主题回调一次，运行中主题切换时再次回调。宿主打开应用时在 iframe URL 带 `?theme=light|dark`，运行中通过 `bf:theme` `postMessage` 同步；应用可直接用 `html.dark` 选择器适配，也可订阅 `bf.onTheme` 手动切换样式。
 
@@ -112,13 +147,14 @@ dev 页面注入的 `BF_APP.api` 为 `/api/dev-apps`，因此 `bf.call`、`bf.fi
 
 内置应用随网盘二进制发布，源码位于 `backend/builtin-apps/{app_id}`，由 `rust_embed` 打包；启动时同步到工作目录 `.builtin-apps/{app_id}`，覆盖包内容但保留 `meta.json`、`backup`、`pending`。
 
-电子书、云笔记、密码库是独立前端 SPA：源码在 `frontend/apps/{app_id}`，复用 `frontend/src` 里的老组件与 store，业务接口在各应用自己的 `src/api.ts` / `src/ebook.ts` 中直连 `bf.call` / `bf.file` / `bf.save`，不再请求旧 `/api/*` 业务路由。构建命令：`npm run build:apps`，产物直接输出到 `backend/builtin-apps/{app_id}/site`，`app.json` 的 `page` 指向 `site/index.html`。当前内置应用：
+电子书、云笔记、密码库、日程是独立前端 SPA：源码在 `frontend/apps/{app_id}`，复用 `frontend/src` 里的老组件与 store，业务接口在各应用自己的 `src/api.ts` / `src/ebook.ts` 中直连 `bf.call` / `bf.file` / `bf.save`，不再请求旧 `/api/*` 业务路由。构建命令：`npm run build:apps`，产物直接输出到 `backend/builtin-apps/{app_id}/site`，`app.json` 的 `page` 指向 `site/index.html`。当前内置应用：
 
 | app_id | 名称 | 绑定目录 key |
 | --- | --- | --- |
 | `notes` | 云笔记 | `notes` |
 | `passwords` | 密码库 | `vault` |
 | `ebooks` | 电子书 | `library`（元数据目录）、`books`（电子书文件夹） |
+| `schedule` | 日程 | `data` |
 
 内置应用没有 `enabled` 偏好时，`/api/ai/apps/list` 会自动写入并返回启用状态；启动时已有的上架逻辑会把它们置为 `active`。管理员可下架、重新上架内置应用，但删除返回 `BUILTIN_APP_PROTECTED`。
 
@@ -166,7 +202,7 @@ import { fs, sqlite, text, http, notify, push, log, channel, background, config,
 - `http.request(options)`：受限 HTTP 请求。
 - `notify.send({ title, body, level })`：发通知给当前用户，需 `permissions.notify`。
 - `push.send(data)`：向当前用户页面推送。
-- `log.debug/info/warn/error`：写应用日志。`debug` 与 `info` 都是调试日志，仅在调试环境（dev 会话或 dev 预览）落库，发布后的正式运行直接忽略；`warn`/`error` 始终记录。成功操作不需要额外写日志。
+- `log.debug/warn/error`：写应用日志。日志只有 `debug` / `warn` / `error` 三个级别；`debug` 仅在调试环境（dev 会话或 dev 预览）落库，发布后的正式运行直接忽略；`warn`/`error` 始终记录。成功操作不需要额外写日志。
 - `channel.on(name, handler)`、`send(peer, data, name?)`、`broadcast(name, data, except)`、`peers(name)`：频道能力；在 `channel.on` 回调内 `send` 默认使用当前频道，也可显式传第三个参数。
 - `background.call(name, payload)`：调用常驻后台脚本导出函数，单次上限 30 秒，不能用于全盘扫描或全量索引。
 - `background.submit(name, payload)`：提交一次性后台任务，返回 `{ job_id }`；任务在独立 QuickJS 会话中执行，不设固定执行时长上限，进度通过 `push.send({ job_id, progress, message })` 上报。

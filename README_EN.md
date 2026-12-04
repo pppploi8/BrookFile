@@ -47,13 +47,14 @@ No backend edits, routes, tables or per-app services are required.
 
 ## Built-in apps
 
-Notes, Passwords and Ebooks are not hard-coded backend modules. They ship as three built-in AI apps:
+Notes, Passwords, Ebooks and Schedule are not hard-coded backend modules. They ship as four built-in AI apps:
 
 | App | Features |
 | --- | --- |
 | Notes | Markdown editing, tree, attachments, end-to-end encryption, full-text search, collaboration |
 | Passwords | Multiple vaults, end-to-end encryption, import/export |
 | Ebooks | TXT / EPUB / PDF reading, shelf, bookmarks and reading notes |
+| Schedule | Monthly calendar, agenda list, repeating events, reminders |
 
 They also show that the platform can carry real daily-use apps, not just demos.
 
@@ -72,6 +73,6 @@ They also show that the platform can carry real daily-use apps, not just demos.
 2. Put it in a writable working directory and run it.
 3. Open `http://<IP>:3000` and complete system initialization.
 
-The release includes Notes, Passwords and Ebooks. Self-made apps are not bundled; restore them from an app backup or place them under `apps/` in the working directory. Upgrading the binary does not overwrite that directory.
+The release includes Notes, Passwords, Ebooks and Schedule. Self-made apps are not bundled; restore them from an app backup or place them under `apps/` in the working directory. Upgrading the binary does not overwrite that directory.
 
 HTTPS is recommended in production, especially for end-to-end encrypted Notes and Passwords.

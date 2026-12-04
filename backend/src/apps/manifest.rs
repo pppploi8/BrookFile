@@ -73,6 +73,14 @@ pub struct CliDecl {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct ExportDecl {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
 pub struct Permissions {
     #[serde(default)]
     pub notify: bool,
@@ -112,6 +120,12 @@ pub struct Manifest {
     pub timers: Vec<TimerDecl>,
     #[serde(default)]
     pub cli: Vec<CliDecl>,
+    /// 对外暴露给其他应用的函数
+    #[serde(default)]
+    pub exports: Vec<ExportDecl>,
+    /// 依赖的其他应用 app_id，只有声明后才能调用其 exports
+    #[serde(default)]
+    pub imports: Vec<String>,
     #[serde(default)]
     pub requires: Vec<String>,
     #[serde(default)]
@@ -139,6 +153,16 @@ fn valid_key(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 32
         && value.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+}
+
+fn valid_app_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && value
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        && !value.starts_with('-')
+        && !value.ends_with('-')
 }
 
 impl Manifest {
@@ -290,6 +314,35 @@ impl Manifest {
         for module in &self.requires {
             if !matches!(module.as_str(), "fs" | "sqlite" | "text" | "http" | "notify" | "push" | "channel" | "background" | "hash" | "log" | "ws") {
                 errors.push(format!("requires 含未定义模块：{}", module));
+            }
+        }
+
+        if self.exports.len() > 32 {
+            errors.push("exports 最多 32 项".to_string());
+        }
+        let mut export_names: HashSet<&str> = HashSet::new();
+        for item in &self.exports {
+            if !valid_identifier(&item.name) {
+                errors.push(format!("exports.name 必须是合法函数名：{}", item.name));
+            }
+            if !export_names.insert(&item.name) {
+                errors.push(format!("exports.name 重复：{}", item.name));
+            }
+            if item.description.trim().is_empty() || item.description.chars().count() > 120 {
+                errors.push(format!("exports.description 必填且不超过 120 字：{}", item.name));
+            }
+        }
+
+        if self.imports.len() > 16 {
+            errors.push("imports 最多 16 项".to_string());
+        }
+        let mut import_ids: HashSet<&str> = HashSet::new();
+        for app_id in &self.imports {
+            if !valid_app_id(app_id) {
+                errors.push(format!("imports 含非法 app_id：{}", app_id));
+            }
+            if !import_ids.insert(app_id) {
+                errors.push(format!("imports.app_id 重复：{}", app_id));
             }
         }
 

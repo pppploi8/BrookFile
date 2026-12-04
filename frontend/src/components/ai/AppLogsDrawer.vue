@@ -107,7 +107,7 @@ const detailVisible = ref(false)
 const current = ref<AppLog | null>(null)
 const logs = ref<AppLog[]>([])
 
-const levelOptions: LogLevel[] = ['debug', 'info', 'warn', 'error']
+const levelOptions: LogLevel[] = ['debug', 'warn', 'error']
 const sourceOptions: LogSource[] = ['http', 'timer', 'background', 'lifecycle']
 
 const scoped = computed(() => logs.value)
@@ -152,11 +152,10 @@ watch([levelFilter, sourceFilter, keyword], () => { page.value = 1 })
 function levelLabel(level: LogLevel): string {
   const map: Record<LogLevel, string> = {
     debug: t('aiOpen.logsLevelDebug'),
-    info: t('aiOpen.logsLevelInfo'),
     warn: t('aiOpen.logsLevelWarn'),
     error: t('aiOpen.logsLevelError'),
   }
-  return map[level]
+  return map[level] || map.debug
 }
 
 function sourceLabel(source: LogSource): string {
@@ -288,9 +287,6 @@ async function clearLogs(): Promise<void> {
 }
 .level.debug {
   color: var(--el-color-info);
-}
-.level.info {
-  color: var(--el-text-color-secondary);
 }
 .level.warn {
   color: var(--el-color-warning);

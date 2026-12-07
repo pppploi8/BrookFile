@@ -39,7 +39,7 @@ fn run(hub: Arc<AppHub>) {
     let mut last_sync = Instant::now() - Duration::from_secs(10);
 
     loop {
-        if last_sync.elapsed() >= Duration::from_secs(2) {
+        if last_sync.elapsed() >= Duration::from_secs(1) {
             sync_watchers(&hub, &tx, &mut watchers);
             last_sync = Instant::now();
         }
@@ -129,6 +129,17 @@ fn dispatch(hub: &Arc<AppHub>, messages: Vec<WatchMessage>) {
         }
     }
 
+    for changes in changes_by_user.values_mut() {
+        let new_dirs: Vec<PathBuf> = changes
+            .values()
+            .filter(|change| change.is_dir && matches!(change.op.as_str(), "create" | "rename"))
+            .map(|change| change.path.clone())
+            .collect();
+        for dir in new_dirs {
+            scan_new_directory(&dir, changes, 0);
+        }
+    }
+
     let mut batches: BTreeMap<(String, String, usize), Vec<Value>> = BTreeMap::new();
     for (user_id, changes) in changes_by_user {
         let targets = app_targets(hub, &user_id, &records);
@@ -203,7 +214,11 @@ fn app_targets(hub: &AppHub, user_id: &str, records: &HashMap<String, AppRecord>
         targets.push(AppTarget {
             app_id: record.app_id.clone(),
             hooks: record.manifest.file_hooks.clone(),
-            bindings: hub.binding_paths(user_id, &record.app_id),
+            bindings: hub
+                .binding_paths(user_id, &record.app_id)
+                .into_iter()
+                .map(|(key, (_, path))| (key, path))
+                .collect(),
         });
     }
     targets
@@ -225,6 +240,36 @@ fn merge_change(existing: &mut Change, incoming: Change) {
         return;
     }
     *existing = incoming;
+}
+
+/// 新目录刚建立时，里面紧随其后写入的文件可能早于递归监听生效。
+/// 补扫一次目录内容，避免漏掉这类创建事件。
+fn scan_new_directory(dir: &Path, changes: &mut BTreeMap<String, Change>, depth: usize) {
+    if depth > 16 {
+        return;
+    }
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(_) => return,
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if is_internal(&path) {
+            continue;
+        }
+        let is_dir = entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false);
+        if is_dir {
+            scan_new_directory(&path, changes, depth + 1);
+            continue;
+        }
+        let key = path.to_string_lossy().to_string();
+        changes.entry(key).or_insert(Change {
+            path,
+            old_path: None,
+            op: "create".to_string(),
+            is_dir: false,
+        });
+    }
 }
 
 fn relative_path(base: &Path, path: &Path) -> Option<PathBuf> {

@@ -256,4 +256,10 @@ function isHolidayWork(date: string): boolean {
   margin: 0;
   font-size: 13px;
 }
+
+@media (max-width: 900px) {
+  .agenda-list {
+    overflow: visible;
+  }
+}
 </style>

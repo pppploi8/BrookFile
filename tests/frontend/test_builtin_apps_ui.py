@@ -191,11 +191,12 @@ def test_builtin_apps_ui(page, agent, root_path, workdir):
     assert '/files' in page.url, '关闭全屏轻应用后应回到进入前的位置'
     assert page.locator('.runner-full').count() == 0
 
-    for name in ('notes', 'vault', 'library/books'):
+    for name in ('notes', 'vault', 'library/books', 'schedule'):
         os.makedirs(os.path.join(root_path, name), exist_ok=True)
 
     bind(page, 'notes', 'notes', 'notes')
     bind(page, 'passwords', 'vault', 'vault')
+    bind(page, 'schedule', 'data', 'schedule')
     bind_many(page, 'ebooks', [
         {'dir_key': 'library', 'path': 'library'},
         {'dir_key': 'books', 'path': 'library/books'},
@@ -280,6 +281,28 @@ def test_builtin_apps_ui(page, agent, root_path, workdir):
     page.locator('.runner-toolbar .toolbar-right .el-button').first.wait_for(timeout=10000)
     assert page.locator('.runner-toolbar .toolbar-label').count() == 0, '移动端阅读器动作按钮不应显示文字'
     assert page.locator('.runner-toolbar').evaluate('el => el.scrollWidth <= el.clientWidth + 1'), '移动端标题栏不应横向溢出'
+    page.set_viewport_size({'width': 1280, 'height': 720})
+
+    for width, height, label in ((1024, 600, '平板'), (390, 600, '手机')):
+        page.set_viewport_size({'width': width, 'height': height})
+        page.goto(FRONTEND_URL + '/apps/schedule')
+        page.wait_for_selector('iframe.runner-iframe', timeout=20000)
+        frame = page.frame_locator('iframe.runner-iframe')
+        frame.locator('.schedule-app').wait_for(timeout=20000)
+        body = frame.locator('.app-body')
+        metrics = body.evaluate("el => ({ overflow: getComputedStyle(el).overflowY, scroll: el.scrollHeight, client: el.clientHeight })")
+        assert metrics['overflow'] in ('auto', 'scroll'), (label, metrics)
+        assert metrics['scroll'] > metrics['client'], (label, '日程内容应可纵向滚动', metrics)
+        last_cell = frame.locator('.day-cell').last
+        last_cell.scroll_into_view_if_needed()
+        last_cell.click()
+        page.wait_for_timeout(300)
+        assert frame.locator('.day-cell.selected').count() == 1, (label, '滚动到底部后日期格应可点击')
+        body.evaluate("el => el.scrollTop = el.scrollHeight")
+        page.wait_for_timeout(200)
+        visible_bottom = body.evaluate("el => el.getBoundingClientRect().bottom")
+        panel_bottom = frame.locator('.day-panel').evaluate("el => el.getBoundingClientRect().bottom")
+        assert panel_bottom <= visible_bottom + 2, (label, '日程底部应能滚动到视口内', panel_bottom, visible_bottom)
     page.set_viewport_size({'width': 1280, 'height': 720})
 
     page.goto(FRONTEND_URL + '/apps/notes')

@@ -276,7 +276,7 @@ impl Manifest {
                 errors.push(format!("file_hooks.dir 必须是已声明的 dirs.key：{}", hook.dir));
             }
             if hook.script.is_empty() || !relative_ok(&hook.script) {
-                errors.push(format!("file_hooks.script 必须是包内相对路径：{}", hook.method));
+                errors.push(format!("file_hooks.script 必须是包内相对路径：{}", hook.script));
             } else if !app_dir.join(&hook.script).is_file() {
                 errors.push(format!("file_hooks.script 不存在：{}", hook.script));
             }

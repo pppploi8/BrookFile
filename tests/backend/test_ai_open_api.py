@@ -18,6 +18,7 @@ from common import BASE_URL
 
 CLIENT_NAME = 'pytest-client'
 ICON_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4 4h16v16H4z"/></svg>'
+WS_BUFFERS = {}
 
 
 def skill(token, path, payload=None, raw=False):
@@ -33,12 +34,15 @@ def skill(token, path, payload=None, raw=False):
 
 
 def _recv_exact(sock, size):
-    data = b''
+    data = WS_BUFFERS.pop(sock.fileno(), b'')
     while len(data) < size:
         chunk = sock.recv(size - len(data))
         if not chunk:
             raise EOFError('websocket closed')
         data += chunk
+    if len(data) > size:
+        WS_BUFFERS[sock.fileno()] = data[size:]
+        data = data[:size]
     return data
 
 
@@ -61,7 +65,10 @@ def ws_connect(session, path, timeout=6, extra_headers=None):
     response = b''
     while b'\r\n\r\n' not in response:
         response += sock.recv(4096)
-    assert b'101' in response.split(b'\r\n')[0], response
+    head, _, rest = response.partition(b'\r\n\r\n')
+    assert b'101' in head.split(b'\r\n')[0], response
+    if rest:
+        WS_BUFFERS[sock.fileno()] = rest
     return sock
 
 
@@ -378,6 +385,7 @@ export function pingBg() { return { ok: true }; }
         'path': 'hook-note', 'name': '钩子笔记', 'description': '', 'encrypted': False,
     }).json()
     assert opened.get('success'), opened
+    time.sleep(2)
 
     def wait_note_hit(keyword, note_name):
         last = None

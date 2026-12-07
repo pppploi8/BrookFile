@@ -238,14 +238,19 @@ const emit = defineEmits<{
 @media (max-width: 900px) {
   .day-panel {
     flex: 0 0 auto;
-    max-height: 38%;
+    max-height: none;
     border-top: 1px solid var(--el-border-color-lighter);
     border-left: 0;
+    padding-bottom: 12px;
   }
 
   .day-panel-head {
     padding-top: 14px;
     padding-bottom: 8px;
+  }
+
+  .day-events {
+    overflow: visible;
   }
 }
 </style>

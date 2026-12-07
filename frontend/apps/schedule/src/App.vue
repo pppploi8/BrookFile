@@ -354,6 +354,8 @@ watch(selectedDate, refreshAgenda)
   display: flex;
   flex: 1;
   min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .calendar-pane {
@@ -483,6 +485,7 @@ watch(selectedDate, refreshAgenda)
   }
 
   .calendar-pane {
+    flex: 0 0 auto;
     padding: 0 8px 8px;
   }
 
@@ -496,9 +499,11 @@ watch(selectedDate, refreshAgenda)
 
   .app-body {
     flex-direction: column;
+    overflow-y: auto;
   }
 
   .agenda-pane {
+    flex: 0 0 auto;
     padding: 0 10px;
   }
 

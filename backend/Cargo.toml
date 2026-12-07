@@ -48,6 +48,7 @@ rust-embed = "8"
 md-5 = "0.10"
 quick-xml = "0.37"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+notify = "6.1"
 rquickjs = { version = "0.9", features = ["loader"] }
 lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "rustls-tls", "builder"] }
 tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }

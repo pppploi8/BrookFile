@@ -342,6 +342,60 @@ export function pingBg() { return { ok: true }; }
     })
     assert resp.json().get('success'), resp.text
 
+    print('--- 日程：CLI 管理 ---')
+    cli_list = skill(token, '/api/skill/app/call', {
+        'app_id': 'schedule', 'method': 'eventList',
+        'payload': {'start': '2026-12-07', 'end': '2026-12-13'},
+    })
+    assert cli_list['success'] is True and isinstance(cli_list['items'], list), cli_list
+    cli_saved = skill(token, '/api/skill/app/call', {
+        'app_id': 'schedule', 'method': 'eventSave',
+        'payload': {
+            'title': 'CLI 对话日程', 'start': '2026-12-08 10:00', 'duration': 30,
+            'all_day': False, 'repeat': 'none', 'reminder': 15,
+            'location': '线上', 'description': '通过 app call 管理',
+        },
+    })
+    assert cli_saved['success'] is True and cli_saved['id'], cli_saved
+    cli_event = skill(token, '/api/skill/app/call', {
+        'app_id': 'schedule', 'method': 'eventGet', 'payload': {'id': cli_saved['id']},
+    })
+    assert cli_event['event']['title'] == 'CLI 对话日程', cli_event
+    cli_deleted = skill(token, '/api/skill/app/call', {
+        'app_id': 'schedule', 'method': 'eventDelete', 'payload': {'id': cli_saved['id']},
+    })
+    assert cli_deleted['success'] is True, cli_deleted
+
+    print('--- 云笔记：文件变化钩子 ---')
+    os.makedirs(os.path.join(root_path, 'docs', 'hook-note'), exist_ok=True)
+    with open(os.path.join(root_path, 'docs', 'hook-note', '.notebook.json'), 'w', encoding='utf-8') as f:
+        json.dump({'name': '钩子笔记', 'description': ''}, f, ensure_ascii=False)
+    resp = session.post(f'{BASE_URL}/api/ai/apps/bindings/save', json={
+        'id': 'notes', 'bindings': [{'dir_key': 'notes', 'path': 'docs'}],
+    })
+    assert resp.json().get('success'), resp.text
+    opened = session.post(f'{BASE_URL}/api/apps/notes/notebookOpen', json={
+        'path': 'hook-note', 'name': '钩子笔记', 'description': '', 'encrypted': False,
+    }).json()
+    assert opened.get('success'), opened
+
+    def wait_note_hit(keyword, note_name):
+        last = None
+        for _ in range(30):
+            last = session.post(f'{BASE_URL}/api/apps/notes/noteSearch', json={'keyword': keyword}).json()
+            if last.get('success') and any(item.get('note_path') == note_name for item in last['data']['results']):
+                return
+            time.sleep(0.3)
+        raise AssertionError((keyword, last))
+
+    user_note = os.path.join(root_path, 'docs', 'hook-note', 'user-edit.md')
+    with open(user_note, 'w', encoding='utf-8') as f:
+        f.write('# 用户\n\n用户直接写入索引')
+    wait_note_hit('用户直接写入索引', 'user-edit.md')
+
+    skill(token, '/api/skill/fs/write', {'path': 'docs/hook-note/ai-edit.md', 'data': '# AI\n\nAI写入索引'})
+    wait_note_hit('AI写入索引', 'ai-edit.md')
+
     print('--- 轻应用：列表 ---')
     listed_apps = skill(token, '/api/skill/app/list')['items']
     target = next(i for i in listed_apps if i['app_id'] == 'test-app')

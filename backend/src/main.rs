@@ -151,6 +151,9 @@ async fn main() -> std::io::Result<()> {
         });
     }
 
+    crate::apps::file_watch::start(Arc::clone(&app_hub));
+    println!("File watcher started");
+
     std::thread::spawn(move || loop {
         std::thread::sleep(Duration::from_secs(60));
         ai_hub.maintenance();

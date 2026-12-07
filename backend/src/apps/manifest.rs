@@ -63,6 +63,19 @@ pub struct TimerDecl {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct FileHookDecl {
+    #[serde(default)]
+    pub dir: String,
+    #[serde(default)]
+    pub script: String,
+    #[serde(default)]
+    pub method: String,
+    /// 留空表示 create/update/delete/rename 全部监听。
+    #[serde(default)]
+    pub events: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
 pub struct CliDecl {
     #[serde(default)]
     pub name: String,
@@ -130,6 +143,9 @@ pub struct Manifest {
     pub background: Option<BackgroundDecl>,
     #[serde(default)]
     pub timers: Vec<TimerDecl>,
+    /// 监听绑定目录内的文件变化，命中后调用脚本导出函数。
+    #[serde(default, alias = "fileHooks")]
+    pub file_hooks: Vec<FileHookDecl>,
     #[serde(default)]
     pub cli: Vec<CliDecl>,
     /// 对外暴露的 HTTP API，由用户创建 key 后按方法授权。
@@ -248,6 +264,36 @@ impl Manifest {
             }
             if !dir_keys.insert(&dir.key) {
                 errors.push(format!("dirs.key 重复：{}", dir.key));
+            }
+        }
+
+        let mut file_hook_names: HashSet<String> = HashSet::new();
+        if self.file_hooks.len() > 16 {
+            errors.push("file_hooks 最多 16 项".to_string());
+        }
+        for hook in &self.file_hooks {
+            if !valid_key(&hook.dir) || !dir_keys.contains(hook.dir.as_str()) {
+                errors.push(format!("file_hooks.dir 必须是已声明的 dirs.key：{}", hook.dir));
+            }
+            if hook.script.is_empty() || !relative_ok(&hook.script) {
+                errors.push(format!("file_hooks.script 必须是包内相对路径：{}", hook.method));
+            } else if !app_dir.join(&hook.script).is_file() {
+                errors.push(format!("file_hooks.script 不存在：{}", hook.script));
+            }
+            if !valid_identifier(&hook.method) {
+                errors.push(format!("file_hooks.method 必须是合法函数名：{}", hook.method));
+            }
+            if !file_hook_names.insert(format!("{}:{}", hook.dir, hook.method)) {
+                errors.push(format!("file_hooks 的 dir + method 重复：{}:{}", hook.dir, hook.method));
+            }
+            let mut events: HashSet<&str> = HashSet::new();
+            for event in &hook.events {
+                if !matches!(event.as_str(), "create" | "update" | "delete" | "rename") {
+                    errors.push(format!("file_hooks.events 只能是 create/update/delete/rename：{}", event));
+                }
+                if !events.insert(event.as_str()) {
+                    errors.push(format!("file_hooks.events 重复：{}", event));
+                }
             }
         }
 

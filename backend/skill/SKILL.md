@@ -104,6 +104,21 @@ python3 cli.py app dev destroy --app-id <app_id>
 应用目录至少包含 `app.json`；提交、更新、源码下载与隧道接入只对管理员连接开放，普通连接会得到 `APP_FORBIDDEN`。提交后等待管理员在网盘「轻应用管理」确认上架，并为用户设置数据目录。
 同一 `app_id` 已上架时再次提交会形成「更新待确认」，管理员确认后才替换正在服务的版本。
 
+## 日程
+
+日程应用已声明 CLI 管理函数，先确认状态和目录绑定，再进行对话式管理：
+
+```text
+python3 cli.py app status schedule
+python3 cli.py app call schedule eventList --body '{"start":"2026-12-07","end":"2026-12-13"}'
+python3 cli.py app call schedule eventGet --body '{"id":"evt_xxx"}'
+python3 cli.py app call schedule eventSave --body '{"title":"产品评审","start":"2026-12-08 14:00","duration":60,"all_day":false,"repeat":"none","reminder":15,"location":"会议室","description":"带上原型"}'
+python3 cli.py app call schedule eventSave --body '{"id":"evt_xxx","title":"产品评审（改期）","start":"2026-12-09 10:00","duration":60,"all_day":false,"repeat":"none","reminder":15,"location":"","description":""}'
+python3 cli.py app call schedule eventDelete --body '{"id":"evt_xxx"}'
+```
+
+`start` 使用 `YYYY-MM-DD HH:mm`；全天日程使用 `YYYY-MM-DD` 并传 `all_day: true`。新建不传 `id`，修改时传 `id`。重复规则 `repeat` 支持 `none` / `daily` / `weekly` / `monthly` / `yearly`；`reminder` 为提前分钟数，全天日程可另传 `reminder_day` / `reminder_time`。
+
 需要开发或修改轻应用时，先运行 `python3 cli.py docs app` 获取当前网盘版本的开发文档；文档由网盘实时提供，不在本文件中内嵌，也不需要随网盘版本更新 CLI。
 
 应用声明 `openapi` 时，开发完成后必须把完整访问地址和「个人中心 → API 管理 → 新建密钥」的授权入口一起告诉用户；具体格式见 `docs app` 的「开放接口」。

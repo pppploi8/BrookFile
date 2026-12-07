@@ -1,7 +1,7 @@
 {
   "api": 1,
   "name": "云笔记",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "Markdown 在线笔记",
   "icon": "assets/notes.svg",
   "form": "static",
@@ -12,5 +12,8 @@
     { "key": "notes", "name": "笔记目录", "required": true }
   ],
   "entry": { "script": "scripts/main.js", "method": "notebookList" },
+  "file_hooks": [
+    { "dir": "notes", "script": "scripts/main.js", "method": "onFileChange" }
+  ],
   "requires": ["fs", "sqlite", "text", "log", "hash", "background", "push", "channel"]
 }

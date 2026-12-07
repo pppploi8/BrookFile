@@ -1,6 +1,6 @@
 use crate::ai::access::{AccessScope, Need};
 use crate::ai::{AiModels, notify::{NotifyInput, NotifyService}};
-use crate::apps::manifest::Manifest;
+use crate::apps::manifest::{FileHookDecl, Manifest};
 use crate::apps::{cron::Cron, registry, runtime::{run_with_session, ExecCtx, JsSession}};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
@@ -505,6 +505,7 @@ impl AppHub {
             "timer" => "定时任务",
             "background" => "后台任务",
             "lifecycle" => "生命周期",
+            "file_hook" => "文件监听",
             _ => "应用",
         };
         let mut body = if message.starts_with(source_label) {
@@ -876,6 +877,64 @@ impl AppHub {
             Ok(result) => result,
             Err(_) => Err(crate::apps::runtime::RunError::new("E_TIMEOUT", "后台脚本调用超时")),
         }
+    }
+
+    /// 文件监听命中后，以独立 QuickJS 会话调用应用声明的钩子函数。
+    pub fn invoke_file_hook(self: &Arc<Self>, app_id: &str, user_id: &str, hook: &FileHookDecl, payload: Value) {
+        if hook.script.is_empty() || hook.method.is_empty() {
+            return;
+        }
+        let record = match registry::load(app_id) {
+            Some(record) if self.is_active(app_id) => record,
+            _ => return,
+        };
+        let bindings = self.binding_paths(user_id, app_id);
+        if record.manifest.dirs.iter().filter(|d| d.required).any(|d| !bindings.contains_key(&d.key)) {
+            return;
+        }
+        if bindings.get(&hook.dir).is_none() {
+            return;
+        }
+
+        let hub = Arc::clone(self);
+        let app = app_id.to_string();
+        let user = user_id.to_string();
+        let script = hook.script.clone();
+        let method = hook.method.clone();
+        let hook_name = format!("{}:{}", hook.dir, hook.method);
+        let exec_dirs = bindings.into_iter().map(|(key, (_, path))| (key, path)).collect();
+        let notify_allowed = record.manifest.permissions.notify;
+        let imports = record.manifest.imports.clone();
+        let package_dir = record.dir.clone();
+
+        std::thread::spawn(move || {
+            let exec = Arc::new(ExecCtx {
+                app_id: app.clone(),
+                user_id: user.clone(),
+                hub: Arc::clone(&hub),
+                dirs: exec_dirs,
+                source: "file_hook".to_string(),
+                source_name: Some(hook_name.clone()),
+                notify_allowed,
+                sqlite: Mutex::new(HashMap::new()),
+                dev: false,
+                imports,
+            });
+            let started = Instant::now();
+            if let Err(error) = run_with_session(&package_dir, exec, &script, &method, payload, Duration::from_secs(60)) {
+                let duration = started.elapsed().as_millis() as i64;
+                hub.log(
+                    &app,
+                    &user,
+                    "file_hook",
+                    Some(&hook_name),
+                    "error",
+                    &format!("文件变更钩子 {} 失败：{}", hook_name, error.message),
+                    Some(duration),
+                    Some(json!({ "stack": error.stack })),
+                );
+            }
+        });
     }
 
     pub fn background_submit(self: &Arc<Self>, app_id: &str, user_id: &str, name: &str, payload: Value) -> Result<Value, crate::apps::runtime::RunError> {

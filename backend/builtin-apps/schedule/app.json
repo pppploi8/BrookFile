@@ -1,7 +1,7 @@
 {
   "api": 1,
   "name": "日程",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "日历、日程安排、重复事件与提醒通知",
   "icon": "assets/schedule.svg",
   "form": "static",
@@ -13,6 +13,12 @@
   "entry": { "script": "scripts/main.js", "method": "eventList" },
   "timers": [
     { "name": "reminder", "schedule": "0 * * * * *", "script": "scripts/main.js", "method": "reminderTick" }
+  ],
+  "cli": [
+    { "name": "eventList", "description": "按日期区间查询日程，start/end 为 YYYY-MM-DD；缺省查今天", "input": "{\"start\":\"2026-12-07\",\"end\":\"2026-12-13\"}" },
+    { "name": "eventGet", "description": "按 id 读取一条日程详情", "input": "{\"id\":\"日程 id\"}" },
+    { "name": "eventSave", "description": "新建或修改日程；新建不传 id，修改传 id。start 支持 YYYY-MM-DD HH:mm 或全天日期", "input": "{\"id\":\"可选\",\"title\":\"标题\",\"start\":\"2026-12-08 09:00\",\"duration\":60,\"all_day\":false,\"repeat\":\"none\",\"reminder\":15,\"location\":\"\",\"description\":\"\"}" },
+    { "name": "eventDelete", "description": "按 id 删除日程", "input": "{\"id\":\"日程 id\"}" }
   ],
   "permissions": { "notify": true },
   "requires": ["sqlite", "http", "notify", "log"],

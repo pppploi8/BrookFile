@@ -123,7 +123,7 @@ curl -X POST https://你的域名/api/open/v1/system/notify \
 | `/api/ai/logs/list` | `{ id, page, page_size, level, source, keyword }` | 分页返回 `{ items, total }`；普通用户只看自己的日志 |
 | `/api/ai/logs/clear` | `{ id }` | 清空当前用户在该应用的日志 |
 
-日志来源 `source`：`http` / `timer` / `background` / `lifecycle`；级别仅 `debug` / `warn` / `error`。`debug` 只在调试会话中落库，正式运行丢弃。
+日志来源 `source`：`http` / `timer` / `background` / `lifecycle` / `file_hook`；级别仅 `debug` / `warn` / `error`。`debug` 只在调试会话中落库，正式运行丢弃。
 
 ## 通知
 

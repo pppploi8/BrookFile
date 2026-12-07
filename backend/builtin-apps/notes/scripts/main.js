@@ -450,6 +450,45 @@ export async function buildNoteIndex(payload) {
   return { indexed: notes.length };
 }
 
+function notebookForPath(path) {
+  const data = listNotebooksRaw();
+  let matched = '';
+  for (const entry of data.index) {
+    const candidate = String(entry.path || '').replace(/\/+$/, '');
+    if (!candidate) continue;
+    if ((path === candidate || path.startsWith(candidate + '/')) && candidate.length > matched.length) {
+      matched = candidate;
+    }
+  }
+  return matched;
+}
+
+function collectChangedNotebooks(change, notebookIds) {
+  const path = String((change && change.path) || '').replace(/\\/g, '/');
+  if (!path || path.split('/').some(function (part) { return part.startsWith('.'); })) return;
+  const oldPath = String((change && change.old_path) || '').replace(/\\/g, '/');
+  const notebookId = notebookForPath(path);
+  const shouldRebuild = change.is_dir || /\.md$/i.test(path) || (change.op === 'delete' && !!notebookId);
+  if (!shouldRebuild) return;
+  if (notebookId) notebookIds.add(notebookId);
+  if (/\.md$/i.test(oldPath)) {
+    const oldNotebookId = notebookForPath(oldPath);
+    if (oldNotebookId) notebookIds.add(oldNotebookId);
+  }
+}
+
+export async function onFileChange(payload) {
+  const changes = Array.isArray(payload && payload.changes) ? payload.changes : [];
+  const notebookIds = new Set();
+  for (const change of changes) collectChangedNotebooks(change, notebookIds);
+  const indexed = [];
+  for (const notebookId of notebookIds) {
+    const result = await buildNoteIndex({ notebookId: notebookId });
+    indexed.push({ notebookId: notebookId, count: Number(result.indexed || 0) });
+  }
+  return { success: true, indexed: indexed };
+}
+
 export async function noteSearch(payload) {
   const keyword = String(payload.keyword || '').trim().toLowerCase();
   if (!keyword) return { success: true, results: [] };

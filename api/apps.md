@@ -38,6 +38,7 @@
 | lifecycle | object | 可选 `{ start, stop }` 函数名 |
 | background | object | 可选 `{ script, module }` 常驻脚本 |
 | timers | array | `[{ name, schedule, script, method }]`，六段 cron |
+| file_hooks | array | 可选 `[{ dir, script, method, events? }]`，监听绑定目录内的文件变化；`events` 留空表示 `create/update/delete/rename` 全部监听 |
 | cli | array | `[{ name, description, input }]`，声明可供 Agent 通过 `app call` 调用的导出函数；最多 32 项，函数名需唯一。声明非空时，只允许调用声明中的函数，其他导出函数返回 `APP_METHOD_INVALID` |
 | openapi | array | `[{ name, title?, description, input }]`，声明可供用户创建的开放接口密钥按方法授权的 HTTP API；最多 32 项，函数名需唯一合法，`title` 为授权树显示名（≤40 字，建议填写，缺省才回退函数名），`description` 必填且 ≤120 字，`input` ≤400 字。未声明的方法不能通过 `/api/open/v1/apps/{app_id}/{method}` 调用 |
 | exports | array | `[{ name, description }]`，对外暴露给其他应用调用的函数；最多 32 项，函数名需唯一且合法，`description` 必填、≤120 字 |
@@ -131,6 +132,37 @@ curl -X POST https://<BrookFile 地址>/api/open/v1/apps/<app_id>/<method> \
 请求头固定为 `Authorization: Bearer bfk_...`，`Content-Type: application/json`。Agent 不应把 token 写进应用前端代码或提交到仓库；需要 token 的外部设备/脚本由用户自行填写。
 
 宿主 API 管理的通用说明只介绍内置能力（如消息推送）；自制轻应用的功能说明和接入方式由开发该应用的 Agent 在交付时提供给用户，不写入宿主的通用说明。
+
+### 文件变化钩子
+
+应用可在 `app.json` 声明 `file_hooks`，监听某个绑定目录内的文件变化：
+
+```json
+{
+  "file_hooks": [
+    {
+      "dir": "notes",
+      "script": "scripts/main.js",
+      "method": "onFileChange",
+      "events": ["create", "update", "delete", "rename"]
+    }
+  ]
+}
+```
+
+`events` 可省略，省略时监听全部四类事件。宿主监听用户网盘根目录，因此页面文件管理、WebDAV、Skill CLI / AI 写入和应用自身的 `fs` 写入都会触发；`.brookfile` 与 `.git` 目录被忽略，避免应用写内部索引时递归触发。短时间内的多个变化会合并为一次调用，`method` 收到：
+
+```json
+{
+  "changes": [
+    { "dir": "notes", "path": "工作/周报.md", "op": "update", "is_dir": false },
+    { "dir": "notes", "path": "工作/新名.md", "old_path": "工作/旧名.md", "op": "rename", "is_dir": false }
+  ]
+}
+```
+
+`path` / `old_path` 相对该 `dir` 的绑定根目录，统一使用 `/`；`op` 为 `create` / `update` / `delete` / `rename`。钩子以独立 QuickJS 会话执行，单次上限 60 秒；应用必须已上架、当前用户已启用且 required 目录已绑定。成功不写日志，异常写入 `file_hook` 来源日志。
+
 
 ### 静态页面
 
@@ -258,7 +290,8 @@ import { fs, sqlite, text, http, notify, push, log, channel, background, config,
 - `background.script` 在启用后常驻；`background.module` 指定初始化函数，默认 `init`。常驻脚本只处理短调用与事件，不应承担全盘扫描、全量索引等长任务。
 - `background.submit(name, payload)` 启动的任务使用独立会话，不受常驻脚本的 30 秒上限限制；任务自身的进度写入 `BackgroundJob`，并同步推送给当前用户页面。任务进程重启后不恢复，需要恢复的长任务由应用在 `init` 中重新提交。
 - `timers` 在应用启用后按六段 cron 触发，单次执行超时 60 秒；同一任务不会并发重入。
-- 后台或定时脚本异常写入 `app_logs`，来源分别为 `background` / `timer`。
+- `file_hooks` 在绑定目录出现文件变化后触发，单次执行超时 60 秒；多个事件会合并为一次 `changes` 调用。
+- 后台或定时脚本异常写入 `app_logs`，来源分别为 `background` / `timer`；文件钩子异常来源为 `file_hook`。
 
 ## CLI 隧道协议
 

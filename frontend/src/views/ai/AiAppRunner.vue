@@ -1,9 +1,13 @@
 <template>
   <div ref="runnerEl" class="runner" :class="{ 'runner-full': fullscreen, 'runner-embedded': !fullscreen }">
-    <div v-if="fullscreen" class="runner-toolbar">
+    <div v-if="fullscreen && titleVisible" class="runner-toolbar">
       <div class="toolbar-left">
-        <el-button :icon="Close" text @click="requestClose">{{ t('aiOpen.runnerClose') }}</el-button>
-        <el-button :icon="Refresh" text @click="refresh">{{ t('aiOpen.runnerRefresh') }}</el-button>
+        <el-button :icon="Close" text :title="t('aiOpen.runnerClose')" @click="requestClose">
+          <span v-if="!isMobile" class="toolbar-label">{{ t('aiOpen.runnerClose') }}</span>
+        </el-button>
+        <el-button :icon="Refresh" text :title="t('aiOpen.runnerRefresh')" @click="refresh">
+          <span v-if="!isMobile" class="toolbar-label">{{ t('aiOpen.runnerRefresh') }}</span>
+        </el-button>
         <span class="toolbar-title" :title="displayTitle">{{ displayTitle }}</span>
       </div>
       <div v-if="frameActions.length" class="toolbar-right">
@@ -11,10 +15,12 @@
           v-for="action in frameActions"
           :key="action.id"
           text
+          :title="action.label"
           @click="sendChromeAction(action.id)"
         >
           <el-icon v-if="actionIcon(action.icon)"><component :is="actionIcon(action.icon)" /></el-icon>
-          <span>{{ action.label }}</span>
+          <el-icon v-else-if="isMobile"><More /></el-icon>
+          <span v-if="!isMobile" class="toolbar-label">{{ action.label }}</span>
         </el-button>
       </div>
     </div>
@@ -63,6 +69,7 @@ import {
   Key,
   Search,
   Loading,
+  More,
 } from '@element-plus/icons-vue'
 import { appsState, getRunnerInfo, listApps, type RunnerInfo } from '@/api/ai'
 import { useThemeStore } from '@/stores/theme'
@@ -85,9 +92,14 @@ const frameLoading = ref(true)
 const frameTitle = ref('')
 const frameActions = ref<{ id: string; label: string; icon?: string }[]>([])
 const closeGuard = ref(false)
+const titleVisible = ref(true)
+const isMobile = ref(window.innerWidth <= 768)
 let closeRequestId = ''
 let closeTimer: ReturnType<typeof setTimeout> | null = null
 let closeRequestSeq = 0
+let hiddenAt = 0
+let checkingUpdate = false
+let lastAutoCheckAt = 0
 const chromeIconMap: Record<string, Component> = {
   back: Back,
   refresh: Refresh,
@@ -141,33 +153,45 @@ watch(frameActions, (actions) => {
 }, { deep: true, immediate: true })
 
 onMounted(async () => {
+  checkMobile()
+  window.addEventListener('resize', checkMobile)
   const id = currentAppId.value
   if (!id) return
   if (!fullscreen.value) {
     runnerStore.activate({ close: requestClose, refresh, action: sendChromeAction })
   }
   try {
-    if (appsState.length === 0) await listApps()
+    await loadRunnerInfo()
     if (!fullscreen.value && app.value?.renderMode === 'fullscreen') {
       runnerStore.openFullscreen(id)
       await router.replace('/apps')
       return
     }
-    info.value = await getRunnerInfo(id)
   } catch {}
   window.addEventListener('message', onFrameMessage)
   document.addEventListener('fullscreenchange', onFullscreenChange)
+  document.addEventListener('visibilitychange', onVisibilityChange)
+  document.addEventListener('resume', onPageResume)
+  window.addEventListener('pageshow', onPageShow)
 })
 
 onUnmounted(() => {
+  window.removeEventListener('resize', checkMobile)
   window.removeEventListener('message', onFrameMessage)
   document.removeEventListener('fullscreenchange', onFullscreenChange)
+  document.removeEventListener('visibilitychange', onVisibilityChange)
+  document.removeEventListener('resume', onPageResume)
+  window.removeEventListener('pageshow', onPageShow)
   clearCloseTimer()
   if (!fullscreen.value) runnerStore.deactivate()
   if (document.fullscreenElement === runnerEl.value && document.exitFullscreen) {
     void document.exitFullscreen().catch(() => {})
   }
 })
+
+function checkMobile(): void {
+  isMobile.value = window.innerWidth <= 768
+}
 
 function onFrameMessage(event: MessageEvent): void {
   if (event.origin !== window.location.origin) return
@@ -180,10 +204,15 @@ function onFrameMessage(event: MessageEvent): void {
     action?: string
     requestId?: string
     allow?: boolean
+    visible?: boolean
   } | null
   if (!data) return
   if (data.type === 'bf:chrome-title') {
     frameTitle.value = String(data.title || '')
+    return
+  }
+  if (data.type === 'bf:chrome-title-visible') {
+    setTitleVisible(data.visible !== false)
     return
   }
   if (data.type === 'bf:chrome-actions') {
@@ -208,8 +237,68 @@ function onFrameMessage(event: MessageEvent): void {
   }
 }
 
+async function loadRunnerInfo(): Promise<boolean> {
+  const id = currentAppId.value
+  if (!id) return false
+  try {
+    await listApps()
+  } catch {}
+  const next = await getRunnerInfo(id)
+  const changed = !info.value
+    || info.value.entryUrl !== next.entryUrl
+    || info.value.version !== next.version
+    || info.value.name !== next.name
+    || info.value.renderMode !== next.renderMode
+  info.value = next
+  return changed
+}
+
+function rebuildFrame(): void {
+  resetFrameState()
+  frameKey.value += 1
+}
+
+async function checkForAppUpdate(force = false): Promise<void> {
+  if (checkingUpdate) return
+  const now = Date.now()
+  if (!force && now - lastAutoCheckAt < 1500) return
+  checkingUpdate = true
+  lastAutoCheckAt = now
+  try {
+    if (await loadRunnerInfo()) rebuildFrame()
+  } catch {
+    // 网络不可用时保留当前页面，等下一次恢复事件再检查。
+  } finally {
+    checkingUpdate = false
+  }
+}
+
+function onVisibilityChange(): void {
+  if (document.visibilityState === 'hidden') {
+    hiddenAt = Date.now()
+    return
+  }
+  if (!hiddenAt) return
+  const hiddenFor = Date.now() - hiddenAt
+  hiddenAt = 0
+  if (hiddenFor > 800) void checkForAppUpdate(true)
+}
+
+function onPageShow(event: PageTransitionEvent): void {
+  if (event.persisted) void checkForAppUpdate(true)
+}
+
+function onPageResume(): void {
+  void checkForAppUpdate(true)
+}
+
 function sendChromeAction(id: string): void {
   frameEl.value?.contentWindow?.postMessage({ type: 'bf:chrome-action', id }, window.location.origin)
+}
+
+function setTitleVisible(visible: boolean): void {
+  titleVisible.value = visible
+  if (!fullscreen.value) runnerStore.setTitleVisible(visible)
 }
 
 function onFrameLoad(): void {
@@ -217,6 +306,7 @@ function onFrameLoad(): void {
   frameTitle.value = ''
   frameActions.value = []
   closeGuard.value = false
+  setTitleVisible(true)
   syncTheme()
   postFullscreenState()
 }
@@ -296,9 +386,12 @@ watch(locale, () => {
   frameKey.value += 1
 })
 
-function refresh(): void {
+async function refresh(): Promise<void> {
   themeAtLoad.value = themeStore.theme
   resetFrameState()
+  try {
+    await loadRunnerInfo()
+  } catch {}
   frameKey.value += 1
 }
 
@@ -309,6 +402,7 @@ function resetFrameState(): void {
   frameTitle.value = ''
   frameActions.value = []
   frameLoading.value = true
+  setTitleVisible(true)
 }
 </script>
 
@@ -326,6 +420,7 @@ function resetFrameState(): void {
 }
 .runner-embedded {
   height: 100%;
+  min-height: 0;
 }
 .runner-toolbar {
   display: flex;
@@ -358,10 +453,25 @@ function resetFrameState(): void {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+@media (max-width: 768px) {
+  .runner-toolbar {
+    gap: 8px;
+    padding: 6px 8px;
+  }
+  .toolbar-right {
+    gap: 0;
+  }
+  .toolbar-title {
+    flex: 1;
+    min-width: 0;
+    margin-left: 8px;
+    max-width: none;
+  }
+}
 .runner-body {
   flex: 1;
   min-height: 0;
-  overflow: auto;
+  overflow: hidden;
   display: flex;
 }
 .runner-state {
@@ -373,6 +483,7 @@ function resetFrameState(): void {
 .runner-frame {
   width: 100%;
   height: 100%;
+  min-height: 0;
   display: flex;
   position: relative;
 }
@@ -397,6 +508,8 @@ function resetFrameState(): void {
   flex: 1;
   width: 100%;
   height: 100%;
+  min-height: 0;
+  display: block;
   border: none;
   background: var(--el-bg-color);
 }

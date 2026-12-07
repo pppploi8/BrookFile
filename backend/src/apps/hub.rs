@@ -283,6 +283,7 @@ pub struct AppHub {
     uploads: Mutex<HashMap<String, UploadTarget>>,
     ws_clients: Mutex<HashMap<String, Arc<ExternalWsClient>>>,
     ws_runtime: Mutex<Option<tokio::runtime::Handle>>,
+    log_notify_cooldowns: Mutex<HashMap<(String, String), Instant>>,
 }
 
 pub struct UploadTarget {
@@ -312,6 +313,7 @@ impl AppHub {
             uploads: Mutex::new(HashMap::new()),
             ws_clients: Mutex::new(HashMap::new()),
             ws_runtime: Mutex::new(tokio::runtime::Handle::try_current().ok()),
+            log_notify_cooldowns: Mutex::new(HashMap::new()),
         }
     }
 
@@ -427,6 +429,22 @@ impl AppHub {
         duration_ms: Option<i64>,
         detail: Option<Value>,
     ) {
+        self.log_with_dev(app_id, user_id, source, source_name, level, message, duration_ms, detail, false);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn log_with_dev(
+        &self,
+        app_id: &str,
+        user_id: &str,
+        source: &str,
+        source_name: Option<&str>,
+        level: &str,
+        message: &str,
+        duration_ms: Option<i64>,
+        detail: Option<Value>,
+        dev: bool,
+    ) {
         // 日志只有 debug/warn/error 三级；info 及未知级别统一按 debug 处理。
         // debug 只在调试运行时落库，正式运行直接忽略。
         let level = match level {
@@ -451,6 +469,72 @@ impl AppHub {
             message,
             duration_ms,
             detail_text.as_deref(),
+        );
+        if !dev && (level == "warn" || level == "error") && self.is_active(app_id) {
+            self.notify_log_alert(app_id, user_id, source, source_name, level, message);
+        }
+    }
+
+    fn notify_log_alert(
+        &self,
+        app_id: &str,
+        user_id: &str,
+        source: &str,
+        source_name: Option<&str>,
+        level: &str,
+        message: &str,
+    ) {
+        let now = Instant::now();
+        let cooldown = Duration::from_secs(60 * 60);
+        {
+            let mut guard = self.log_notify_cooldowns.lock().unwrap_or_else(|e| e.into_inner());
+            guard.retain(|_, last| now.duration_since(*last) < cooldown);
+            let key = (user_id.to_string(), app_id.to_string());
+            if guard.contains_key(&key) {
+                return;
+            }
+            guard.insert(key, now);
+        }
+
+        let app_name = registry::load(app_id)
+            .map(|record| record.manifest.name.trim().to_string())
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| app_id.to_string());
+        let source_label = match source {
+            "http" => "接口",
+            "timer" => "定时任务",
+            "background" => "后台任务",
+            "lifecycle" => "生命周期",
+            _ => "应用",
+        };
+        let mut body = if message.starts_with(source_label) {
+            message.to_string()
+        } else if let Some(name) = source_name.filter(|name| !name.is_empty()) {
+            if message.starts_with(name) {
+                format!("{}：{}", source_label, message)
+            } else {
+                format!("{} {}：{}", source_label, name, message)
+            }
+        } else {
+            format!("{}：{}", source_label, message)
+        };
+        if body.chars().count() > 1000 {
+            body = body.chars().take(1000).collect::<String>();
+            body.push('…');
+        }
+        let title = if level == "error" {
+            format!("{} 运行错误", app_name)
+        } else {
+            format!("{} 运行警告", app_name)
+        };
+        let _ = self.notify_app(
+            app_id,
+            user_id,
+            &app_name,
+            level,
+            &title,
+            &body,
+            Some(format!("/apps/{}", app_id)),
         );
     }
 
@@ -1595,8 +1679,8 @@ impl AppHub {
                     let result = run_with_session(&dir, exec, &script, &method, json!({}), Duration::from_secs(60));
                     let duration = started.elapsed().as_millis() as i64;
                     match result {
-                        Ok(_) => hub.log(&app_id, &user, "timer", Some(&timer_name), "debug", &format!("定时任务 {} 完成", timer_name), Some(duration), None),
-                        Err(e) => hub.log(
+                        Ok(_) => hub.log_with_dev(&app_id, &user, "timer", Some(&timer_name), "debug", &format!("定时任务 {} 完成", timer_name), Some(duration), None, true),
+                        Err(e) => hub.log_with_dev(
                             &app_id,
                             &user,
                             "timer",
@@ -1605,6 +1689,7 @@ impl AppHub {
                             &format!("定时任务 {} 失败：{}", timer_name, e.message),
                             Some(duration),
                             Some(json!({ "stack": e.stack })),
+                            true,
                         ),
                     }
                     let mut guard = hub.running_timers.lock().unwrap_or_else(|e| e.into_inner());

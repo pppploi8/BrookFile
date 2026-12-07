@@ -180,7 +180,15 @@
     };
   }
 
-  function file(method, params) {
+  function file(method, params, options) {
+    var opts = options || {};
+    if (opts.onProgress || opts.onRetry || opts.signal || opts.retry === true || opts.expectedSize) {
+      return streamFile(method, params, opts);
+    }
+    return blobFile(method, params);
+  }
+
+  function blobFile(method, params) {
     var controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
     var timer = null;
     if (controller) timer = setTimeout(function () { controller.abort(); }, 120000);
@@ -207,6 +215,208 @@
       throw err;
     }).finally(function () {
       if (timer) clearTimeout(timer);
+    });
+  }
+
+  function streamFile(method, params, opts) {
+    var url = apiBase + '/' + method;
+    var chunks = [];
+    var offset = 0;
+    var total = 0;
+    var expectedSize = parseInt(opts.expectedSize, 10);
+    if (!isFinite(expectedSize) || expectedSize <= 0) expectedSize = 0;
+    var attempts = 0;
+    var retryDelay = opts.retryDelay === undefined ? 1000 : Math.max(0, opts.retryDelay);
+    var idleTimeout = opts.idleTimeout === undefined ? 60000 : Math.max(0, opts.idleTimeout);
+    var externalSignal = opts.signal || null;
+    var retryEnabled = opts.retry !== false;
+
+    function displayTotal() {
+      return total || expectedSize || 0;
+    }
+
+    function abortError() {
+      var err = new Error('aborted');
+      err.name = 'AbortError';
+      return err;
+    }
+
+    function report(loaded, size) {
+      if (typeof opts.onProgress !== 'function') return;
+      try { opts.onProgress(loaded, size || 0); } catch (e) {}
+    }
+
+    function sleep(ms) {
+      return new Promise(function (resolve, reject) {
+        if (externalSignal && externalSignal.aborted) return reject(abortError());
+        var timer = null;
+        function cleanup() {
+          if (externalSignal) externalSignal.removeEventListener('abort', onAbort);
+        }
+        function onAbort() {
+          if (timer) clearTimeout(timer);
+          cleanup();
+          reject(abortError());
+        }
+        function done() {
+          cleanup();
+          resolve();
+        }
+        if (externalSignal) externalSignal.addEventListener('abort', onAbort, { once: true });
+        timer = setTimeout(done, ms);
+      });
+    }
+
+    function permanent(err) {
+      var code = err && err.fail_code;
+      if (!code) return false;
+      if (
+        code === 'NOT_LOGGED_IN' ||
+        code === 'APP_FILE_RESPONSE' ||
+        code === 'APP_RANGE_NOT_SATISFIABLE' ||
+        code === 'APP_NOT_FOUND' ||
+        code === 'APP_UNAVAILABLE' ||
+        code === 'APP_NO_DATA_DIR' ||
+        code === 'APP_METHOD_INVALID' ||
+        code === 'BOOK_NOT_FOUND' ||
+        code === 'FILE_NOT_FOUND' ||
+        code === 'PATH_INVALID'
+      ) return true;
+      return /^HTTP_4/.test(code) && code !== 'HTTP_408' && code !== 'HTTP_429';
+    }
+
+    function readBody(res, touch) {
+      if (!res.body || typeof res.body.getReader !== 'function') {
+        return res.blob().then(function (blob) {
+          if (offset > 0) {
+            chunks = [];
+            offset = 0;
+          }
+          chunks.push(blob);
+          offset += blob.size;
+          report(offset, displayTotal());
+        });
+      }
+      var reader = res.body.getReader();
+      function pump() {
+        return reader.read().then(function (step) {
+          if (step.done) return;
+          if (step.value && step.value.byteLength) {
+            chunks.push(step.value);
+            offset += step.value.byteLength;
+            report(offset, displayTotal());
+          }
+          touch();
+          return pump();
+        });
+      }
+      return pump();
+    }
+
+    function attempt() {
+      if (externalSignal && externalSignal.aborted) return Promise.reject(abortError());
+      var controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      var timer = null;
+      var onAbort = function () { if (controller) controller.abort(); };
+      if (externalSignal) externalSignal.addEventListener('abort', onAbort, { once: true });
+
+      function touch() {
+        if (!controller || idleTimeout <= 0) return;
+        if (timer) clearTimeout(timer);
+        timer = setTimeout(function () { controller.abort(); }, idleTimeout);
+      }
+
+      function cleanup() {
+        if (timer) clearTimeout(timer);
+        if (externalSignal) externalSignal.removeEventListener('abort', onAbort);
+      }
+
+      touch();
+      var headers = { 'Content-Type': 'application/json', 'Accept': 'application/octet-stream' };
+      if (offset > 0) headers['Range'] = 'bytes=' + offset + '-';
+
+      return fetch(url, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: headers,
+        body: JSON.stringify(params === undefined ? {} : params),
+        signal: controller ? controller.signal : undefined
+      }).then(function (res) {
+        var isFile = res.headers.get('X-BF-File') === '1';
+        if (!isFile) {
+          return res.text().then(function (text) {
+            var data;
+            try { data = text ? JSON.parse(text) : {}; } catch (e) {
+              throw fail(res.status === 401 ? 'NOT_LOGGED_IN' : 'HTTP_' + res.status);
+            }
+            if (!data.success) throw fail(data.fail_code, data.detail || data.message);
+            throw fail('APP_FILE_RESPONSE');
+          });
+        }
+        if (!res.ok) {
+          if (res.status === 416) {
+            if (offset > 0) {
+              chunks = [];
+              offset = 0;
+              total = 0;
+              throw fail('APP_RANGE_RESET');
+            }
+            throw fail('APP_RANGE_NOT_SATISFIABLE');
+          }
+          throw fail(res.status === 401 ? 'NOT_LOGGED_IN' : 'HTTP_' + res.status);
+        }
+
+        var contentLength = parseInt(res.headers.get('Content-Length') || '', 10);
+        if (!isFinite(contentLength) || contentLength < 0) contentLength = -1;
+        var contentRange = /^bytes\s+(\d+)-(\d+)\/(\d+|\*)$/i.exec(res.headers.get('Content-Range') || '');
+        var rangeStart = -1;
+        var rangeTotal = -1;
+        if (contentRange) {
+          rangeStart = parseInt(contentRange[1], 10);
+          rangeTotal = contentRange[3] === '*' ? -1 : parseInt(contentRange[3], 10);
+        }
+
+        if (res.status === 200) {
+          if (offset > 0) {
+            chunks = [];
+            offset = 0;
+          }
+          if (contentLength >= 0) total = contentLength;
+        } else if (res.status === 206) {
+          if (rangeStart >= 0 && rangeStart !== offset) {
+            chunks = [];
+            offset = 0;
+            total = 0;
+            throw fail('APP_RANGE_RESET');
+          }
+          if (rangeTotal >= 0) total = rangeTotal;
+          else if (offset > 0 && contentLength >= 0) total = offset + contentLength;
+        }
+
+        report(offset, displayTotal());
+        return readBody(res, touch).then(function () {
+          if (total > 0 && offset < total) throw fail('APP_DOWNLOAD_INCOMPLETE');
+        });
+      }).catch(function (err) {
+        cleanup();
+        if (externalSignal && externalSignal.aborted) throw abortError();
+        if (permanent(err) || !retryEnabled) throw err;
+        attempts++;
+        if (typeof opts.onRetry === 'function') {
+          try { opts.onRetry(attempts, err); } catch (e) {}
+        }
+        return sleep(retryDelay).then(attempt);
+      }).then(function (value) {
+        cleanup();
+        return value;
+      });
+    }
+
+    return attempt().then(function () {
+      if (total > 0 && offset < total) throw fail('APP_DOWNLOAD_INCOMPLETE');
+      if (!total) total = offset;
+      report(offset, total);
+      return new Blob(chunks, { type: opts.mime || 'application/octet-stream' });
     });
   }
 
@@ -290,6 +500,7 @@
   var chromeCloseHandlers = [];
   var chromeFullscreenHandlers = [];
   var chromeFullscreen = false;
+  var chromeTitleVisible = true;
 
   function postChrome(type, payload) {
     if (!window.parent || window.parent === window) return;
@@ -312,6 +523,11 @@
 
   function setChromeTitle(title) {
     postChrome('bf:chrome-title', { title: String(title || '') });
+  }
+
+  function setChromeTitleVisible(visible) {
+    chromeTitleVisible = visible !== false;
+    postChrome('bf:chrome-title-visible', { visible: chromeTitleVisible });
   }
 
   function setChromeActions(actions) {
@@ -439,6 +655,9 @@
     chrome: {
       available: !!(window.parent && window.parent !== window),
       setTitle: setChromeTitle,
+      hideTitle: function () { setChromeTitleVisible(false); },
+      showTitle: function () { setChromeTitleVisible(true); },
+      isTitleVisible: function () { return chromeTitleVisible; },
       setActions: setChromeActions,
       addAction: addChromeAction,
       removeAction: removeChromeAction,

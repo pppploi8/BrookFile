@@ -108,9 +108,14 @@ export async function downloadWithProgress(
   bookId: string,
   onProgress: (loaded: number, total: number) => void,
   signal?: AbortSignal,
+  expectedSize?: number,
 ): Promise<ArrayBuffer> {
   if (signal && signal.aborted) throw Object.assign(new Error('aborted'), { fail_code: 'ABORTED' })
-  const data = await ebookBookDownload(bookId)
+  const data = await ebookBookDownload(bookId, {
+    onProgress,
+    signal,
+    expectedSize: expectedSize && expectedSize > 0 ? expectedSize : undefined,
+  })
   if (signal && signal.aborted) throw Object.assign(new Error('aborted'), { fail_code: 'ABORTED' })
   onProgress(data.byteLength, data.byteLength)
   return data

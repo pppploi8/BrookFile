@@ -559,3 +559,98 @@ export async function fetchDoc(kind: 'install' | 'skill' | 'cli'): Promise<strin
   const res = await requestRaw({ url: `/skill/docs/${kind}`, method: 'GET' })
   return res.text()
 }
+
+export type OpenApiScopeKind = 'app' | 'system'
+
+export interface OpenApiEndpoint {
+  kind: OpenApiScopeKind
+  app_id: string | null
+  app_name: string
+  method: string
+  name: string
+  description: string
+  input: string
+  path: string
+  available: boolean
+}
+
+export interface OpenApiScope {
+  kind: OpenApiScopeKind
+  app_id: string | null
+  method: string
+  app_name: string
+  name: string
+  description: string
+  path: string
+  available: boolean
+}
+
+export interface OpenApiKey {
+  id: string
+  name: string
+  token_prefix: string
+  enabled: boolean
+  last_used_at: string | null
+  generated_at: string | null
+  created_at: string | null
+  scopes: OpenApiScope[]
+}
+
+export interface OpenApiScopeInput {
+  kind: OpenApiScopeKind
+  app_id: string | null
+  method: string
+}
+
+export async function listOpenApiEndpoints(): Promise<OpenApiEndpoint[]> {
+  const res = await request<{ success: boolean; data: { items: OpenApiEndpoint[] } }>({
+    url: '/ai/open-api/endpoints',
+    method: 'POST',
+    data: {},
+  })
+  return res.data.items
+}
+
+export async function listOpenApiKeys(): Promise<OpenApiKey[]> {
+  const res = await request<{ success: boolean; data: { items: OpenApiKey[] } }>({
+    url: '/ai/open-api/keys',
+    method: 'POST',
+    data: {},
+  })
+  return res.data.items
+}
+
+export async function createOpenApiKey(name: string, scopes: OpenApiScopeInput[]): Promise<{ key: OpenApiKey; token: string }> {
+  const res = await request<{ success: boolean; data: { key: OpenApiKey; token: string } }>({
+    url: '/ai/open-api/keys/create',
+    method: 'POST',
+    data: { name, scopes },
+  })
+  return res.data
+}
+
+export async function updateOpenApiKey(id: string, payload: {
+  name?: string
+  enabled?: boolean
+  scopes?: OpenApiScopeInput[]
+}): Promise<OpenApiKey> {
+  const res = await request<{ success: boolean; data: { key: OpenApiKey } }>({
+    url: '/ai/open-api/keys/update',
+    method: 'POST',
+    data: { id, ...payload },
+  })
+  return res.data.key
+}
+
+export async function rotateOpenApiKey(id: string): Promise<{ id: string; name: string; token: string; token_prefix: string }> {
+  const res = await request<{ success: boolean; data: { id: string; name: string; token: string; token_prefix: string } }>({
+    url: '/ai/open-api/keys/rotate',
+    method: 'POST',
+    data: { id },
+  })
+  return res.data
+}
+
+export async function deleteOpenApiKey(id: string): Promise<void> {
+  await request({ url: '/ai/open-api/keys/delete', method: 'POST', data: { id } })
+}

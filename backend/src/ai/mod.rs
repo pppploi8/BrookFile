@@ -14,6 +14,7 @@ pub struct AiModels {
     pub pool: Pool,
     pub user_model: UserModel,
     pub conn_model: AiConnectionModel,
+    pub open_api_model: crate::models::OpenApiKeyModel,
     pub dir_model: AiUserDirModel,
     pub config_model: AiUserConfigModel,
     pub notice_model: NotificationModel,
@@ -33,6 +34,7 @@ impl AiModels {
             pool: pool.clone(),
             user_model: UserModel::new(pool),
             conn_model: AiConnectionModel::new(pool),
+            open_api_model: crate::models::OpenApiKeyModel::new(pool),
             dir_model: AiUserDirModel::new(pool),
             config_model: AiUserConfigModel::new(pool),
             notice_model: NotificationModel::new(pool),
@@ -64,7 +66,7 @@ pub fn hash_token(token: &str) -> String {
 pub fn new_token() -> String {
     use rand::Rng;
     let mut rng = rand::thread_rng();
-    (0..64)
+    (0..60)
         .map(|_| {
             let v: u8 = rng.gen_range(0..16);
             char::from_digit(v as u32, 16).unwrap_or('0')

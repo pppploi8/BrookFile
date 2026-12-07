@@ -502,7 +502,7 @@ impl ExecCtx {
             model
                 .insert(&record_id, &self.user_id, &original, &name, is_dir, size)
                 .map_err(|e| HostError::new("E_IO", e))?;
-            self.hub.log(&self.app_id, &self.user_id, self.source.as_str(), self.source_name.as_deref(), "debug", &format!("删除 {}（已移入回收站）", original), None, None);
+            self.hub.log_with_dev(&self.app_id, &self.user_id, self.source.as_str(), self.source_name.as_deref(), "debug", &format!("删除 {}（已移入回收站）", original), None, None, self.dev);
             self.record_activity("delete", Some(rel));
             return Ok(json!({ "ok": true, "recycled": true }));
         }
@@ -754,7 +754,7 @@ impl ExecCtx {
             _ => "debug",
         };
         let message = payload.get("message").and_then(|v| v.as_str()).unwrap_or("");
-        self.hub.log(
+        self.hub.log_with_dev(
             &self.app_id,
             &self.user_id,
             &self.source,
@@ -763,6 +763,7 @@ impl ExecCtx {
             message,
             None,
             None,
+            self.dev,
         );
         Ok(json!({ "ok": true }))
     }

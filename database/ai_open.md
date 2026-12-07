@@ -1,6 +1,6 @@
 # AI 开放与轻应用数据表
 
-数据库版本：`11`。本次迁移只追加表与列，旧版本可忽略新结构运行。
+数据库版本：`14`。迁移只追加表与列，旧版本可忽略新结构运行。
 
 ## AI 连接表 (ai_connections)
 
@@ -157,6 +157,34 @@ TTL 到期只把 `running` 置 0，不删除包、绑定、日志或用户数据
 | created_at | TIMESTAMP | DEFAULT CURRENT_TIMESTAMP | 创建时间 |
 
 索引：`(app_id, created_at)`、`(app_id, user_id, created_at)`、`(app_id, level, created_at)`、`(created_at)`。
+
+## 开放接口密钥表 (open_api_keys)
+
+| 字段名 | 数据类型 | 约束 | 描述 |
+| --- | --- | --- | --- |
+| id | TEXT | PRIMARY KEY | 密钥ID，UUID |
+| user_id | TEXT | NOT NULL REFERENCES users(id) ON DELETE CASCADE | 密钥归属用户 |
+| name | TEXT | NOT NULL | 用户可读名称，≤64 字 |
+| token_prefix | TEXT | NOT NULL | 展示用前缀，仅用于识别，不参与认证 |
+| token_hash | TEXT | NOT NULL UNIQUE | 完整密钥的 SHA-256；明文只在创建/轮换时返回一次 |
+| enabled | INTEGER | NOT NULL DEFAULT 1 | 启用 / 停用 |
+| last_used_at | TIMESTAMP | NULL | 最近一次通过开放接口调用 |
+| generated_at | TIMESTAMP | NULL | 最近一次生成或轮换时间 |
+| created_at | TIMESTAMP | DEFAULT CURRENT_TIMESTAMP | 创建时间 |
+
+索引：唯一 `token_hash`、普通 `(user_id, created_at)`。
+
+## 开放接口授权表 (open_api_scopes)
+
+| 字段名 | 数据类型 | 约束 | 描述 |
+| --- | --- | --- | --- |
+| id | TEXT | PRIMARY KEY | 授权项ID，UUID |
+| key_id | TEXT | NOT NULL REFERENCES open_api_keys(id) ON DELETE CASCADE | 所属密钥 |
+| kind | TEXT | NOT NULL CHECK IN ('app','system') | 应用接口 / 系统能力 |
+| app_id | TEXT | NULL | 应用接口的 app_id；系统能力为空 |
+| method | TEXT | NOT NULL | 方法名；系统能力当前为 `notify` |
+
+索引：唯一 `(key_id, kind, COALESCE(app_id,''), method)`、普通 `(key_id)`。一个密钥可同时包含多个应用的方法和系统能力；服务端在每次调用时按 `kind + app_id + method` 精确校验，不做应用级或全局放行。
 
 ## users 表新增列
 

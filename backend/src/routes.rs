@@ -294,6 +294,17 @@ pub fn configure(app: &mut web::ServiceConfig, app_state: web::Data<AppState>) {
         .route("/api/ai/mail/user/test", web::post().to(handlers::ai::mail_user_test))
         .route("/api/ai/settings/get", web::post().to(handlers::ai::settings_get))
         .route("/api/ai/settings/save", web::post().to(handlers::ai::settings_save))
+        .route("/api/ai/open-api/endpoints", web::post().to(handlers::open_api::endpoints))
+        .route("/api/ai/open-api/keys", web::post().to(handlers::open_api::list_keys))
+        .route("/api/ai/open-api/keys/create", web::post().to(handlers::open_api::create_key))
+        .route("/api/ai/open-api/keys/update", web::post().to(handlers::open_api::update_key))
+        .route("/api/ai/open-api/keys/rotate", web::post().to(handlers::open_api::rotate_key))
+        .route("/api/ai/open-api/keys/delete", web::post().to(handlers::open_api::delete_key))
+        .route("/api/open/v1/system/notify", web::post().to(handlers::open_api::system_notify))
+        .route(
+            "/api/open/v1/apps/{app_id}/{method}",
+            web::post().to(handlers::open_api::app_call),
+        )
         .route("/api/skill/auth/start", web::post().to(handlers::skill::auth_start))
         .route("/api/skill/auth/poll", web::post().to(handlers::skill::auth_poll))
         .route("/api/skill/auth/logout", web::post().to(handlers::skill::auth_logout))

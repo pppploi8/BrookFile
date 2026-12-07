@@ -218,6 +218,12 @@
           </div>
         </el-tab-pane>
 
+        <el-tab-pane :label="t('aiOpen.apiKeys')" name="apiKeys" style="height: 100%">
+          <div class="tab-content">
+            <OpenApiKeys embedded />
+          </div>
+        </el-tab-pane>
+
         <el-tab-pane :label="t('aiOpen.settingsPush')" name="push">
           <div class="tab-content">
             <MessagePushSettings />
@@ -444,6 +450,7 @@
 <script setup lang="ts">
 import { ref, reactive, onMounted, computed, onUnmounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useRoute } from 'vue-router'
 import { ElMessage } from '@/utils/message'
 import { ElMessageBox, type FormInstance, type FormRules } from 'element-plus'
 import { Plus, Refresh, Edit, Document, Delete, Link } from '@element-plus/icons-vue'
@@ -452,14 +459,20 @@ import BackupLogDrawer from '@/components/BackupLogDrawer.vue'
 import RestoreDrawer from '@/components/RestoreDrawer.vue'
 import FolderSelect from '@/components/FolderSelect.vue'
 import MessagePushSettings from '@/components/ai/MessagePushSettings.vue'
+import OpenApiKeys from '@/components/account/OpenApiKeys.vue'
 import { uploadAvatar, fetchAvatar, deleteAvatar, changePassword, listBackupRules, getBackupRule, createBackupRule, updateBackupRule, deleteBackupRule, listWebDavConfigs, createWebDavConfig, updateWebDavConfig, deleteWebDavConfig, listWebDavCors, saveWebDavCors, listSessions, updateSessionName, revokeSession } from '@/api/system'
 import type { SessionInfo } from '@/api/system'
 import router from '@/router'
 
 const { t } = useI18n()
 const userStore = useUserStore()
+const route = useRoute()
 
-const activeTab = ref('basic')
+const profileTabs = ['basic', 'webdav', 'backup', 'devices', 'apiKeys', 'push']
+const initialTab = typeof route.query.tab === 'string' && profileTabs.includes(route.query.tab)
+  ? route.query.tab
+  : 'basic'
+const activeTab = ref(initialTab)
 const fileInput = ref<HTMLInputElement | null>(null)
 const formRef = ref<FormInstance>()
 const drawerVisible = ref(false)

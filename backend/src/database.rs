@@ -2,7 +2,7 @@ use r2d2_sqlite::SqliteConnectionManager;
 
 pub type Pool = r2d2::Pool<SqliteConnectionManager>;
 
-const SCHEMA_VERSION: i32 = 13;
+const SCHEMA_VERSION: i32 = 14;
 
 pub struct Database {
     pub pool: Pool,
@@ -266,6 +266,7 @@ impl Database {
         )?;
 
         Self::create_ai_open_tables(conn)?;
+        Self::create_open_api_tables(conn)?;
         Self::create_user_mail_columns(conn)?;
         Self::seed_ai_config_defaults(conn)?;
 
@@ -382,6 +383,51 @@ impl Database {
             Self::upgrade_app_logs_v13(conn)?;
         }
 
+        if from < 14 {
+            Self::create_open_api_tables(conn)?;
+        }
+
+        Ok(())
+    }
+
+    /// 14：用户自建开放接口密钥，一个 key 可同时授权系统能力和多个轻应用方法。
+    fn create_open_api_tables(conn: &r2d2::PooledConnection<SqliteConnectionManager>) -> Result<(), Box<dyn std::error::Error>> {
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS open_api_keys (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                name TEXT NOT NULL,
+                token_prefix TEXT NOT NULL,
+                token_hash TEXT NOT NULL UNIQUE,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                last_used_at TIMESTAMP,
+                generated_at TIMESTAMP,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )",
+            [],
+        )?;
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_open_api_keys_user_created ON open_api_keys(user_id, created_at)",
+            [],
+        )?;
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS open_api_scopes (
+                id TEXT PRIMARY KEY,
+                key_id TEXT NOT NULL REFERENCES open_api_keys(id) ON DELETE CASCADE,
+                kind TEXT NOT NULL CHECK (kind IN ('app','system')),
+                app_id TEXT,
+                method TEXT NOT NULL
+            )",
+            [],
+        )?;
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_open_api_scopes_unique ON open_api_scopes(key_id, kind, COALESCE(app_id, ''), method)",
+            [],
+        )?;
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_open_api_scopes_key ON open_api_scopes(key_id)",
+            [],
+        )?;
         Ok(())
     }
 

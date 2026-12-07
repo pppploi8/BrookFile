@@ -242,6 +242,14 @@ def test_builtin_apps_ui(page, agent, root_path, workdir):
     frame.locator('.book-card').filter(has_text='demo').first.click()
     frame.locator('.reader-footer').wait_for(timeout=20000)
     frame.locator('.epub-stage').wait_for(timeout=20000)
+    frame.locator('.reader-body').evaluate('el => el.click()')
+    page.wait_for_timeout(300)
+    assert page.locator('.runner-toolbar').count() == 0, '点击阅读区应同时隐藏宿主标题栏'
+    assert 'chrome-hidden' in (frame.locator('.reader-footer').get_attribute('class') or ''), '点击阅读区应同时隐藏底部栏'
+    frame.locator('.reader-body').evaluate('el => el.click()')
+    page.wait_for_timeout(300)
+    assert page.locator('.runner-toolbar').is_visible(), '再次点击阅读区应恢复宿主标题栏'
+    assert 'chrome-hidden' not in (frame.locator('.reader-footer').get_attribute('class') or '')
     page.locator('.runner-toolbar .toolbar-right .el-button').filter(has_text='设置').wait_for(timeout=10000)
     assert frame.locator('.reader-toolbar').count() == 0, '顶部旧工具栏应迁到宿主'
     for text in ('返回', '书签', '全屏', '笔记', '设置'):
@@ -256,6 +264,23 @@ def test_builtin_apps_ui(page, agent, root_path, workdir):
     assert 'runner-full' in page.evaluate('() => document.fullscreenElement && document.fullscreenElement.className')
     page.locator('.runner-toolbar .toolbar-right .el-button').filter(has_text='返回').click()
     frame.locator('.book-card').filter(has_text='demo').wait_for(timeout=10000)
+
+    page.evaluate('() => document.fullscreenElement && document.exitFullscreen ? document.exitFullscreen() : null')
+    page.wait_for_timeout(300)
+    page.set_viewport_size({'width': 390, 'height': 844})
+    page.goto(FRONTEND_URL + '/apps/ebooks/full')
+    page.wait_for_selector('.runner-toolbar', timeout=20000)
+    assert page.locator('.runner-toolbar .toolbar-title').count() == 1, '移动端全屏标题栏应显示标题文字'
+    assert page.locator('.runner-toolbar .toolbar-title').inner_text().strip() == '电子书'
+    assert page.locator('.runner-toolbar .toolbar-label').count() == 0, '移动端全屏标题栏按钮不应显示文字'
+    assert page.locator('.runner-toolbar .toolbar-left .el-button').count() == 2
+    frame = page.frame_locator('iframe.runner-iframe')
+    frame.locator('.book-card').filter(has_text='demo').first.click()
+    frame.locator('.reader-footer').wait_for(timeout=20000)
+    page.locator('.runner-toolbar .toolbar-right .el-button').first.wait_for(timeout=10000)
+    assert page.locator('.runner-toolbar .toolbar-label').count() == 0, '移动端阅读器动作按钮不应显示文字'
+    assert page.locator('.runner-toolbar').evaluate('el => el.scrollWidth <= el.clientWidth + 1'), '移动端标题栏不应横向溢出'
+    page.set_viewport_size({'width': 1280, 'height': 720})
 
     page.goto(FRONTEND_URL + '/apps/notes')
     page.wait_for_selector('iframe.runner-iframe', timeout=20000)
@@ -290,6 +315,21 @@ def test_builtin_apps_ui(page, agent, root_path, workdir):
     page.keyboard.type('X')
     assert page.locator('.header .embedded-title .el-button').filter(has_text='关闭').count() == 0, '快捷方式进入的局部轻应用不应显示关闭按钮'
     assert '/apps/notes' in page.url
+
+    page.set_viewport_size({'width': 390, 'height': 844})
+    page.goto(FRONTEND_URL + '/apps/notes')
+    page.wait_for_selector('.mobile-header', timeout=20000)
+    assert page.locator('.mobile-title').count() == 1, '移动端局部轻应用标题栏应显示标题文字'
+    assert page.locator('.mobile-title').inner_text().strip() == '云笔记'
+    frame = page.frame_locator('iframe.runner-iframe')
+    frame.locator('.notes-container').wait_for(timeout=20000)
+    frame.locator('body').evaluate("() => window.parent.postMessage({ type: 'bf:chrome-title-visible', visible: false }, window.location.origin)")
+    page.wait_for_timeout(300)
+    assert page.locator('.mobile-header').count() == 0, '隐藏标题栏后移动端头部应消失'
+    frame.locator('body').evaluate("() => window.parent.postMessage({ type: 'bf:chrome-title-visible', visible: true }, window.location.origin)")
+    page.wait_for_timeout(300)
+    assert page.locator('.mobile-header').is_visible(), '显示标题栏后移动端头部应恢复'
+    page.set_viewport_size({'width': 1280, 'height': 720})
 
     page.goto(FRONTEND_URL + '/apps/passwords')
     page.wait_for_selector('iframe.runner-iframe', timeout=20000)

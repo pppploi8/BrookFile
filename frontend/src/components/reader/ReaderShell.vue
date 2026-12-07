@@ -61,6 +61,9 @@ const showToc = computed(() => !!state.value && state.value.toc.length > 0)
 type HostChrome = {
   available?: boolean
   setTitle: (title: string) => void
+  hideTitle?: () => void
+  showTitle?: () => void
+  isTitleVisible?: () => boolean
   setActions: (actions: { id: string, label: string, icon?: string }[]) => void
   clearActions: () => void
   onAction: (handler: (id: string) => void) => () => void
@@ -87,6 +90,12 @@ function syncChrome(): void {
   api.setTitle(`${props.title} · ${props.format.toUpperCase()}`)
   api.setActions(buildChromeActions())
 }
+function syncChromeTitle(): void {
+  const api = getChromeApi()
+  if (!api) return
+  if (chromeHidden.value) api.hideTitle?.()
+  else api.showTitle?.()
+}
 function onChromeAction(id: string): void {
   if (id === 'back') emit('back')
   else if (id === 'bookmarks') toggleBookmarks()
@@ -100,6 +109,7 @@ watch(
   syncChrome,
   { immediate: true },
 )
+watch(chromeHidden, syncChromeTitle, { immediate: true })
 
 const LS_TURN = 'brookfile.reader.turnMode'
 const LS_LAYOUT = 'brookfile.reader.layout'
@@ -216,6 +226,7 @@ onUnmounted(() => {
   chromeObserver = null
   chromeActionOff?.()
   chromeActionOff = null
+  getChromeApi()?.showTitle?.()
   getChromeApi()?.clearActions()
   window.removeEventListener('resize', onResize)
   document.removeEventListener('keydown', onKeydown)

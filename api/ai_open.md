@@ -35,6 +35,71 @@
 
 内置应用 `notes`、`passwords`、`ebooks`、`schedule` 随网盘启动自动同步并上架；`/api/ai/apps/list` 对没有启用偏好的内置应用自动写入并返回 `enabled=true`。管理员删除内置应用返回 `BUILTIN_APP_PROTECTED`，下架/重新上架不受限。
 
+## 开放接口密钥
+
+用户自行创建密钥，一个密钥可同时授权系统能力和多个轻应用的具体 API 方法。密钥字符串只在创建或轮换后返回一次，服务端只保存 SHA-256。新生成的 token 为 `bfk_` + 60 位十六进制，共 64 字符；历史已签发 token 不受影响。管理入口在「个人中心 → API 管理」，每位用户只能看到并管理自己的密钥。
+
+| 接口 | 请求 | 说明 |
+| --- | --- | --- |
+| `/api/ai/open-api/endpoints` | `{}` | 返回可授权端点：`kind`、`app_id`、`app_name`、`method`、`name`、`description`、`input`、`path`、`available`。`method` 是调用方法名；`name` 是给用户看的显示名（应用声明了 `title` 时优先使用 `title`）。前端按“系统能力 / 各应用”组织为树 |
+| `/api/ai/open-api/keys` | `{}` | 返回 `{ items }`；每项含 `id`、`name`、`token_prefix`、`enabled`、`last_used_at`、`generated_at`、`created_at`、`scopes`。`scopes` 每项含 `app_name`、`name`（显示名）、`description`、`path`、`available` |
+| `/api/ai/open-api/keys/create` | `{ name, scopes: [{ kind, app_id?, method }] }` | 返回 `{ key, token }`；`token` 仅此一次可见。`scopes` 可为系统能力、应用方法或两者混合 |
+| `/api/ai/open-api/keys/update` | `{ id, name?, enabled?, scopes? }` | 改名、启停或整组替换授权；传 `scopes` 时按新列表覆盖，不传则保持不变 |
+| `/api/ai/open-api/keys/rotate` | `{ id }` | 生成新密钥并返回 `{ id, name, token, token_prefix }`；旧密钥立即失效 |
+| `/api/ai/open-api/keys/delete` | `{ id }` | 删除密钥，授权项级联删除 |
+
+`scopes` 的唯一键是 `(kind, app_id, method)`；系统能力的 `app_id` 为空。当前系统能力只有 `notify`，路径为 `/api/open/v1/system/notify`。
+
+## 开放接口调用
+
+公共接口不要求登录会话，但要求 `Authorization: Bearer bfk_...`，且系统已初始化：
+
+| 接口 | 说明 |
+| --- | --- |
+| `POST /api/open/v1/apps/{app_id}/{method}` | 调用应用在 `app.json.openapi` 中声明的方法；请求体原样作为 payload |
+| `POST /api/open/v1/system/notify` | `{ title, body, level?: info\|warn\|error, link? }`，写入站内通知并按用户配置发送邮件；完整用法见下文「消息推送（系统能力）」 |
+
+应用接口要求：应用已上架、当前用户已启用、required 目录已绑定、方法在 `openapi` 中声明且密钥拥有精确 scope。调用失败返回 `APP_NOT_FOUND`、`APP_METHOD_INVALID`、`APP_NOT_AVAILABLE`、`APP_NOT_ENABLED`、`APP_NO_DATA_DIR` 或 `OPEN_API_SCOPE_DENIED`；认证失败返回 `OPEN_API_KEY_MISSING`、`OPEN_API_KEY_INVALID`、`OPEN_API_KEY_DISABLED`。
+
+### 消息推送（系统能力）
+
+消息推送是内置能力，不需要开发轻应用。适合让外部脚本、监控程序或自动化任务把结果推送到站内通知；在「个人中心 → 消息推送」配置邮箱后，同一标题和正文也会发送邮件。
+
+**1. 创建并授权密钥**
+
+在「个人中心 → API 管理 → 新建密钥」中勾选「系统能力 → 消息推送」，保存后复制完整密钥（只展示一次）。
+
+**2. 调用接口**
+
+```bash
+curl -X POST https://你的域名/api/open/v1/system/notify \
+  -H "Authorization: Bearer bfk_..." \
+  -H "Content-Type: application/json" \
+  -d '{"title":"备份完成","body":"今晚备份成功","level":"info","link":"/notifications"}'
+```
+
+| 字段 | 必填 | 说明 |
+| --- | --- | --- |
+| `title` | 是 | 通知标题，1–120 字 |
+| `body` | 是 | 通知正文，1–2000 字 |
+| `level` | 否 | `info`、`warn`、`error`，默认 `info`；影响通知级别样式 |
+| `link` | 否 | 点击通知后打开的站内路径，必须以 `/` 开头且不能以 `//` 开头；例如 `/notifications` |
+
+成功响应：
+
+```json
+{"success":true,"data":{"id":"通知 id","source":"webhook"}}
+```
+
+**3. 投递规则**
+
+- 通知会写入站内通知中心，可通过顶部铃铛或 `/notifications` 查看；`link` 决定点击后跳转的页面。
+- 邮件是否发送取决于当前用户配置；未配置邮箱时只发站内通知。
+- 同一密钥每分钟最多 10 条，超过返回 `NOTIFY_RATE_LIMITED`。
+- 参数错误分别返回 `NOTIFY_TITLE_INVALID`、`NOTIFY_BODY_INVALID`、`NOTIFY_LEVEL_INVALID`、`NOTIFY_LINK_INVALID`；密钥缺少该 scope 返回 `OPEN_API_SCOPE_DENIED`。
+
+应用接口的授权树显示应用声明的 `title`（缺省回退 `name`），`name` 仅作为函数名和 URL 方法名，不直接展示给用户。
+
 ## 管理员应用管理
 
 | 接口 | 请求 | 说明 |

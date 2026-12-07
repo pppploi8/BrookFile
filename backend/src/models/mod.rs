@@ -1,4 +1,5 @@
 pub mod ai_open;
+pub mod open_api;
 pub mod backup_rule;
 pub mod recycle_bin;
 pub mod share;
@@ -9,6 +10,7 @@ pub mod webdav_config;
 pub mod webdav_cors;
 
 pub use ai_open::*;
+pub use open_api::*;
 pub use backup_rule::*;
 pub use recycle_bin::*;
 pub use share::*;

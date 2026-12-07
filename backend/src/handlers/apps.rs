@@ -4,14 +4,18 @@ use crate::apps::hub::{TunnelFrame, UploadTarget};
 use crate::apps::runtime::{run_with_session, ExecCtx};
 use crate::apps::{pages, registry};
 use crate::handlers::response::{fail_response, get_current_user_id};
+use actix_files::HttpRange;
+use actix_web::http::{header, StatusCode};
 use actix_web::{web, HttpRequest, HttpResponse};
 use base64::Engine;
 use futures_util::StreamExt;
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::io::SeekFrom;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio_util::io::ReaderStream;
 
@@ -88,19 +92,66 @@ fn download_target(dirs: &HashMap<String, PathBuf>, spec: &Value) -> Result<Down
     Ok(DownloadTarget { path, name, mime })
 }
 
-async fn download_response(target: DownloadTarget) -> Result<HttpResponse, String> {
-    let file = tokio::fs::File::open(&target.path)
+async fn download_response(
+    target: DownloadTarget,
+    range_header: Option<&str>,
+) -> Result<HttpResponse, String> {
+    let mut file = tokio::fs::File::open(&target.path)
         .await
         .map_err(|_| "FILE_READ_ERROR".to_string())?;
-    Ok(HttpResponse::Ok()
+    let total = file
+        .metadata()
+        .await
+        .map_err(|_| "FILE_READ_ERROR".to_string())?
+        .len();
+    let disposition = format!(
+        "inline; filename*=UTF-8''{}",
+        urlencoding::encode(&target.name)
+    );
+
+    let (status, start, length) = match range_header {
+        None => (StatusCode::OK, 0, total),
+        Some(value) => {
+            let ranges = match HttpRange::parse(value, total) {
+                Ok(ranges) if !ranges.is_empty() => ranges,
+                _ => {
+                    return Ok(HttpResponse::build(StatusCode::RANGE_NOT_SATISFIABLE)
+                        .content_type(target.mime)
+                        .insert_header(("Cache-Control", "private, no-cache"))
+                        .insert_header(("Accept-Ranges", "bytes"))
+                        .insert_header(("X-BF-File", "1"))
+                        .insert_header(("Content-Disposition", disposition))
+                        .insert_header(("Content-Range", format!("bytes */{}", total)))
+                        .finish());
+                }
+            };
+            let range = ranges[0];
+            (StatusCode::PARTIAL_CONTENT, range.start, range.length)
+        }
+    };
+
+    if start > 0 {
+        file.seek(SeekFrom::Start(start))
+            .await
+            .map_err(|_| "FILE_READ_ERROR".to_string())?;
+    }
+
+    let reader = ReaderStream::new(file.take(length));
+    let mut response = HttpResponse::build(status);
+    response
         .content_type(target.mime)
         .insert_header(("Cache-Control", "private, no-cache"))
+        .insert_header(("Accept-Ranges", "bytes"))
         .insert_header(("X-BF-File", "1"))
-        .insert_header((
-            "Content-Disposition",
-            format!("inline; filename*=UTF-8''{}", urlencoding::encode(&target.name)),
-        ))
-        .streaming(ReaderStream::new(file)))
+        .insert_header(("Content-Disposition", disposition))
+        .insert_header(("Content-Length", length.to_string()));
+    if status == StatusCode::PARTIAL_CONTENT {
+        response.insert_header((
+            "Content-Range",
+            format!("bytes {}-{}/{}", start, start + length - 1, total),
+        ));
+    }
+    Ok(response.streaming(reader))
 }
 
 fn upload_target(
@@ -183,7 +234,23 @@ pub async fn app_method(
         return fail_response("APP_NO_DATA_DIR");
     }
     let payload = parse_body(&body);
-    execute_app_method(&state, &app_id, &user_id, &method, &record, dirs, payload, false).await
+    let range = req
+        .headers()
+        .get(header::RANGE)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    execute_app_method(
+        &state,
+        &app_id,
+        &user_id,
+        &method,
+        &record,
+        dirs,
+        payload,
+        false,
+        range,
+    )
+    .await
 }
 
 pub(crate) async fn execute_app_method(
@@ -195,6 +262,7 @@ pub(crate) async fn execute_app_method(
     dirs: HashMap<String, PathBuf>,
     payload: Value,
     dev: bool,
+    range: Option<String>,
 ) -> HttpResponse {
     let dirs_for_file = dirs.clone();
     let exec = Arc::new(ExecCtx {
@@ -238,7 +306,7 @@ pub(crate) async fn execute_app_method(
                 let target = match download_target(&dirs_for_file, spec) {
                     Ok(target) => target,
                     Err(code) => {
-                        hub.log(
+                        hub.log_with_dev(
                             &app_for_log,
                             &user_for_log,
                             "http",
@@ -247,11 +315,12 @@ pub(crate) async fn execute_app_method(
                             &format!("{} 文件描述无效：{}", method, code),
                             Some(duration),
                             None,
+                            dev,
                         );
                         return fail_response(&code);
                     }
                 };
-                hub.log(
+                hub.log_with_dev(
                     &app_for_log,
                     &user_for_log,
                     "http",
@@ -260,8 +329,9 @@ pub(crate) async fn execute_app_method(
                     &format!("{} 返回文件 {}", method, target.path.display()),
                     Some(duration),
                     Some(json!({ "request": request_text })),
+                    dev,
                 );
-                return match download_response(target).await {
+                return match download_response(target, range.as_deref()).await {
                     Ok(response) => response,
                     Err(code) => fail_response(&code),
                 };
@@ -270,7 +340,7 @@ pub(crate) async fn execute_app_method(
                 let target = match upload_target(&dirs_for_file, spec, user_id, app_id) {
                     Ok(target) => target,
                     Err(code) => {
-                        hub.log(
+                        hub.log_with_dev(
                             &app_for_log,
                             &user_for_log,
                             "http",
@@ -279,13 +349,14 @@ pub(crate) async fn execute_app_method(
                             &format!("{} 上传目标无效：{}", method, code),
                             Some(duration),
                             None,
+                            dev,
                         );
                         return fail_response(&code);
                     }
                 };
                 let name = target.name.clone();
                 let token = state.apps.issue_upload(target);
-                hub.log(
+                hub.log_with_dev(
                     &app_for_log,
                     &user_for_log,
                     "http",
@@ -294,6 +365,7 @@ pub(crate) async fn execute_app_method(
                     &format!("{} 签发上传目标", method),
                     Some(duration),
                     Some(json!({ "request": request_text })),
+                    dev,
                 );
                 return HttpResponse::Ok().json(json!({
                     "success": true,
@@ -301,7 +373,7 @@ pub(crate) async fn execute_app_method(
                 }));
             }
             let response_text = truncate(&value.to_string(), 4000);
-            hub.log(
+            hub.log_with_dev(
                 &app_for_log,
                 &user_for_log,
                 "http",
@@ -310,11 +382,12 @@ pub(crate) async fn execute_app_method(
                 &format!("{} 调用成功", method),
                 Some(duration),
                 Some(json!({ "request": request_text, "response": response_text })),
+                dev,
             );
             HttpResponse::Ok().json(json!({ "success": true, "data": value }))
         }
         Ok(Err(error)) => {
-            hub.log(
+            hub.log_with_dev(
                 &app_for_log,
                 &user_for_log,
                 "http",
@@ -323,6 +396,7 @@ pub(crate) async fn execute_app_method(
                 &format!("{} 调用失败：{}", method, error.message),
                 Some(duration),
                 Some(json!({ "request": request_text, "stack": truncate(&error.stack, 4000) })),
+                dev,
             );
             HttpResponse::Ok().json(json!({
                 "success": false,
@@ -331,7 +405,7 @@ pub(crate) async fn execute_app_method(
             }))
         }
         Err(e) => {
-            hub.log(
+            hub.log_with_dev(
                 &app_for_log,
                 &user_for_log,
                 "http",
@@ -340,6 +414,7 @@ pub(crate) async fn execute_app_method(
                 &format!("{} 执行异常：{}", method, e),
                 Some(duration),
                 None,
+                dev,
             );
             HttpResponse::Ok().json(json!({
                 "success": false,
@@ -791,7 +866,23 @@ pub async fn dev_method(
         return fail_response("APP_NO_DATA_DIR");
     }
     let payload = parse_body(&body);
-    execute_app_method(&state, &app_id, &user_id, &method, &package.record, dirs, payload, true).await
+    let range = req
+        .headers()
+        .get(header::RANGE)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    execute_app_method(
+        &state,
+        &app_id,
+        &user_id,
+        &method,
+        &package.record,
+        dirs,
+        payload,
+        true,
+        range,
+    )
+    .await
 }
 
 fn skill_connection(req: &HttpRequest, state: &AppState) -> Option<crate::models::AiConnection> {

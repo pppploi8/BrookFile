@@ -18,11 +18,26 @@ body {
   margin: 0;
   min-width: 320px;
   min-height: 100vh;
+  min-height: 100dvh;
 }
 
 #app {
   width: 100%;
   height: 100vh;
+  height: 100dvh;
+}
+
+body.mobile-shell {
+  height: 100vh;
+  height: 100dvh;
+  min-height: 0;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+body.mobile-shell #app {
+  height: 100vh;
+  height: 100dvh;
 }
 
 .el-link + .el-link {

@@ -79,7 +79,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { appDescription, appDisplayName } from '@/utils/appI18n'
 import { ElMessage } from 'element-plus'
@@ -91,6 +91,7 @@ import AppLogsDrawer from '@/components/ai/AppLogsDrawer.vue'
 import { useAppRunnerStore } from '@/stores/appRunner'
 
 const { t } = useI18n()
+const route = useRoute()
 const router = useRouter()
 const runnerStore = useAppRunnerStore()
 const appList = computed(() => appsState)
@@ -239,6 +240,10 @@ function openApp(item: { app: AiApp; pref: UserAppPref }): void {
   }
   if (item.app.renderMode === 'fullscreen') {
     runnerStore.openFullscreen(item.app.id)
+    return
+  }
+  if (route.name === 'AppRunnerEmbedded' && String(route.params.id || '') === item.app.id) {
+    runnerStore.refresh()
     return
   }
   router.push(`/apps/${item.app.id}`)

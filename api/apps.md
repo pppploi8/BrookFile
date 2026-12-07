@@ -39,6 +39,7 @@
 | background | object | 可选 `{ script, module }` 常驻脚本 |
 | timers | array | `[{ name, schedule, script, method }]`，六段 cron |
 | cli | array | `[{ name, description, input }]`，声明可供 Agent 通过 `app call` 调用的导出函数；最多 32 项，函数名需唯一。声明非空时，只允许调用声明中的函数，其他导出函数返回 `APP_METHOD_INVALID` |
+| openapi | array | `[{ name, title?, description, input }]`，声明可供用户创建的开放接口密钥按方法授权的 HTTP API；最多 32 项，函数名需唯一合法，`title` 为授权树显示名（≤40 字，建议填写，缺省才回退函数名），`description` 必填且 ≤120 字，`input` ≤400 字。未声明的方法不能通过 `/api/open/v1/apps/{app_id}/{method}` 调用 |
 | exports | array | `[{ name, description }]`，对外暴露给其他应用调用的函数；最多 32 项，函数名需唯一且合法，`description` 必填、≤120 字 |
 | imports | array | 允许通过 `apps.call` 调用的其他应用 `app_id`；最多 16 项，需唯一 |
 | requires | array | 依赖声明 |
@@ -61,17 +62,17 @@
 - 下载：`fileRef(key, path, { name, mime })` → `{ "__bfFile": { key, path, name, mime } }`。接口直接返回文件流（`X-BF-File: 1`），支持大文件。
 - 上传：`uploadRef(key, path, { name, create })` → `{ "__bfUpload": { key, path, name, create } }`。接口不写文件，只签发一次性上传票据，返回 `{ "__bfUpload": { token, name } }`。
 
-页面应使用 `bf.file(method, payload)` 下载、`bf.save(method, fileOrBlob, payload)` 上传，不直接请求文件字节接口。
+页面应使用 `bf.file(method, payload, options)` 下载、`bf.save(method, fileOrBlob, payload)` 上传，不直接请求文件字节接口。`bf.file` 的 `options` 支持 `onProgress(loaded, total)`、`onRetry(attempt, error)`、`signal`、`retry`、`retryDelay`、`expectedSize`；需要进度、取消或重试时使用流式下载，失败后按 `retryDelay`（默认 1000ms）带 `Range` 从已接收字节继续。文件响应会带 `Content-Length` 和 `Accept-Ranges: bytes`；请求带 `Range` 时返回 `206 Partial Content` 和 `Content-Range`，不可满足的范围返回 `416`。
 
 ### `POST /api/skill/app/call`
 
 Skill CLI 专用，使用 `Authorization: Bearer <skill token>`。请求体：
 
 ```json
-{ "app_id": "nutrition", "method": "record_add", "payload": { "items": [] } }
+{ "app_id": "nutrition", "method": "body_upload", "payload": { "event": "insert", "id": 123, "userId": 1, "date": "2026-12-05T01:15:00.000Z", "weight": 73.4 } }
 ```
 
-应用必须已上架、当前用户已启用、所有 required 目录已绑定；函数必须是脚本导出函数，参数按原样传入，返回值直接返回。CLI 对应命令为 `app call <app_id> <method> --body '<json>'`。适合饮食、消费等由 Agent 写入、页面只读的应用场景。未启用返回 `APP_NOT_ENABLED`，目录缺失返回 `APP_NO_DATA_DIR`。
+应用必须已上架、当前用户已启用、所有 required 目录已绑定；函数必须是脚本导出函数，参数按原样传入，返回值直接返回。CLI 对应命令为 `app call <app_id> <method> --body '<json>'`。适合体脂秤、消费等由外部设备或 Agent 写入、页面只读的应用场景。未启用返回 `APP_NOT_ENABLED`，目录缺失返回 `APP_NO_DATA_DIR`。
 
 ### 应用间调用
 
@@ -93,6 +94,43 @@ const day = apps.call('schedule', 'workdayGet', { date: '2026-12-05' });
 - `/api/ai/apps/list` 会返回每个应用的 `exports` 与 `imports`，可用于展示依赖关系。
 
 内置应用 `schedule` 对外暴露 `workdayGet({ date })` 与 `workdayRange({ start, end })`，前者返回指定日期是否工作日（考虑周末、法定节假日与调休），后者最多查询 366 天，返回逐日结果及 `workdays`、`restdays` 汇总。
+
+### 开放接口
+
+应用可在 `app.json.openapi` 中声明对外 HTTP 方法，用户在「个人中心 → API 管理」里自行创建密钥并勾选授权。一个密钥可同时包含多个应用的方法和系统能力（如消息推送），授权粒度为 `app_id + method`，不会因为授权了同一应用的一个方法而放行其他方法。
+
+```json
+{
+  "openapi": [
+    {
+      "name": "body_upload",
+      "title": "上报体脂秤数据",
+      "description": "接收 openScale sync Webhook",
+      "input": "{ event, id?, userId?, date?, weight, body_fat?, water?, muscle?, values? }"
+    }
+  ]
+}
+```
+
+`title` 是用户在 API 管理授权树里看到的功能名称，应写“上报体脂秤数据”这类用户能理解的中文；`name` 只作为函数名和 URL 方法名，不直接展示给用户。对应调用地址为 `POST /api/open/v1/apps/{app_id}/{method}`，使用 `Authorization: Bearer bfk_...`。应用必须已上架、当前用户已启用、required 目录已绑定；未在 `openapi` 声明的方法返回 `APP_METHOD_INVALID`，无对应 scope 返回 `OPEN_API_SCOPE_DENIED`。方法名同时是脚本导出函数名，payload 原样传给该函数。密钥管理与公共接口说明见 `api/ai_open.md`。
+
+**给 Agent 的交付要求**
+
+自制轻应用完成后，Agent 必须向用户明确说明以下两件事，不能只丢一个方法名：
+
+1. **访问地址**：`POST <BrookFile 地址>/api/open/v1/apps/<app_id>/<method>`。本地调试可用 `http://localhost:8080`（前端代理）或 `http://localhost:3000`，生产环境换成用户实际域名。外部设备或脚本回调时，用户需要的是完整可访问地址。
+2. **密钥生成位置**：在「个人中心 → API 管理 → 新建密钥」中勾选「<应用名> → <title>」，创建后立即复制完整 token；完整 token 只展示一次，之后只能重新生成。
+
+```bash
+curl -X POST https://<BrookFile 地址>/api/open/v1/apps/<app_id>/<method> \
+  -H "Authorization: Bearer bfk_..." \
+  -H "Content-Type: application/json" \
+  -d '{"...":"..."}'
+```
+
+请求头固定为 `Authorization: Bearer bfk_...`，`Content-Type: application/json`。Agent 不应把 token 写进应用前端代码或提交到仓库；需要 token 的外部设备/脚本由用户自行填写。
+
+宿主 API 管理的通用说明只介绍内置能力（如消息推送）；自制轻应用的功能说明和接入方式由开发该应用的 Agent 在交付时提供给用户，不写入宿主的通用说明。
 
 ### 静态页面
 
@@ -119,9 +157,9 @@ const day = apps.call('schedule', 'workdayGet', { date: '2026-12-05' });
 
 `bf.theme()` 返回当前主题 `light` / `dark`；`bf.onTheme(handler)` 注册后立即以当前主题回调一次，运行中主题切换时再次回调。宿主打开应用时在 iframe URL 带 `?theme=light|dark`，运行中通过 `bf:theme` `postMessage` 同步；应用可直接用 `html.dark` 选择器适配，也可订阅 `bf.onTheme` 手动切换样式。
 
-`bf.chrome` 用于修改宿主轻应用工具栏：`available` 表示当前是否嵌在宿主中；`setTitle(title)` 修改标题；`setActions([{ id, label, icon }])` 设置最多 6 个扩展按钮，`addAction(action)` 追加一个，`removeAction(id)` 删除一个，`clearActions()` 清空；`icon` 可选 `back`、`refresh`、`folder`、`star`、`bookmark`、`toc`、`fullscreen`、`notes`、`settings`、`document`、`plus`、`edit`、`delete`、`lock`、`key`、`search`；`onAction(handler)` 监听按钮点击，返回取消监听函数。`onBeforeClose(handler)` 注册关闭前拦截，`handler` 返回 `true` 表示允许关闭、`false` 表示取消，异步返回也支持；未注册时宿主直接关闭。
+`bf.chrome` 用于修改宿主轻应用工具栏：`available` 表示当前是否嵌在宿主中；`setTitle(title)` 修改标题；`hideTitle()` / `showTitle()` 隐藏或显示宿主标题栏（全屏模式为 `AiAppRunner` 顶部工具栏，局部模式为 `Home` 顶部标题栏），`isTitleVisible()` 返回最近一次设置的状态；`setActions([{ id, label, icon }])` 设置最多 6 个扩展按钮，`addAction(action)` 追加一个，`removeAction(id)` 删除一个，`clearActions()` 清空；`icon` 可选 `back`、`refresh`、`folder`、`star`、`bookmark`、`toc`、`fullscreen`、`notes`、`settings`、`document`、`plus`、`edit`、`delete`、`lock`、`key`、`search`；`onAction(handler)` 监听按钮点击，返回取消监听函数。`onBeforeClose(handler)` 注册关闭前拦截，`handler` 返回 `true` 表示允许关闭、`false` 表示取消，异步返回也支持；未注册时宿主直接关闭。
 
-`bf.chrome.enterFullscreen()`、`exitFullscreen()`、`toggleFullscreen()`、`isFullscreen()` 与 `onFullscreenChange(handler)` 由宿主执行全屏：全屏对象是包含标题栏与关闭按钮的整个 runner 容器，`iframe` 不直接调用浏览器 Fullscreen API。宿主通过 `bf:chrome-title`、`bf:chrome-actions`、`bf:chrome-action`、`bf:chrome-close-request`、`bf:chrome-close-response`、`bf:chrome-fullscreen`、`bf:fullscreen-state` 消息通信，按钮显示在工具栏最右侧。`full`、`embedded` 两种模式都始终显示标题栏和关闭按钮。
+`bf.chrome.enterFullscreen()`、`exitFullscreen()`、`toggleFullscreen()`、`isFullscreen()` 与 `onFullscreenChange(handler)` 由宿主执行全屏：全屏对象是包含标题栏与关闭按钮的整个 runner 容器，`iframe` 不直接调用浏览器 Fullscreen API。宿主通过 `bf:chrome-title`、`bf:chrome-title-visible`、`bf:chrome-actions`、`bf:chrome-action`、`bf:chrome-close-request`、`bf:chrome-close-response`、`bf:chrome-fullscreen`、`bf:fullscreen-state` 消息通信，按钮显示在工具栏最右侧。标题栏默认显示；调用 `hideTitle()` 后隐藏并让出空间，`showTitle()` 恢复。移动端工具栏按钮只显示图标、不显示按钮文字，标题文本仍显示。
 
 ## 调试模式（dev）
 
@@ -160,7 +198,7 @@ dev 页面注入的 `BF_APP.api` 为 `/api/dev-apps`，因此 `bf.call`、`bf.fi
 
 ### 文件下载
 
-脚本返回 `fileRef` 后，`POST /api/apps/{app_id}/{method}` 直接返回文件流，`Content-Type` 取自描述，附带 `X-BF-File: 1`。Rust 校验目录绑定和越界后异步读取文件，文件内容不进入 QuickJS。
+脚本返回 `fileRef` 后，`POST /api/apps/{app_id}/{method}` 直接返回文件流，`Content-Type` 取自描述，附带 `X-BF-File: 1`、`Content-Length` 和 `Accept-Ranges: bytes`。Rust 校验目录绑定和越界后异步读取文件，文件内容不进入 QuickJS。请求带 `Range: bytes=start-` 时返回 `206 Partial Content` 和 `Content-Range: bytes start-end/total`，支持中断后从已下载位置继续。
 
 ### 文件上传
 
@@ -202,7 +240,7 @@ import { fs, sqlite, text, http, notify, push, log, channel, background, config,
 - `http.request(options)`：受限 HTTP 请求。
 - `notify.send({ title, body, level })`：发通知给当前用户，需 `permissions.notify`。
 - `push.send(data)`：向当前用户页面推送。
-- `log.debug/warn/error`：写应用日志。日志只有 `debug` / `warn` / `error` 三个级别；`debug` 仅在调试环境（dev 会话或 dev 预览）落库，发布后的正式运行直接忽略；`warn`/`error` 始终记录。成功操作不需要额外写日志。
+- `log.debug/warn/error`：写应用日志。日志只有 `debug` / `warn` / `error` 三个级别；`debug` 仅在调试环境（dev 会话或 dev 预览）落库，发布后的正式运行直接忽略；`warn`/`error` 始终记录。已上架应用在正式运行中产生 `warn`/`error` 时，会向对应用户发送一条站内通知；同一应用同一用户 1 小时内只通知一次，dev 调试日志不触发通知。成功操作不需要额外写日志。
 - `channel.on(name, handler)`、`send(peer, data, name?)`、`broadcast(name, data, except)`、`peers(name)`：频道能力；在 `channel.on` 回调内 `send` 默认使用当前频道，也可显式传第三个参数。
 - `background.call(name, payload)`：调用常驻后台脚本导出函数，单次上限 30 秒，不能用于全盘扫描或全量索引。
 - `background.submit(name, payload)`：提交一次性后台任务，返回 `{ job_id }`；任务在独立 QuickJS 会话中执行，不设固定执行时长上限，进度通过 `push.send({ job_id, progress, message })` 上报。

@@ -44,7 +44,7 @@
 
     <div class="main-content">
       <!-- PC端头部 -->
-      <header class="header" v-if="!isMobileLayout">
+      <header class="header" v-if="!isMobileLayout && (!isRunnerEmbedded || runnerStore.titleVisible)">
         <div class="header-left">
           <div v-if="isRunnerEmbedded" class="embedded-title">
             <h2 class="page-title runner-page-title" :title="runnerTitle">{{ runnerTitle }}</h2>
@@ -133,7 +133,7 @@
       </header>
 
       <!-- 移动端头部 -->
-      <header class="mobile-header" v-if="isMobileLayout">
+      <header class="mobile-header" v-if="isMobileLayout && (!isRunnerEmbedded || runnerStore.titleVisible)">
         <div class="mobile-header-content">
           <el-avatar :size="32" class="mobile-avatar" :src="avatarUrl" @click="showUserMenu = true">
             <template v-if="!avatarUrl">
@@ -145,16 +145,18 @@
 
           <div class="mobile-actions">
             <template v-if="isRunnerEmbedded">
-              <div class="mobile-action-btn" @click="runnerStore.refresh()">
+              <div class="mobile-action-btn" :title="t('aiOpen.runnerRefresh')" @click="runnerStore.refresh()">
                 <el-icon :size="20"><Refresh /></el-icon>
               </div>
               <div
                 v-for="action in runnerStore.actions"
                 :key="action.id"
                 class="mobile-action-btn"
+                :title="action.label"
                 @click="runnerStore.runAction(action.id)"
               >
                 <el-icon :size="20" v-if="actionIcon(action.icon)"><component :is="actionIcon(action.icon)" /></el-icon>
+                <el-icon :size="20" v-else><More /></el-icon>
               </div>
             </template>
             <NotificationBell />
@@ -364,6 +366,7 @@ const checkLayout = () => {
   const height = window.innerHeight
   const aspectRatio = height / width
   isMobileLayout.value = aspectRatio > 1.2 || width < 768
+  document.body.classList.toggle('mobile-shell', isMobileLayout.value)
 }
 
 const avatarUrl = ref<string | undefined>(undefined)
@@ -379,6 +382,7 @@ watch(() => userStore.avatarBlob, (newBlob) => {
 }, { immediate: true })
 
 onUnmounted(() => {
+  document.body.classList.remove('mobile-shell')
   if (avatarUrl.value) {
     URL.revokeObjectURL(avatarUrl.value)
   }
@@ -536,16 +540,26 @@ const handleDrawerCommand = async (command: string) => {
 }
 
 const onNavClick = (event: MouseEvent, item: HomeMenuItem) => {
-  if (!item.app || item.app.renderMode !== 'fullscreen') return
   if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
-  event.preventDefault()
-  runnerStore.openFullscreen(item.app.id)
+  if (item.app?.renderMode === 'fullscreen') {
+    event.preventDefault()
+    runnerStore.openFullscreen(item.app.id)
+    return
+  }
+  if (item.app && item.path === route.path) {
+    event.preventDefault()
+    runnerStore.refresh()
+  }
 }
 
 const handleMoreMenuClick = (item: HomeMenuItem) => {
   showMoreMenu.value = false
   if (item.app?.renderMode === 'fullscreen') {
     runnerStore.openFullscreen(item.app.id)
+    return
+  }
+  if (item.app && item.path === route.path) {
+    runnerStore.refresh()
     return
   }
   router.push(item.path)
@@ -625,6 +639,8 @@ onMounted(() => {
   display: flex;
   width: 100vw;
   height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
   background: var(--bg-primary);
 }
 
@@ -804,6 +820,7 @@ onMounted(() => {
 /* ===== Main Content ===== */
 .main-content {
   flex: 1;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -930,6 +947,7 @@ onMounted(() => {
 /* ===== Content Area ===== */
 .content-area {
   flex: 1;
+  min-height: 0;
   overflow: hidden;
   padding: 0 12px;
   display: flex;
@@ -982,6 +1000,7 @@ onMounted(() => {
 }
 
 .mobile-header {
+  flex-shrink: 0;
   background: var(--mobile-header-bg);
   backdrop-filter: blur(12px);
   border-bottom: 1px solid var(--border-light);

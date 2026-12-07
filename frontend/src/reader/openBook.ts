@@ -44,7 +44,12 @@ export async function openBook(bookId: string, opts: OpenBookOptions = {}): Prom
 
   // 取消由调用方按 AbortError 处理；这里不吞，避免把「用户取消」当成下载失败
   opts.onDownloadStart?.()
-  const data = await downloadWithProgress(bookId, (loaded, total) => opts.onProgress?.(loaded, total), opts.signal)
+  const data = await downloadWithProgress(
+    bookId,
+    (loaded, total) => opts.onProgress?.(loaded, total),
+    opts.signal,
+    meta.book.file_size,
+  )
   handoff = { bookId, sha256: meta.book.sha256, data }
   // 写缓存只是为了让下次打开更快（大文件在部分浏览器上会失败或很慢），
   // 失败不能让用户打不开书：数据已经在内存里，直接进阅读器，下次再缓存。

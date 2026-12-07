@@ -121,7 +121,7 @@ where
                     service.call(req).await.map(|res| res.map_into_left_body())
                 });
             }
-            _ if path.starts_with("/api/skill/") || path.starts_with("/api/dev-apps/") => {
+            _ if path.starts_with("/api/skill/") || path.starts_with("/api/dev-apps/") || path.starts_with("/api/open/") => {
                 if !is_initialized {
                     let response = HttpResponse::Ok().json(AuthResponse {
                         success: false,

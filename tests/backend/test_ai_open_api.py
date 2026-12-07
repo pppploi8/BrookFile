@@ -404,7 +404,7 @@ export function pingBg() { return { ok: true }; }
     assert any(log['level'] == 'error' for log in logs['items'])
 
     runner = session.post(f'{BASE_URL}/api/ai/apps/runner_info', json={'id': 'test-app'}).json()['data']
-    assert runner['entryUrl'] == '/api/apps/test-app/site/'
+    assert runner['entryUrl'] == '/api/apps/test-app/site/v1/'
 
     page = session.get(f'{BASE_URL}/api/apps/test-app/site/')
     assert page.status_code == 200, page.status_code

@@ -25,11 +25,20 @@ def app_call(session, app_id, method, payload=None, expect=True):
 
 
 def app_file(session, app_id, method, payload=None):
-    resp = session.post(f'{BASE_URL}/api/apps/{app_id}/{method}', json=payload or {}, timeout=60)
+    resp = app_file_response(session, app_id, method, payload)
     assert resp.status_code == 200, resp.text
     if resp.headers.get('x-bf-file') != '1':
         raise AssertionError((method, resp.json()))
     return resp.content
+
+
+def app_file_response(session, app_id, method, payload=None, headers=None):
+    return session.post(
+        f'{BASE_URL}/api/apps/{app_id}/{method}',
+        json=payload or {},
+        headers=headers or {},
+        timeout=60,
+    )
 
 
 def app_save(session, app_id, method, data, payload=None, filename='upload.bin'):
@@ -82,6 +91,7 @@ def test_builtin_apps(session, root_path):
     assert resp.status_code == 200 and 'BrookFile' in resp.text
     assert 'function file(' in resp.text
     assert 'bf:chrome-title' in resp.text and 'setTitle' in resp.text
+    assert 'bf:chrome-title-visible' in resp.text and 'hideTitle' in resp.text and 'showTitle' in resp.text
     resp = session.get(f'{BASE_URL}/_appkit/1/ui.js')
     assert resp.status_code == 200 and len(resp.text) > 100000
     assert 'immutable' in resp.headers.get('cache-control', '')
@@ -192,13 +202,31 @@ def test_builtin_apps(session, root_path):
         progress = app_call(session, 'ebooks', 'scanProgress', {'batchId': batch})
         if not progress['is_running'] and progress['state'] in ('succeeded', 'failed', 'missing'):
             break
-        import time
         time.sleep(0.5)
     books = app_call(session, 'ebooks', 'listBooks', {})
     book = next(item for item in books['books'] if item['path'] == 'sample.txt')
     large_book = next(item for item in books['books'] if item['path'] == 'large.txt')
     read = app_file(session, 'ebooks', 'downloadBook', {'bookId': book['id']})
     assert read.startswith('第一回'.encode('utf-8'))
+    full = app_file_response(session, 'ebooks', 'downloadBook', {'bookId': book['id']})
+    assert full.status_code == 200, full.text
+    assert full.headers.get('x-bf-file') == '1', full.headers
+    assert full.headers.get('accept-ranges') == 'bytes', full.headers
+    assert int(full.headers['content-length']) == len(book_text), full.headers
+    partial = app_file_response(
+        session, 'ebooks', 'downloadBook', {'bookId': book['id']},
+        headers={'Range': 'bytes=5-15'},
+    )
+    assert partial.status_code == 206, partial.text
+    assert partial.headers.get('content-range') == f'bytes 5-15/{len(book_text)}', partial.headers
+    assert int(partial.headers['content-length']) == 11, partial.headers
+    assert partial.content == book_text[5:16], partial.content
+    invalid = app_file_response(
+        session, 'ebooks', 'downloadBook', {'bookId': book['id']},
+        headers={'Range': 'bytes=999999-'},
+    )
+    assert invalid.status_code == 416, invalid.text
+    assert invalid.headers.get('content-range') == f'bytes */{len(book_text)}', invalid.headers
     resp = app_file(session, 'ebooks', 'downloadBook', {'bookId': large_book['id']})
     assert resp == large_text, (len(resp), len(large_text))
     app_call(session, 'ebooks', 'saveProgress', {'bookId': book['id'], 'slot': 1, 'coord': '{"page":50}', 'summary': '第 50 页'})

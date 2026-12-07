@@ -11,6 +11,7 @@ export const useAppRunnerStore = defineStore('appRunner', () => {
   const title = ref('')
   const actions = ref<RunnerAction[]>([])
   const fullscreenAppId = ref<string | null>(null)
+  const titleVisible = ref(true)
   let closeHandler: (() => void) | null = null
   let refreshHandler: (() => void) | null = null
   let actionHandler: ((id: string) => void) | null = null
@@ -28,6 +29,7 @@ export const useAppRunnerStore = defineStore('appRunner', () => {
   function deactivate() {
     title.value = ''
     actions.value = []
+    titleVisible.value = true
     closeHandler = null
     refreshHandler = null
     actionHandler = null
@@ -35,6 +37,10 @@ export const useAppRunnerStore = defineStore('appRunner', () => {
 
   function setTitle(value: string) {
     title.value = value
+  }
+
+  function setTitleVisible(value: boolean) {
+    titleVisible.value = value !== false
   }
 
   function setActions(value: RunnerAction[]) {
@@ -61,5 +67,5 @@ export const useAppRunnerStore = defineStore('appRunner', () => {
     fullscreenAppId.value = null
   }
 
-  return { title, actions, fullscreenAppId, activate, deactivate, setTitle, setActions, close, refresh, runAction, openFullscreen, closeFullscreen }
+  return { title, actions, fullscreenAppId, titleVisible, activate, deactivate, setTitle, setTitleVisible, setActions, close, refresh, runAction, openFullscreen, closeFullscreen }
 })

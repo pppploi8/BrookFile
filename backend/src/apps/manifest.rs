@@ -73,6 +73,18 @@ pub struct CliDecl {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct OpenApiDecl {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub input: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
 pub struct ExportDecl {
     #[serde(default)]
     pub name: String,
@@ -120,6 +132,9 @@ pub struct Manifest {
     pub timers: Vec<TimerDecl>,
     #[serde(default)]
     pub cli: Vec<CliDecl>,
+    /// 对外暴露的 HTTP API，由用户创建 key 后按方法授权。
+    #[serde(default)]
+    pub openapi: Vec<OpenApiDecl>,
     /// 对外暴露给其他应用的函数
     #[serde(default)]
     pub exports: Vec<ExportDecl>,
@@ -308,6 +323,28 @@ impl Manifest {
             }
             if item.input.chars().count() > 400 {
                 errors.push(format!("cli.input 不超过 400 字：{}", item.name));
+            }
+        }
+
+        let mut openapi_names: HashSet<&str> = HashSet::new();
+        if self.openapi.len() > 32 {
+            errors.push("openapi 最多 32 项".to_string());
+        }
+        for item in &self.openapi {
+            if !valid_identifier(&item.name) {
+                errors.push(format!("openapi.name 必须是合法函数名：{}", item.name));
+            }
+            if !openapi_names.insert(&item.name) {
+                errors.push(format!("openapi.name 重复：{}", item.name));
+            }
+            if !item.title.trim().is_empty() && item.title.chars().count() > 40 {
+                errors.push(format!("openapi.title 不超过 40 字：{}", item.name));
+            }
+            if item.description.trim().is_empty() || item.description.chars().count() > 120 {
+                errors.push(format!("openapi.description 必填且不超过 120 字：{}", item.name));
+            }
+            if item.input.chars().count() > 400 {
+                errors.push(format!("openapi.input 不超过 400 字：{}", item.name));
             }
         }
 

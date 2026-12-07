@@ -263,8 +263,22 @@ export async function ebookBookMeta(bookId: string): Promise<BookMetaResponse> {
   return result
 }
 
-export async function ebookBookDownload(bookId: string): Promise<ArrayBuffer> {
-  const blob: Blob = await BF.file('downloadBook', { bookId })
+export interface EbookDownloadOptions {
+  onProgress?: (loaded: number, total: number) => void
+  onRetry?: (attempt: number, error: unknown) => void
+  signal?: AbortSignal
+  expectedSize?: number
+}
+
+export async function ebookBookDownload(bookId: string, options: EbookDownloadOptions = {}): Promise<ArrayBuffer> {
+  const blob: Blob = await BF.file('downloadBook', { bookId }, {
+    onProgress: options.onProgress,
+    onRetry: options.onRetry,
+    signal: options.signal,
+    retry: true,
+    retryDelay: 1000,
+    expectedSize: options.expectedSize,
+  })
   return blob.arrayBuffer()
 }
 

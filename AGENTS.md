@@ -20,17 +20,17 @@ cargo run            # 编译并运行，监听 0.0.0.0:3000
 npm install          # 安装依赖
 npm run check        # vue-tsc 类型检查（必须通过）
 npm run build        # 类型检查 + vite 构建
-npm run build:apps   # 构建 notes/passwords/ebooks/schedule 内置轻应用到 backend/builtin-apps/*/site
+npm run build:apps   # 构建 notes/passwords/ebooks/schedule/downloads 内置轻应用到 backend/builtin-apps/*/site
 npm run dev          # 开发服务器，0.0.0.0:8080，代理 /api → localhost:3000
 ```
 
 ### 发布构建（项目根目录）
 
 ```bash
-python build.py      # 前端 + 内置轻应用 + 后端打包，产物在 output/
+python build.py      # 前端 + 内置轻应用 + 后端打包，产物在 output/（二进制和 tar.gz/zip 发布包）
 ```
 
-内置轻应用构建后必须存在 `backend/builtin-apps/{app_id}/{site/index.html,scripts/main.js}`，否则 `build.py` 会失败。`site/` 是生成物、已被忽略；新克隆的仓库在 `cargo check` 或 `cargo run` 前先执行一次 `npm run build:apps`。
+内置轻应用构建后必须存在 `backend/builtin-apps/{app_id}/{site/index.html,scripts/main.js}`，否则 `build.py` 会失败。`site/` 是生成物、已被忽略；新克隆的仓库在 `cargo check` 或 `cargo run` 前先执行一次 `npm run build:apps`。发布时每个应用打成未压缩的 `builtin-apps/{app_id}.tar`，`builtin-apps.json` 列出本次发布包含的包；运行时直接按 tar 索引读取，不解压到磁盘。
 
 ### 调试启动脚本（dev.py）
 
@@ -73,7 +73,7 @@ python backend/test_webdav_protocol.py    # WebDAV 协议测试
 python backend/test_session_api.py        # Session 管理测试
 python backend/test_ai_open_api.py        # AI 授权/Skill/轻应用完整链路
 python backend/test_skill_cli.py          # Skill CLI 文件/记忆/应用/隧道
-python backend/test_builtin_apps.py       # notes/passwords/ebooks/schedule 内置应用
+python backend/test_builtin_apps.py       # notes/passwords/ebooks/schedule/downloads 内置应用
 
 # 前端页面测试
 python frontend/test_system_init.py       # 系统初始化页面测试
@@ -121,7 +121,7 @@ backend/src/
 ├── restore/             # 恢复功能模块
 ├── storage/             # 存储功能模块
 ├── static_files.rs      # 宿主与内置应用静态资源
-├── builtin-apps/        # 内置轻应用包（app.json、scripts、site）
+├── builtin-apps/        # 内置轻应用构建产物（app.json、scripts、site）；发布时打为 tar
 ├── assets/appkit/       # /_appkit 共享 UI 脚本与样式
 └── skill/               # SKILL.md、INSTALL.md、cli.py
 ```
@@ -162,7 +162,7 @@ backend/src/
 
 - 更新包先进入 `pending/`，必须由管理员在轻应用管理中确认；不要在代码里自动接受更新
 
-- 内置应用源码在 `frontend/apps/{app_id}`，构建产物写入 `backend/builtin-apps/{app_id}/site`；内置应用由 `apps::registry::install_builtins()` 同步
+- 内置应用源码在 `frontend/apps/{app_id}`，构建产物写入 `backend/builtin-apps/{app_id}/site`；发布时由 `build.py` / `release_package.py` 打成二进制同级的 `builtin-apps/{app_id}.tar`，启动时由 `apps::registry::init_builtins()` 建立索引并直接读取 tar
 
 - 页面统一引用 `/_appkit/{version}/` 的 `bf.js`、`ui.js`、`ui.css`、`tokens.css`，不要各自打包 Element Plus；`backend/assets/appkit/v1` 是随仓库提交的运行时资产，不要忽略
 
@@ -206,7 +206,7 @@ frontend/src/
 ├── stores/              # Pinia 状态管理
 ├── router/              # 路由配置
 ├── i18n/locales/        # 中英文翻译文件
-└── apps/                # 内置轻应用 SPA 源码（notes/passwords/ebooks/schedule）
+└── apps/                # 内置轻应用 SPA 源码（notes/passwords/ebooks/schedule/downloads）
 ```
 
 ### TypeScript

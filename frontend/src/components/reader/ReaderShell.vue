@@ -233,7 +233,8 @@ onUnmounted(() => {
   document.removeEventListener('selectionchange', onSelChange)
 })
 
-// 点击阅读区空白处切换工具栏显隐（任意模式，含非全屏）。
+// 点击阅读区：翻页模式下左/右区域翻页，中间区域切换工具栏显隐；
+// 其他模式仍按原行为，点空白处切换工具栏显隐。
 // 正在框选截图/选择引用文本、点到侧边面板或引用提示条、以及存在文本选中时不触发。
 // 侧边面板与顶底栏同收同放：面板自身也吃 chrome-hidden，状态不动（组件保持挂载），
 // 栏恢复时面板自动回来。窄屏下面板铺满整屏、阅读区不可达，所以这段只会在「没开面板」时被点到。
@@ -243,6 +244,8 @@ onUnmounted(() => {
 // 事件冒泡到这里时 target 已脱离文档树——closest 上溯不到面板，会被误判成「点了空白」。
 // composedPath 在派发时就已固定，不受之后 DOM 变更影响。
 const PANEL_SELECTOR = '.reader-toc, .reader-bookmarks, .reader-notes, .reference-bar'
+// 翻页模式下左右翻页区各占 30%，中间 40% 留给工具栏显隐。
+const PAGINATED_TAP_EDGE = 0.3
 function hitPanel(e: MouseEvent): boolean {
   return e.composedPath().some((node) => node instanceof Element && node.matches(PANEL_SELECTOR))
 }
@@ -250,6 +253,22 @@ function onBodyTap(e: MouseEvent): void {
   if (captureActive.value || referencing.value) return
   if (hitPanel(e)) return
   if (selectionText()) return
+  if (state.value?.turnMode === 'paginated') {
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
+    if (rect.width > 0) {
+      const x = e.clientX - rect.left
+      if (x >= 0 && x <= rect.width) {
+        if (x < rect.width * PAGINATED_TAP_EDGE) {
+          if (state.value.canPrev) engine.value?.goPrev()
+          return
+        }
+        if (x > rect.width * (1 - PAGINATED_TAP_EDGE)) {
+          if (state.value.canNext) engine.value?.goNext()
+          return
+        }
+      }
+    }
+  }
   chromeHidden.value = !chromeHidden.value
 }
 // 对整个文档全屏：全屏根为 <html>，Element Plus 挂载到 body 的浮层（下拉、气泡、消息）

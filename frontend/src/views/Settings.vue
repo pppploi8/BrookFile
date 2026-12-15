@@ -10,13 +10,8 @@
                 <div class="form-item">
                   <label class="form-label">{{ t('settings.systemLogo') }}</label>
                   <div class="avatar-section">
-                    <div class="logo-preview logo-preview--image" v-if="logoUrl">
-                      <img :src="logoUrl" alt="Logo" />
-                    </div>
-                    <div class="logo-preview logo-preview--default" v-else>
-                      <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" width="24" height="24" color="white">
-                        <path d="M3 7V17C3 18.1046 3.89543 19 5 19H19C20.1046 19 21 18.1046 21 17V9C21 7.89543 20.1046 7 19 7H13L11 5H5C3.89543 5 3 5.89543 3 7Z" fill="currentColor"/>
-                      </svg>
+                    <div class="logo-preview">
+                      <BrandLogo :src="logoUrl" :size="56" />
                     </div>
                     <div class="avatar-buttons">
                       <input
@@ -96,13 +91,16 @@ import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
 import { useUserStore } from '@/stores/user'
 import { aiSettings, getAiSettings, saveAiSettings } from '@/api/ai'
+import BrandLogo from '@/components/BrandLogo.vue'
 import MailServerSettings from '@/components/ai/MailServerSettings.vue'
 import {
   getSystemSettings,
   updateSystemSettings,
   uploadSystemLogo,
+  uploadSystemFavicon,
   deleteSystemLogo
 } from '@/api/system'
+import { createFaviconBlob } from '@/utils/favicon'
 
 const { t } = useI18n()
 const route = useRoute()
@@ -139,17 +137,41 @@ function triggerLogoUpload() {
   logoInputRef.value?.click()
 }
 
+function refreshFavicon() {
+  const link = document.querySelector<HTMLLinkElement>('link[data-system-favicon]')
+  if (link) link.href = `/api/system/favicon?v=${Date.now()}`
+}
+
 async function handleLogoSelect(event: Event) {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
   if (!file) return
   input.value = ''
+
+  let favicon: Blob | null = null
+  try {
+    favicon = await createFaviconBlob(file)
+  } catch (error) {
+    console.error('favicon generate failed', error)
+  }
+
   try {
     const res = await uploadSystemLogo(file)
     if (res.success) {
+      if (favicon) {
+        try {
+          await uploadSystemFavicon(favicon)
+        } catch (error) {
+          console.error('favicon upload failed', error)
+          ElMessage.warning(t('settings.faviconGenerateFailed'))
+        }
+      } else {
+        ElMessage.warning(t('settings.faviconGenerateFailed'))
+      }
       ElMessage.success(t('settings.logoUploadSuccess'))
       await userStore.loadSystemLogo()
       logoUrl.value = userStore.systemLogoUrl
+      refreshFavicon()
     }
   } catch {}
 }
@@ -161,6 +183,7 @@ async function handleDeleteLogo() {
       ElMessage.success(t('settings.logoDeleteSuccess'))
       userStore.systemLogoUrl = null
       logoUrl.value = null
+      refreshFavicon()
     }
   } catch {}
 }
@@ -286,21 +309,9 @@ async function handleSave() {
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-}
-
-.logo-preview--default {
-  background: linear-gradient(135deg, #0284c7 0%, #0ea5e9 100%);
-  box-shadow: 0 4px 12px rgba(14, 165, 233, 0.3);
-}
-
-.logo-preview--image img {
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
-}
-
-.logo-preview--default svg {
-  color: white;
+  background: var(--el-fill-color-blank);
+  border: 1px solid var(--el-border-color-lighter);
+  box-sizing: border-box;
 }
 
 .switch-row {

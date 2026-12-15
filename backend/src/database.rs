@@ -77,6 +77,26 @@ impl Database {
             "CREATE INDEX IF NOT EXISTS idx_app_dev_bindings_app ON app_dev_bindings(app_id)",
             [],
         )?;
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS app_program_bindings (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL REFERENCES users(id),
+                app_id TEXT NOT NULL,
+                program_key TEXT NOT NULL,
+                path TEXT NOT NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )",
+            [],
+        )?;
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_app_program_bindings_user_app_key ON app_program_bindings(user_id, app_id, program_key)",
+            [],
+        )?;
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_app_program_bindings_user_app ON app_program_bindings(user_id, app_id)",
+            [],
+        )?;
         Ok(())
     }
 

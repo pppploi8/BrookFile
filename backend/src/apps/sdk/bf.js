@@ -32,7 +32,7 @@
         var data;
         try { data = text ? JSON.parse(text) : {}; } catch (e) { throw fail('INTERNAL_ERROR'); }
         if (!res.ok) throw fail(res.status === 401 ? 'NOT_LOGGED_IN' : 'HTTP_' + res.status);
-        if (!data.success) throw fail(data.fail_code, data.message);
+        if (!data.success) throw fail(data.fail_code, data.message || data.detail);
         return data.data === undefined ? null : data.data;
       });
     }).catch(function (err) {
@@ -472,19 +472,23 @@
   function currentTheme() {
     try {
       var query = new URLSearchParams(location.search).get('theme');
-      if (query === 'dark' || query === 'light') return query;
+      if (query === 'dark' || query === 'light' || query === 'ink') return query;
       var saved = localStorage.getItem('theme');
-      if (saved === 'dark' || saved === 'light') return saved;
+      if (saved === 'dark' || saved === 'light' || saved === 'ink') return saved;
       if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) return 'dark';
     } catch (e) {}
     return 'light';
   }
 
   function applyTheme(theme) {
-    if (theme !== 'dark' && theme !== 'light') return;
+    if (theme !== 'dark' && theme !== 'light' && theme !== 'ink') return;
     var root = document.documentElement;
     if (theme === 'dark') root.classList.add('dark');
     else root.classList.remove('dark');
+    if (theme === 'ink') root.classList.add('ink');
+    else root.classList.remove('ink');
+    root.dataset.theme = theme;
+    root.style.colorScheme = theme === 'dark' ? 'dark' : 'light';
     for (var i = 0; i < themeHandlers.length; i++) {
       try { themeHandlers[i](theme); } catch (e) {}
     }
@@ -677,7 +681,10 @@
     open: open,
     site: function (path) { return siteBase + String(path || '').replace(/^\//, ''); },
     theme: function () {
-      return document.documentElement.classList.contains('dark') ? 'dark' : 'light';
+      var root = document.documentElement;
+      if (root.classList.contains('dark')) return 'dark';
+      if (root.classList.contains('ink')) return 'ink';
+      return 'light';
     },
     setTheme: applyTheme,
     onTheme: function (handler) {

@@ -564,6 +564,87 @@ pub struct AppBinding {
     pub path: String,
 }
 
+pub struct AppProgramBinding {
+    pub program_key: String,
+    pub path: String,
+}
+
+pub struct AppProgramBindingModel {
+    pool: Pool,
+}
+
+impl AppProgramBindingModel {
+    pub fn new(pool: &Pool) -> Self {
+        AppProgramBindingModel { pool: pool.clone() }
+    }
+
+    pub fn list(&self, user_id: &str, app_id: &str) -> Result<Vec<AppProgramBinding>, String> {
+        let conn = self.pool.get().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare("SELECT program_key, path FROM app_program_bindings WHERE user_id = ?1 AND app_id = ?2")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![user_id, app_id], |row| {
+                Ok(AppProgramBinding {
+                    program_key: row.get(0)?,
+                    path: row.get(1)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    pub fn upsert(&self, user_id: &str, app_id: &str, program_key: &str, path: &str) -> Result<(), String> {
+        let conn = self.pool.get().map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO app_program_bindings (id, user_id, app_id, program_key, path) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(user_id, app_id, program_key) DO UPDATE SET path = excluded.path, updated_at = CURRENT_TIMESTAMP",
+            params![Uuid::new_v4().to_string(), user_id, app_id, program_key, path],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn delete(&self, user_id: &str, app_id: &str, program_key: &str) -> Result<(), String> {
+        let conn = self.pool.get().map_err(|e| e.to_string())?;
+        conn.execute(
+            "DELETE FROM app_program_bindings WHERE user_id = ?1 AND app_id = ?2 AND program_key = ?3",
+            params![user_id, app_id, program_key],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn delete_by_app(&self, app_id: &str) -> Result<(), String> {
+        let conn = self.pool.get().map_err(|e| e.to_string())?;
+        conn.execute("DELETE FROM app_program_bindings WHERE app_id = ?1", params![app_id])
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn delete_keys_not_in(&self, user_id: &str, app_id: &str, keys: &[String]) -> Result<(), String> {
+        let conn = self.pool.get().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare("SELECT program_key FROM app_program_bindings WHERE user_id = ?1 AND app_id = ?2")
+            .map_err(|e| e.to_string())?;
+        let existing = stmt
+            .query_map(params![user_id, app_id], |row| row.get::<_, String>(0))
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        for key in existing {
+            if !keys.iter().any(|k| k == &key) {
+                conn.execute(
+                    "DELETE FROM app_program_bindings WHERE user_id = ?1 AND app_id = ?2 AND program_key = ?3",
+                    params![user_id, app_id, key],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(())
+    }
+}
+
 pub struct AppBindingModel {
     pool: Pool,
 }
@@ -607,20 +688,23 @@ impl AppBindingModel {
         Ok(())
     }
 
-    pub fn delete_keys_not_in(&self, app_id: &str, keys: &[String]) -> Result<(), String> {
+    pub fn delete_keys_not_in(&self, user_id: &str, app_id: &str, keys: &[String]) -> Result<(), String> {
         let conn = self.pool.get().map_err(|e| e.to_string())?;
         let mut stmt = conn
-            .prepare("SELECT DISTINCT dir_key FROM app_bindings WHERE app_id = ?1")
+            .prepare("SELECT DISTINCT dir_key FROM app_bindings WHERE user_id = ?1 AND app_id = ?2")
             .map_err(|e| e.to_string())?;
         let existing = stmt
-            .query_map(params![app_id], |row| row.get::<_, String>(0))
+            .query_map(params![user_id, app_id], |row| row.get::<_, String>(0))
             .map_err(|e| e.to_string())?
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| e.to_string())?;
         for key in existing {
             if !keys.iter().any(|k| k == &key) {
-                conn.execute("DELETE FROM app_bindings WHERE app_id = ?1 AND dir_key = ?2", params![app_id, key])
-                    .map_err(|e| e.to_string())?;
+                conn.execute(
+                    "DELETE FROM app_bindings WHERE user_id = ?1 AND app_id = ?2 AND dir_key = ?3",
+                    params![user_id, app_id, key],
+                )
+                .map_err(|e| e.to_string())?;
             }
         }
         Ok(())

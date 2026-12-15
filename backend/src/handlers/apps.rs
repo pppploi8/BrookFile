@@ -273,12 +273,13 @@ pub(crate) async fn execute_app_method(
         source: "http".to_string(),
         source_name: Some(method.to_string()),
         notify_allowed: record.manifest.permissions.notify,
+        udp_allowed: record.manifest.permissions.udp,
         sqlite: Mutex::new(HashMap::new()),
         dev,
         imports: record.manifest.imports.clone(),
     });
 
-    let package_dir = record.dir.clone();
+    let package = Arc::clone(&record.package);
     let script = record.manifest.entry.script.clone();
     let request_text = truncate(&payload.to_string(), 8000);
     let method_name = method.to_string();
@@ -289,7 +290,7 @@ pub(crate) async fn execute_app_method(
 
     let result = web::block(move || {
         run_with_session(
-            &package_dir,
+            package,
             exec,
             &script,
             &method_name,
@@ -401,6 +402,7 @@ pub(crate) async fn execute_app_method(
             HttpResponse::Ok().json(json!({
                 "success": false,
                 "fail_code": runtime_code(&error.code),
+                "message": error.message.clone(),
                 "detail": error.message,
             }))
         }
@@ -483,9 +485,9 @@ fn serve_site(req: &HttpRequest, state: &AppState, app_id: &str, tail: &str) -> 
         Some(f) => f,
         None => return HttpResponse::NotFound().finish(),
     };
-    let content_type = pages::content_type(&file);
+    let content_type = pages::content_type(Path::new(&file));
     if content_type.starts_with("text/html") {
-        let html = match std::fs::read_to_string(&file) {
+        let html = match record.package.read_text(&file) {
             Ok(h) => h,
             Err(_) => return HttpResponse::NotFound().finish(),
         };
@@ -508,10 +510,10 @@ fn serve_site(req: &HttpRequest, state: &AppState, app_id: &str, tail: &str) -> 
             .insert_header(("Cache-Control", "no-store"))
             .body(injected)
     } else {
-        match std::fs::read(&file) {
+        match record.package.read_file(&file) {
             Ok(bytes) => HttpResponse::Ok()
                 .content_type(content_type)
-                .insert_header(("Cache-Control", app_asset_cache_control(&record, versioned, &file)))
+                .insert_header(("Cache-Control", app_asset_cache_control(&record, versioned, Path::new(&file))))
                 .body(bytes),
             Err(_) => HttpResponse::NotFound().finish(),
         }
@@ -571,9 +573,12 @@ pub(crate) fn dev_package(app_id: &str, target: &str) -> Result<DevPackage, Stri
             .pending
             .clone()
             .ok_or_else(|| "DEV_PENDING_NOT_FOUND".to_string())?;
+        let pending_dir = record.pending_dir();
+        let package = Arc::new(crate::apps::package::AppPackage::from_dir(pending_dir.clone()));
         let pending = registry::AppRecord {
             app_id: record.app_id.clone(),
-            dir: record.pending_dir(),
+            dir: pending_dir,
+            package,
             meta,
             manifest,
             pending: None,
@@ -736,9 +741,9 @@ fn serve_dev_site(_state: &AppState, package: &DevPackage, tail: &str) -> HttpRe
         Some(f) => f,
         None => return HttpResponse::NotFound().finish(),
     };
-    let content_type = pages::content_type(&file);
+    let content_type = pages::content_type(Path::new(&file));
     if content_type.starts_with("text/html") {
-        let html = match std::fs::read_to_string(&file) {
+        let html = match package.record.package.read_text(&file) {
             Ok(h) => h,
             Err(_) => return HttpResponse::NotFound().finish(),
         };
@@ -763,7 +768,7 @@ fn serve_dev_site(_state: &AppState, package: &DevPackage, tail: &str) -> HttpRe
             .insert_header(("Cache-Control", "no-store"))
             .body(injected)
     } else {
-        match std::fs::read(&file) {
+        match package.record.package.read_file(&file) {
             Ok(bytes) => HttpResponse::Ok()
                 .content_type(content_type)
                 .insert_header(("Cache-Control", "no-store"))

@@ -106,9 +106,25 @@ pub struct ExportDecl {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct ProgramDecl {
+    #[serde(default)]
+    pub key: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub command: String,
+    #[serde(default = "default_true")]
+    pub required: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
 pub struct Permissions {
     #[serde(default)]
     pub notify: bool,
+    #[serde(default)]
+    pub udp: bool,
+    #[serde(default)]
+    pub process: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]
@@ -130,6 +146,8 @@ pub struct Manifest {
     pub tunnels: Vec<TunnelDecl>,
     #[serde(default)]
     pub dirs: Vec<DirDecl>,
+    #[serde(default)]
+    pub programs: Vec<ProgramDecl>,
     #[serde(default)]
     pub entry: EntryDecl,
     #[serde(default)]
@@ -395,8 +413,31 @@ impl Manifest {
         }
 
         for module in &self.requires {
-            if !matches!(module.as_str(), "fs" | "sqlite" | "text" | "http" | "notify" | "push" | "channel" | "background" | "hash" | "log" | "ws") {
+            if !matches!(module.as_str(), "fs" | "sqlite" | "text" | "http" | "notify" | "push" | "channel" | "background" | "hash" | "log" | "ws" | "udp" | "process") {
                 errors.push(format!("requires 含未定义模块：{}", module));
+            }
+        }
+
+        if self.programs.len() > 8 {
+            errors.push("programs 最多 8 项".to_string());
+        }
+        let mut program_keys = HashSet::new();
+        for program in &self.programs {
+            if !valid_key(&program.key) {
+                errors.push(format!("programs.key 非法：{}", program.key));
+            } else if !program_keys.insert(&program.key) {
+                errors.push(format!("programs.key 重复：{}", program.key));
+            }
+            if program.name.trim().is_empty() || program.name.chars().count() > 40 {
+                errors.push(format!("programs.name 必填且不超过 40 字：{}", program.key));
+            }
+            if program.command.trim().is_empty()
+                || program.command.len() > 128
+                || program.command.contains('/')
+                || program.command.contains('\\')
+                || program.command.contains('\0')
+            {
+                errors.push(format!("programs.command 非法：{}", program.key));
             }
         }
 

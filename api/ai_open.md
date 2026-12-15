@@ -26,14 +26,14 @@
 
 | 接口 | 请求 | 说明 |
 | --- | --- | --- |
-| `/api/ai/apps/list` | `{}` | `{ items, prefs }`；只返回已上架应用，并带当前用户的绑定、启用状态、日志摘要以及 `exports` / `imports` 声明 |
-| `/api/ai/apps/enable` | `{ id, enabled }` | 启用/停用；启用时触发 `onStart` 和后台脚本，停用时触发 `onStop` |
+| `/api/ai/apps/list` | `{}` | `{ items, prefs }`；只返回已上架应用，并带当前用户的绑定、启用状态、日志摘要以及 `exports` / `imports`、`programNeeds`、`dirReady`、`programReady`、`settingsReady` 声明 |
+| `/api/ai/apps/enable` | `{ id, enabled }` | 启用/停用；启用时触发 `onStart` 和后台脚本，停用时触发 `onStop`，并停止该用户在该应用下启动的常驻进程 |
 | `/api/ai/apps/order` | `{ items: [appId] }` | 保存应用排序 |
-| `/api/ai/apps/bindings/get` | `{ id }` | `{ dirs: [{ key, purpose, required }], bindings }`；`dirs` 来自清单（`required` 默认 `true`），`bindings` 为用户已绑定路径 |
-| `/api/ai/apps/bindings/save` | `{ id, bindings: [{ dir_key, path }] }` | 保存目录绑定；绑定必须位于用户根目录内，`/` 表示用户根目录 |
+| `/api/ai/apps/bindings/get` | `{ id }` | `{ dirs, programs, bindings, root }`；`dirs` 来自清单（`required` 默认 `true`）；`programs` 每项含 `{ key, purpose, command, required, path, detected }`，`path` 是用户手选路径，`detected` 是自动查找结果 |
+| `/api/ai/apps/bindings/save` | `{ id, bindings: [{ dir_key, path }], programs: [{ program_key, path }] }` | 保存目录和程序路径；目录必须在用户根目录内，`/` 表示用户根目录；`programs[].path` 置空表示恢复自动查找，非空必须是绝对路径、真实文件且可执行 |
 | `/api/ai/apps/runner_info` | `{ id }` | 运行器信息：`pageUrl`、`entryUrl`、`tunnelReady`、`enabled` 等 |
 
-内置应用 `notes`、`passwords`、`ebooks`、`schedule` 随网盘启动自动同步并上架；`/api/ai/apps/list` 对没有启用偏好的内置应用自动写入并返回 `enabled=true`。管理员删除内置应用返回 `BUILTIN_APP_PROTECTED`，下架/重新上架不受限。
+内置应用 `notes`、`passwords`、`ebooks`、`schedule`、`downloads` 随发布包的 `builtin-apps/*.tar` 提供，启动时建立索引并上架；所有应用（包括内置应用）首次出现时默认停用，用户完成目录/程序设置后手动启用。管理员删除内置应用返回 `BUILTIN_APP_PROTECTED`，下架/重新上架不受限。
 
 ## 开放接口密钥
 
@@ -104,7 +104,7 @@ curl -X POST https://你的域名/api/open/v1/system/notify \
 
 | 接口 | 请求 | 说明 |
 | --- | --- | --- |
-| `/api/ai/admin/apps/list` | `{}` | 全部应用（含待上架、待确认更新）；含 `renderMode`、`devName`、`devRenderMode` |
+| `/api/ai/admin/apps/list` | `{}` | 全部应用（含待上架、待确认更新）；含 `renderMode`、`devName`、`devRenderMode`、`permissions`、`pendingPermissions`、`devPermissions` |
 | `/api/ai/admin/apps/publish` | `{ id }` | 上架；上架后才对普通用户可见 |
 | `/api/ai/admin/apps/unpublish` | `{ id }` | 下架并停止该应用的后台脚本与连接 |
 | `/api/ai/admin/apps/delete` | `{ id }` | 删除应用；运行中的后台脚本一并停止 |
@@ -130,6 +130,7 @@ curl -X POST https://你的域名/api/open/v1/system/notify \
 | 接口 | 请求 | 说明 |
 | --- | --- | --- |
 | `/api/ai/notices/list` | `{ unread_only, limit, offset }` | `{ items, unread }`；`items` 含 `client`、`sourceKind`、`level`、`link`、`read` |
+| `/api/ai/notices/stream` | `GET`，`text/event-stream` | SSE 长连接；新通知事件名为 `notice`，`data` 为单条通知对象；连接恢复后客户端应重新拉取列表 |
 | `/api/ai/notices/unread` | `{}` | `{ count }` |
 | `/api/ai/notices/read` | `{ id }` | 标记单条已读 |
 | `/api/ai/notices/read_all` | `{}` | 全部标记已读 |

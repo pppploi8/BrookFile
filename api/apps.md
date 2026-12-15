@@ -34,23 +34,37 @@
 | page | string | 静态页入口，`form=static` 必填且文件存在 |
 | entry | object | `{ script, method }`，脚本内导出的入口函数 |
 | dirs | array | `[{ key, name, required? }]`，最多 8 项；`key` 小写字母/数字/下划线，≤32；`required` 默认 `true`，为 `false` 时未绑定目录也可打开页面 |
+| programs | array | 可选 `[{ key, name, command, required? }]`，声明应用要启动的本机程序，最多 8 项。`key` 小写字母/数字/下划线，≤32，且应用内唯一；`name` 必填，≤40 字；`command` 是不含路径分隔符的可执行文件名（如 `aria2c`）；`required` 默认 `true`。脚本只能按 key 启动，不能传自定义路径或程序名 |
 | tunnels | array | `[{ name, type }]`，`type` 为 `http`/`ws`/`tcp` |
 | lifecycle | object | 可选 `{ start, stop }` 函数名 |
-| background | object | 可选 `{ script, module }` 常驻脚本 |
+| background | object | 可选 `{ script, module }` 常驻脚本；`script` 是脚本路径，`module` 是启动时调用的初始化函数名（默认 `init`） |
 | timers | array | `[{ name, schedule, script, method }]`，六段 cron |
 | file_hooks | array | 可选 `[{ dir, script, method, events? }]`，监听绑定目录内的文件变化；`events` 留空表示 `create/update/delete/rename` 全部监听 |
-| cli | array | `[{ name, description, input }]`，声明可供 Agent 通过 `app call` 调用的导出函数；最多 32 项，函数名需唯一。声明非空时，只允许调用声明中的函数，其他导出函数返回 `APP_METHOD_INVALID` |
+| cli | array | `[{ name, description, input }]`，声明可供 Agent 通过 `app call` 调用的导出函数；最多 32 项，函数名需唯一。声明非空时，只允许调用声明中的函数，其他导出函数返回 `APP_METHOD_INVALID`。`description` 必填且 ≤120 字，`input` ≤400 字；两者合起来必须让看不到应用代码的 Agent 能独立调用：`description` 写清调用约束、模式条件和返回结构，`input` 用可直接作为 `--body` 的 JSON 示例覆盖所有可写字段（包括只在特定模式生效的字段）并体现默认值。`input` 只是示例，不能替代 `description` 中的条件说明；无参数写 `{}`，不要写伪代码或 `?` 占位符 |
 | openapi | array | `[{ name, title?, description, input }]`，声明可供用户创建的开放接口密钥按方法授权的 HTTP API；最多 32 项，函数名需唯一合法，`title` 为授权树显示名（≤40 字，建议填写，缺省才回退函数名），`description` 必填且 ≤120 字，`input` ≤400 字。未声明的方法不能通过 `/api/open/v1/apps/{app_id}/{method}` 调用 |
 | exports | array | `[{ name, description }]`，对外暴露给其他应用调用的函数；最多 32 项，函数名需唯一且合法，`description` 必填、≤120 字 |
 | imports | array | 允许通过 `apps.call` 调用的其他应用 `app_id`；最多 16 项，需唯一 |
 | requires | array | 依赖声明 |
-| permissions | object | `{ "notify": true }` |
+| permissions | object | `{ "notify": true, "udp": true, "process": true }`，按需声明；`process` 允许应用按 `programs` 声明启动本机程序 |
 
 > 局部页面（`embedded`）是默认形态。只有用户明确要求全屏时才允许声明 `render: "full"`；未声明 `render` 时按 `embedded` 处理。
 
 > `icon` 必填：必须在 `app.json` 声明包内单色线性 SVG 图标，且文件真实存在；不能依赖宿主首字母色块兜底。
 
 校验失败时提交接口返回 `success=false` 且 `data.errors` 为全部错误。
+
+## 应用数据目录
+
+`app.json.dirs` 声明的是应用私有数据目录，不是普通网盘目录。用户的 AI 目录授权、Skill 的 `fs` 文件接口和普通文件管理接口都不能读取或修改这里的数据；应用上线后数据由应用自己管理。Agent 需要查询或写入时，先通过 `app status <app_id>` 查看 `cli` 声明，再调用 `app call`。未声明 `cli` 的应用没有 Agent 数据接口，只能由用户在页面操作。
+
+## 程序声明与查找
+
+`app.json.programs` 声明应用要启动的本机程序。宿主按 `command` 在进程内做类似 `which` 的跨平台查找（Windows 使用 `PATH` + `PATHEXT`，Linux/macOS 使用 `PATH` + 可执行位），不调用系统 `which` 命令。
+
+- 用户在应用「设置」里为每个 `programs.key` 选择完整程序路径；未选择时使用自动查找结果。选择路径会按用户保存，只影响该用户。
+- 自动查找失败且用户没有选择路径时，打开应用会返回 `APP_NO_PROGRAM`，调用 `process.*` 返回 `E_PROGRAM`。
+- 脚本只能通过 `process.run(key, args)` / `process.start(key, args)` 按声明的 key 启动，不能传自定义程序路径或命令名。
+- `required: false` 的程序缺失不会阻止打开页面；应用需要在脚本里处理 `E_PROGRAM`。
 
 ## 应用调用
 
@@ -215,9 +229,9 @@ dev 页面注入的 `BF_APP.api` 为 `/api/dev-apps`，因此 `bf.call`、`bf.fi
 
 ## 内置应用
 
-内置应用随网盘二进制发布，源码位于 `backend/builtin-apps/{app_id}`，由 `rust_embed` 打包；启动时同步到工作目录 `.builtin-apps/{app_id}`，覆盖包内容但保留 `meta.json`、`backup`、`pending`。
+内置应用不再编译进二进制。发布时每个应用打成未压缩的 `builtin-apps/{app_id}.tar`，并在二进制同级生成 `builtin-apps.json` 清单；运行时只读取 tar 头建立“路径 → offset + size”索引，不解压、不写缓存，页面、图标、QuickJS 入口和模块都按需从 tar 读取。开发环境仍可直接使用 `backend/builtin-apps/{app_id}/` 目录。升级时建议整目录替换 `builtin-apps/`，清单外的旧 tar 不会加载；删除 `builtin-apps/` 后网盘本体仍可运行，只是没有内置应用。
 
-电子书、云笔记、密码库、日程是独立前端 SPA：源码在 `frontend/apps/{app_id}`，复用 `frontend/src` 里的老组件与 store，业务接口在各应用自己的 `src/api.ts` / `src/ebook.ts` 中直连 `bf.call` / `bf.file` / `bf.save`，不再请求旧 `/api/*` 业务路由。构建命令：`npm run build:apps`，产物直接输出到 `backend/builtin-apps/{app_id}/site`，`app.json` 的 `page` 指向 `site/index.html`。当前内置应用：
+电子书、云笔记、密码库、日程、离线下载是独立前端 SPA：源码在 `frontend/apps/{app_id}`，复用 `frontend/src` 里的老组件与 store，业务接口在各应用自己的 `src/api.ts` / `src/ebook.ts` 中直连 `bf.call` / `bf.file` / `bf.save`，不再请求旧 `/api/*` 业务路由。构建命令：`npm run build:apps`，产物直接输出到 `backend/builtin-apps/{app_id}/site`，`app.json` 的 `page` 指向 `site/index.html`。当前内置应用：
 
 | app_id | 名称 | 绑定目录 key |
 | --- | --- | --- |
@@ -225,8 +239,9 @@ dev 页面注入的 `BF_APP.api` 为 `/api/dev-apps`，因此 `bf.call`、`bf.fi
 | `passwords` | 密码库 | `vault` |
 | `ebooks` | 电子书 | `library`（元数据目录）、`books`（电子书文件夹） |
 | `schedule` | 日程 | `data` |
+| `downloads` | 离线下载 | `data`（元数据）、`download`（下载保存） |
 
-内置应用没有 `enabled` 偏好时，`/api/ai/apps/list` 会自动写入并返回启用状态；启动时已有的上架逻辑会把它们置为 `active`。管理员可下架、重新上架内置应用，但删除返回 `BUILTIN_APP_PROTECTED`。
+内置应用没有 `enabled` 偏好时，`/api/ai/apps/list` 会写入并返回停用状态，用户完成设置后手动启用；启动时已有的上架逻辑会把它们置为 `active`。管理员可下架、重新上架内置应用，但删除返回 `BUILTIN_APP_PROTECTED`。
 
 ### 文件下载
 
@@ -261,16 +276,23 @@ dev 页面注入的 `BF_APP.api` 为 `/api/dev-apps`，因此 `bf.call`、`bf.fi
 ## 脚本模块
 
 ```js
-import { fs, sqlite, text, http, notify, push, log, channel, background, config, ws, fileRef, uploadRef } from 'bf';
+import { fs, sqlite, text, http, notify, push, log, channel, background, config, ws, udp, dirs, process, fileRef, uploadRef } from 'bf';
 ```
 
-- `fs(key)`：返回绑定目录句柄，方法 `list(path)`、`stat`、`read(path, encoding)`、`write`、`mkdir`、`remove`、`delete`、`rename`；也支持 `fs.list(key, path)` 静态写法。`remove`/`delete` 进回收站。大文件不要用 `read` 返回给页面。
+- `fs(key)`：返回绑定目录句柄，方法 `list(path)`、`stat`、`read(path, encoding)`、`write`、`mkdir`、`remove`、`delete`、`rename`；也支持 `fs.list(key, path)` 静态写法。`remove`/`delete` 没有永久删除参数：用户开启回收站时移入回收站，关闭时彻底删除，应用不需要也不能选择删除方式。大文件不要用 `read` 返回给页面。
+- `dirs.path(key, relative?)`：把绑定目录 key 和相对路径解析成真实操作系统绝对路径，返回字符串。`relative` 不能是绝对路径、不能包含 `..` 或 NUL；不存在的输出文件按已存在的父目录解析。用于给命令行程序传路径参数。
+- `process.run(key, args?, options?)`：按 `app.json.programs` 声明的 key 启动程序并等待退出，返回 `{ exitCode, stdout, stderr, timedOut, durationMs }`。需要 `permissions.process`。`options.timeoutMs` 默认 10000，最大 60000；`options.maxOutputBytes` 默认 256 KB，最大 1 MB；`options.cwd` 可以是绑定目录绝对路径或 `{ key, path }`，必须落在应用绑定目录内，不传时默认第一个已绑定目录。
+- `process.start(key, args?, options?)`：按声明的 key 启动常驻进程，返回 `{ id, pid }`。`options.capture` 默认 `false`，为 `true` 时缓冲 stdout/stderr；`options.stdin` 默认 `false`，为 `true` 时才可写入；`options.maxBufferBytes` 默认 256 KB，最大 4 MB；`options.cwd` 规则同 `process.run`。
+- `process.read({ id, stream?, offset?, maxBytes? })`：增量读取常驻进程输出，`stream` 为 `stdout`/`stderr`，返回 `{ data, nextOffset, eof, truncated, exitCode }`。
+- `process.write(id, data)`：向常驻进程 stdin 写入文本；启动时 `stdin` 必须为 `true`。
+- `process.stop(id)`：停止常驻进程。应用停用或用户关闭应用时，宿主会停止该用户在该应用下启动的进程。
 - `fileRef(key, path, { name, mime })`：返回下载文件描述，由 Rust 直接流式输出。
 - `uploadRef(key, path, { name, create })`：返回上传目标描述，由 Rust 签发票据并流式落盘。
 - `sqlite.open(key, path)`：在绑定目录打开 SQLite，返回 `Database`（`exec`、`query`、`run`、`close`）。
 - `text.encode/decode/tokenize`：文本编码与分词。
-- `http.request(options)`：受限 HTTP 请求。
+- `http.request(options)`：受限 HTTP 请求。`url` 只支持 `http/https`；`method` 默认 `GET`；`headers` 为对象；`body` 为字符串或 JSON；`retries` 为网络错误重试次数（0–20，默认 0），`retryDelayMs` 为每次重试间隔（默认 150ms，最大 5000ms）；返回 `{ status, headers, body }`。
 - `notify.send({ title, body, level })`：发通知给当前用户，需 `permissions.notify`。
+- `udp.send({ host, port, data, encoding?, broadcast? })`：发送 UDP 数据包，需 `permissions.udp`。`encoding` 支持 `utf8` / `hex` / `base64`，默认 `utf8`；`broadcast: true` 开启广播，可发往 `255.255.255.255`；单次上限 4096 字节；返回 `{ bytes, host, port }`。WOL 魔术包为 6 字节 `ff` 加目标 MAC 重复 16 次，发往广播地址的 9 或 7 端口。
 - `push.send(data)`：向当前用户页面推送。
 - `log.debug/warn/error`：写应用日志。日志只有 `debug` / `warn` / `error` 三个级别；`debug` 仅在调试环境（dev 会话或 dev 预览）落库，发布后的正式运行直接忽略；`warn`/`error` 始终记录。已上架应用在正式运行中产生 `warn`/`error` 时，会向对应用户发送一条站内通知；同一应用同一用户 1 小时内只通知一次，dev 调试日志不触发通知。成功操作不需要额外写日志。
 - `channel.on(name, handler)`、`send(peer, data, name?)`、`broadcast(name, data, except)`、`peers(name)`：频道能力；在 `channel.on` 回调内 `send` 默认使用当前频道，也可显式传第三个参数。
@@ -292,6 +314,66 @@ import { fs, sqlite, text, http, notify, push, log, channel, background, config,
 - `timers` 在应用启用后按六段 cron 触发，单次执行超时 60 秒；同一任务不会并发重入。
 - `file_hooks` 在绑定目录出现文件变化后触发，单次执行超时 60 秒；多个事件会合并为一次 `changes` 调用。
 - 后台或定时脚本异常写入 `app_logs`，来源分别为 `background` / `timer`；文件钩子异常来源为 `file_hook`。
+
+## 内存状态与常驻后台
+
+运行时没有独立的 `memory` / 缓存 API。应用要把数据只放在内存、不落盘，应使用 `app.json.background` 声明的常驻脚本：把状态保存在该脚本模块级的变量或闭包里。
+
+```json
+{
+  "background": { "script": "scripts/background.js", "module": "init" }
+}
+```
+
+`module` 是常驻脚本启动后调用的初始化函数名，默认 `init`；它不是脚本路径，`script` 才是脚本文件。`init` 在每次常驻脚本启动时调用一次。
+
+```js
+// scripts/background.js
+let state = new Map();
+
+export function init() {
+  state = new Map();
+}
+
+export function put({ key, value }) {
+  state.set(key, value);
+  return { ok: true };
+}
+
+export function get({ key }) {
+  return state.get(key) ?? null;
+}
+```
+
+```js
+// scripts/main.js（entry.script）
+import { background } from 'bf';
+
+export function remember({ key, value }) {
+  return background.call('put', { key, value });
+}
+
+export function recall({ key }) {
+  return background.call('get', { key });
+}
+```
+
+入口函数、定时器和文件钩子每次执行都会新建 QuickJS 会话，模块级变量不会保留；页面或 Agent 必须通过入口函数里的 `background.call` 读写常驻脚本的状态。这也是为什么必须用 `background` 常驻脚本：只有它在应用启用期间保持同一个 JS 上下文，`entry.script` 和页面都无法跨请求保留状态。Agent 通过 CLI 调用这些入口函数时，还需在 `app.json.cli` 中声明 `remember` / `recall`。`background.call` 的 `payload` 作为单个参数传给常驻脚本的导出函数。常驻脚本不能通过 `background.call` 调用自身，直接调用本文件的函数即可。
+
+| 执行位置 | 会话 | 能否保留内存状态 |
+| --- | --- | --- |
+| 入口函数（HTTP / CLI / 开放接口） | 每次调用新建 | 否 |
+| `background` 常驻脚本 | 每个应用 + 用户一份，启用期间常驻 | 是 |
+| `background.submit` 任务 | 每个任务新建 | 仅任务执行期间；不能读写常驻脚本的内存状态 |
+| `timers` / `file_hooks` / `lifecycle` | 每次触发新建 | 否 |
+| 页面 iframe | 页面打开期间 | 仅浏览器端，后端脚本不可见 |
+
+要点：
+
+- 同一应用、同一用户共享一份常驻脚本；不同用户、dev 会话与正式应用相互隔离。
+- 常驻状态只在后端进程内存中。服务重启、应用停用/下架/删除、接受新版本、后台脚本异常退出后都会丢失；需要跨重启的数据必须用 `fs` / `sqlite` 落盘。
+- 每个 QuickJS 会话的堆上限为 64 MB。`background.call` 单次上限 30 秒，但入口函数本身还有 15 秒、定时器和文件钩子还有 60 秒的外层上限；耗时任务使用 `background.submit`。
+- 页面自己打开的 iframe 里的变量只存在于浏览器页面生命周期内，刷新或关闭即丢失，后端无法读取。
 
 ## CLI 隧道协议
 

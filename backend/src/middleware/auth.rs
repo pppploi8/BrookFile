@@ -76,6 +76,12 @@ where
                     service.call(req).await.map(|res| res.map_into_left_body())
                 });
             }
+            "/api/system/logo" | "/api/system/favicon" => {
+                let service = self.service.clone();
+                return Box::pin(async move {
+                    service.call(req).await.map(|res| res.map_into_left_body())
+                });
+            }
             "/api/system/init" => {
                 if is_initialized {
                     let response = HttpResponse::Ok().json(AuthResponse {

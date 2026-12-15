@@ -9,6 +9,7 @@ import router from './router'
 import pinia from './stores'
 import i18n from './i18n'
 import './style.css'
+import './theme-ink.css'
 import { isNotLoggedInError } from './api/system'
 
 // 会话失效时封装层会抛出 NotLoggedInError 以中断调用链——提示与跳转已在封装层完成，

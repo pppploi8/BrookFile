@@ -6,12 +6,13 @@ import platform
 import shutil
 from pathlib import Path
 
+from release_package import discover_apps, package_release
+
 PROJECT_ROOT = Path(__file__).parent
 FRONTEND_DIR = PROJECT_ROOT / "frontend"
 BACKEND_DIR = PROJECT_ROOT / "backend"
 BUILTIN_APPS_DIR = BACKEND_DIR / "builtin-apps"
 OUTPUT_DIR = PROJECT_ROOT / "output"
-BUILTIN_APP_IDS = ("notes", "passwords", "ebooks", "schedule")
 
 
 def run(cmd, cwd=None):
@@ -21,12 +22,13 @@ def run(cmd, cwd=None):
 
 def check_builtin_apps():
     missing = []
-    for app_id in BUILTIN_APP_IDS:
+    app_ids = discover_apps(BUILTIN_APPS_DIR)
+    if not app_ids:
+        print(f"Error: 未找到内置应用：{BUILTIN_APPS_DIR}")
+        sys.exit(1)
+    for app_id in app_ids:
         app_dir = BUILTIN_APPS_DIR / app_id
         manifest_path = app_dir / "app.json"
-        if not manifest_path.is_file():
-            missing.append(f"{app_id}/app.json")
-            continue
         try:
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         except Exception as exc:
@@ -43,7 +45,7 @@ def check_builtin_apps():
         for item in missing:
             print(f"  - {item}")
         sys.exit(1)
-    print(f"Built-in apps ready: {', '.join(BUILTIN_APP_IDS)}")
+    print(f"Built-in apps ready: {', '.join(app_ids)}")
 
 
 def main():
@@ -69,24 +71,37 @@ def main():
         )
         binary_name = "backend"
         binary_path = BACKEND_DIR / "target" / target / "release" / binary_name
-        output_name = "brookfile_linux_x86-64"
+        binary_output = "brookfile_linux_x86-64"
+        package_format = "tar.gz"
+        archive_name = binary_output
     else:
         run("cargo build --release", cwd=BACKEND_DIR)
         binary_name = "backend.exe"
         binary_path = BACKEND_DIR / "target" / "release" / binary_name
-        output_name = "brookfile_windows_x86-64.exe"
+        binary_output = "brookfile_windows_x86-64.exe"
+        package_format = "zip"
+        archive_name = "brookfile_windows_x86-64"
 
     if not binary_path.exists():
         print(f"Error: Binary not found at {binary_path}")
         sys.exit(1)
 
-    print("=== Step 4/4: Copying output ===")
+    print("=== Step 4/4: Copying binary and packaging release ===")
     OUTPUT_DIR.mkdir(exist_ok=True)
-    output_path = OUTPUT_DIR / output_name
+    output_path = OUTPUT_DIR / binary_output
     shutil.copy2(binary_path, output_path)
+    archive_path = package_release(
+        output_path,
+        binary_output,
+        package_format,
+        OUTPUT_DIR,
+        BUILTIN_APPS_DIR,
+        archive_name,
+    )
 
     size_mb = output_path.stat().st_size / (1024 * 1024)
-    print(f"=== Done: {output_path} ({size_mb:.1f} MB) ===")
+    archive_mb = archive_path.stat().st_size / (1024 * 1024)
+    print(f"=== Done: {output_path} ({size_mb:.1f} MB), {archive_path} ({archive_mb:.1f} MB) ===")
 
 
 if __name__ == "__main__":

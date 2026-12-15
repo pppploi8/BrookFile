@@ -47,7 +47,7 @@ No backend edits, routes, tables or per-app services are required.
 
 ## Built-in apps
 
-Notes, Passwords, Ebooks and Schedule are not hard-coded backend modules. They ship as four built-in AI apps:
+Notes, Passwords, Ebooks, Schedule and Downloads are not hard-coded backend modules. They ship as five built-in AI apps:
 
 | App | Features |
 | --- | --- |
@@ -55,6 +55,7 @@ Notes, Passwords, Ebooks and Schedule are not hard-coded backend modules. They s
 | Passwords | Multiple vaults, end-to-end encryption, import/export |
 | Ebooks | TXT / EPUB / PDF reading, shelf, bookmarks and reading notes |
 | Schedule | Monthly calendar, agenda list, repeating events, reminders |
+| Downloads | HTTP, FTP, BitTorrent, magnet links and torrent files |
 
 They also show that the platform can carry real daily-use apps, not just demos.
 
@@ -69,10 +70,10 @@ They also show that the platform can carry real daily-use apps, not just demos.
 
 ## Quick start
 
-1. Download a prebuilt binary for your platform from [Releases](../../releases) (Linux and Windows x86_64 are currently provided).
-2. Put it in a writable working directory and run it.
+1. Download the release package for your platform from [Releases](../../releases) (Linux `.tar.gz`, Windows `.zip`).
+2. Extract it into a writable working directory and run the `brookfile_*` binary.
 3. Open `http://<IP>:3000` and complete system initialization.
 
-The release includes Notes, Passwords, Ebooks and Schedule. Self-made apps are not bundled; restore them from an app backup or place them under `apps/` in the working directory. Upgrading the binary does not overwrite that directory.
+The release root contains the binary, `builtin-apps.json`, and `builtin-apps/`. Each built-in app is an uncompressed `.tar`, read on demand without startup extraction. If storage is tight, delete `builtin-apps/`; the base server still runs. For upgrades, replace the whole `builtin-apps/` directory—unlisted leftovers are ignored.
 
 HTTPS is recommended in production, especially for end-to-end encrypted Notes and Passwords.

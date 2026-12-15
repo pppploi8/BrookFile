@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 use uuid::Uuid;
 use crate::app_state::AppState;
-use crate::handlers::{ApiResponse, internal_error_response, get_user_root_path, get_current_user_id, is_safe_path, is_path_under_root};
+use crate::handlers::{ApiResponse, internal_error_response, get_user_root_path, get_current_user_id, is_safe_path, is_path_under_root, partial_path};
 
 #[derive(Debug, Deserialize)]
 pub struct UploadStartRequest {
@@ -37,6 +37,13 @@ pub struct UploadCompleteRequest {
 #[derive(Debug, Deserialize)]
 pub struct UploadCancelRequest {
     pub upload_id: String,
+}
+
+fn cleanup_created_uploads(app_state: &AppState, created: &[(String, std::path::PathBuf)]) {
+    for (id, path) in created {
+        let _ = std::fs::remove_file(path);
+        let _ = app_state.upload_cache_model.delete(id);
+    }
 }
 
 pub async fn upload_start(
@@ -121,22 +128,40 @@ pub async fn upload_start(
     }
 
     let mut uploads: Vec<UploadInfo> = Vec::new();
+    let mut created_temps: Vec<(String, std::path::PathBuf)> = Vec::new();
 
     for file_path in &body.files {
         let upload_id = Uuid::new_v4().to_string();
-        
-        let temp_dir = std::env::temp_dir();
-        let temp_file_name = format!("brookfile_upload_{}", upload_id);
-        let temp_file_path = temp_dir.join(&temp_file_name);
+
+        let full_path = root_path_obj.join(file_path);
+        let temp_file_path = match partial_path(&full_path) {
+            Some(path) => path,
+            None => {
+                return HttpResponse::Ok().json(UploadStartResponse {
+                    success: false,
+                    fail_code: Some("INVALID_FILE_PATH".to_string()),
+                    uploads: None,
+                    existing_files: None,
+                });
+            }
+        };
+
+        if let Some(parent) = temp_file_path.parent() {
+            if std::fs::create_dir_all(parent).is_err() {
+                cleanup_created_uploads(&app_state, &created_temps);
+                return HttpResponse::Ok().json(UploadStartResponse {
+                    success: false,
+                    fail_code: Some("CREATE_TEMP_FILE_FAILED".to_string()),
+                    uploads: None,
+                    existing_files: None,
+                });
+            }
+        }
 
         match std::fs::File::create(&temp_file_path) {
             Ok(_) => {}
             Err(_) => {
-                for prev in &uploads {
-                    let prev_temp = std::env::temp_dir().join(format!("brookfile_upload_{}", prev.id));
-                    let _ = std::fs::remove_file(prev_temp);
-                    let _ = app_state.upload_cache_model.delete(&prev.id);
-                }
+                cleanup_created_uploads(&app_state, &created_temps);
                 return HttpResponse::Ok().json(UploadStartResponse {
                     success: false,
                     fail_code: Some("CREATE_TEMP_FILE_FAILED".to_string()),
@@ -150,11 +175,7 @@ pub async fn upload_start(
 
         if let Err(e) = app_state.upload_cache_model.create(&upload_id, &user_id, file_path, &temp_file_path_str) {
             let _ = std::fs::remove_file(&temp_file_path);
-            for prev in &uploads {
-                let prev_temp = std::env::temp_dir().join(format!("brookfile_upload_{}", prev.id));
-                let _ = std::fs::remove_file(prev_temp);
-                let _ = app_state.upload_cache_model.delete(&prev.id);
-            }
+            cleanup_created_uploads(&app_state, &created_temps);
             if e == "FILE_ALREADY_EXISTS" {
                 return HttpResponse::Ok().json(UploadStartResponse {
                     success: false,
@@ -165,6 +186,8 @@ pub async fn upload_start(
             }
             return internal_error_response("/api/file/upload_start", &e);
         }
+
+        created_temps.push((upload_id.clone(), temp_file_path));
 
         uploads.push(UploadInfo {
             id: upload_id,
@@ -435,15 +458,12 @@ pub async fn upload_complete(
         }
     }
 
-    if let Err(_) = std::fs::rename(temp_file_path, &target_path) {
-        if let Err(_) = std::fs::copy(temp_file_path, &target_path) {
-            let _ = std::fs::remove_file(&target_path);
-            return HttpResponse::Ok().json(ApiResponse {
-                success: false,
-                fail_code: Some("FILE_MOVE_ERROR".to_string()),
-            });
-        }
-        let _ = std::fs::remove_file(temp_file_path);
+    if let Err(e) = std::fs::rename(temp_file_path, &target_path) {
+        crate::error_logger::log_error("/api/file/upload_complete", &format!("Failed to rename {}: {}", cache.file_path, e));
+        return HttpResponse::Ok().json(ApiResponse {
+            success: false,
+            fail_code: Some("FILE_MOVE_ERROR".to_string()),
+        });
     }
 
     if let Err(e) = app_state.upload_cache_model.delete(&body.upload_id) {

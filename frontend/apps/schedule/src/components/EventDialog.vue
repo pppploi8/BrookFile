@@ -32,6 +32,7 @@
                   format="YYYY-MM-DD"
                   :clearable="false"
                   class="date-control"
+                  :style="{ width: '100%' }"
                 />
                 <el-time-select
                   v-model="form.time"
@@ -428,6 +429,7 @@ defineExpose({ openCreate, openEdit })
 
 .form-row {
   display: flex;
+  flex: 0 0 auto;
   align-items: flex-start;
   gap: 14px;
   min-height: 34px;
@@ -446,20 +448,21 @@ defineExpose({ openCreate, openEdit })
 }
 
 .start-fields {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 118px;
   flex: 1;
   min-width: 0;
   gap: 10px;
 }
 
 .date-control {
-  flex: 1;
+  width: 100%;
   min-width: 0;
+  --el-date-editor-width: 100%;
 }
 
 .time-control {
-  flex: 0 0 118px;
-  width: 118px;
+  width: 100%;
   min-width: 0;
 }
 
@@ -565,11 +568,12 @@ defineExpose({ openCreate, openEdit })
   }
 
   .start-fields {
-    flex-direction: column;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
   }
 
+  .date-control,
   .time-control {
-    flex: 1;
     width: 100%;
   }
 }

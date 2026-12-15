@@ -455,16 +455,36 @@ function resetFrameState(): void {
 }
 @media (max-width: 768px) {
   .runner-toolbar {
-    gap: 8px;
-    padding: 6px 8px;
+    gap: 4px;
+    padding: 4px 6px;
   }
+  .runner-toolbar :deep(.el-button) {
+    width: 30px;
+    height: 30px;
+    min-width: 30px;
+    padding: 0;
+    margin-left: 0;
+    border-radius: 6px;
+  }
+  .runner-toolbar :deep(.el-button + .el-button) {
+    margin-left: 0;
+  }
+  .runner-toolbar :deep(.el-icon) {
+    font-size: 18px;
+    margin: 0;
+  }
+  .runner-toolbar :deep(.el-button > span:empty) {
+    display: none;
+  }
+  .toolbar-left,
   .toolbar-right {
     gap: 0;
   }
   .toolbar-title {
     flex: 1;
     min-width: 0;
-    margin-left: 8px;
+    margin-left: 6px;
+    font-size: 13px;
     max-width: none;
   }
 }

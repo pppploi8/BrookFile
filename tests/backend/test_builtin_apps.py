@@ -64,19 +64,71 @@ def bind_many(session, app_id, bindings):
     api(session, '/ai/apps/bindings/save', {'id': app_id, 'bindings': bindings})
 
 
+def enable(session, app_id):
+    api(session, '/ai/apps/enable', {'id': app_id, 'enabled': True})
+
+
 def test_builtin_apps(session, root_path):
     for name in ['notes', 'vault', 'library', 'library/books', 'schedule']:
         os.makedirs(os.path.join(root_path, name), exist_ok=True)
 
     data = api(session, '/ai/apps/list', {})
     ids = {item['id'] for item in data['items']}
-    assert {'notes', 'passwords', 'ebooks', 'schedule'} <= ids, ids
-    builtin_items = [item for item in data['items'] if item['id'] in {'notes', 'passwords', 'ebooks', 'schedule'}]
-    assert all(item.get('enabled') for item in builtin_items), builtin_items
+    assert {'notes', 'passwords', 'ebooks', 'schedule', 'downloads'} <= ids, ids
+    builtin_items = [item for item in data['items'] if item['id'] in {'notes', 'passwords', 'ebooks', 'schedule', 'downloads'}]
+    assert all(not item.get('enabled') for item in builtin_items), builtin_items
     ebooks_item = next(item for item in builtin_items if item['id'] == 'ebooks')
     assert ebooks_item['renderMode'] == 'fullscreen', ebooks_item
     schedule_item = next(item for item in builtin_items if item['id'] == 'schedule')
     assert {'workdayGet', 'workdayRange'} <= {item['name'] for item in schedule_item['exports']}, schedule_item
+    downloads_item = next(item for item in builtin_items if item['id'] == 'downloads')
+    assert downloads_item['programNeeds'][0]['command'] == 'aria2c', downloads_item
+    assert downloads_item['permissions']['process'] is True, downloads_item
+    assert downloads_item['settingsReady'] is False, downloads_item
+
+    manifest_path = os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), '..', '..',
+        'backend', 'builtin-apps', 'schedule', 'app.json',
+    )
+    with open(manifest_path, 'r', encoding='utf-8') as f:
+        schedule_manifest = json.load(f)
+    schedule_cli = {item['name']: item for item in schedule_manifest['cli']}
+    save_decl = schedule_cli['eventSave']
+    assert 'reminder_day' in save_decl['input'] and 'reminder_time' in save_decl['input'], save_decl
+    assert 'reminder_day' in save_decl['description'] and 'reminder_time' in save_decl['description'], save_decl
+    assert '返回id' in save_decl['description'], save_decl
+    assert len(save_decl['description']) <= 120 and len(save_decl['input']) <= 400, save_decl
+    get_decl = schedule_cli['eventGet']
+    assert 'reminder_day' in get_decl['description'] and 'reminder_time' in get_decl['description'], get_decl
+
+    downloads_manifest_path = os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), '..', '..',
+        'backend', 'builtin-apps', 'downloads', 'app.json',
+    )
+    with open(downloads_manifest_path, 'r', encoding='utf-8') as f:
+        downloads_manifest = json.load(f)
+    assert downloads_manifest['programs'] == [
+        {'key': 'aria2', 'name': 'Aria2 程序', 'command': 'aria2c', 'required': True}
+    ], downloads_manifest.get('programs')
+    assert downloads_manifest['permissions']['process'] is True
+    assert 'sqlite' not in downloads_manifest['requires']
+    downloads_cli = {item['name']: item for item in downloads_manifest['cli']}
+    assert {'taskList', 'taskAdd', 'taskFiles', 'taskStart', 'taskPause', 'taskResume', 'taskCancel', 'taskDelete', 'taskFileDelete', 'settingsGet', 'settingsSet', 'trackerGet', 'trackerSet', 'daemonStatus', 'daemonRestart'} <= set(downloads_cli)
+    assert '不启动' in downloads_cli['taskAdd']['description']
+    assert 'headers' in downloads_cli['taskAdd']['description']
+    assert 'warning' in downloads_cli['taskAdd']['description']
+    assert 'checksum' in downloads_cli['taskAdd']['input']
+    assert len(downloads_cli['taskAdd']['input']) <= 400
+    assert 'files' in downloads_cli['taskFiles']['description']
+    assert 'indexes' in downloads_cli['taskStart']['description']
+    assert 'uploadLimitKb' in downloads_cli['settingsSet']['description']
+    assert 'uploadLimit' in downloads_cli['settingsGet']['description']
+    assert 'cleanup' in downloads_cli['taskDelete']['input']
+    assert 'status' in downloads_cli['taskList']['description']
+    assert 'range' not in downloads_cli['taskList']['description']
+    assert 'query' in downloads_cli['taskList']['description']
+    assert 'offset' in downloads_cli['taskList']['input']
+    assert 'limit' in downloads_cli['taskList']['input']
 
     bind(session, 'notes', 'notes', 'notes')
     bind(session, 'passwords', 'vault', 'vault')
@@ -85,6 +137,8 @@ def test_builtin_apps(session, root_path):
         {'dir_key': 'library', 'path': 'library'},
         {'dir_key': 'books', 'path': 'library/books'},
     ])
+    for app_id in ('notes', 'passwords', 'ebooks', 'schedule'):
+        enable(session, app_id)
 
     print('--- /_appkit ---')
     resp = session.get(f'{BASE_URL}/_appkit/1/bf.js')
@@ -266,6 +320,17 @@ def test_builtin_apps(session, root_path):
     all_day_event = app_call(session, 'schedule', 'eventGet', {'id': all_day['id']})['event']
     assert all_day_event['reminder_day'] == -1, all_day_event
     assert all_day_event['reminder_time'] == '18:30', all_day_event
+    updated = app_call(session, 'schedule', 'eventSave', {'id': weekly['id'], 'title': '每周例会（改）'})
+    updated_event = app_call(session, 'schedule', 'eventGet', {'id': updated['id']})['event']
+    assert updated_event['title'] == '每周例会（改）' and updated_event['start'] == '2026-12-02 17:30', updated_event
+    iso = app_call(session, 'schedule', 'eventSave', {'title': 'ISO 时间', 'start': '2026-12-04T09:00:00', 'duration': 30})
+    iso_event = app_call(session, 'schedule', 'eventGet', {'id': iso['id']})['event']
+    assert iso_event['start'] == '2026-12-04 09:00', iso_event
+    bad_date = app_call(session, 'schedule', 'eventSave', {'title': '非法日期', 'start': '2026-02-30 10:00'}, expect=False)
+    assert bad_date.get('fail_code') == 'INVALID_START', bad_date
+    missing = app_call(session, 'schedule', 'eventSave', {'id': 'evt_missing_xxx', 'title': '不存在', 'start': '2026-12-04 09:00'}, expect=False)
+    assert missing.get('fail_code') == 'NOT_FOUND', missing
+    app_call(session, 'schedule', 'eventDelete', {'id': iso['id']})
     app_call(session, 'schedule', 'eventDelete', {'id': weekly['id']})
     app_call(session, 'schedule', 'eventDelete', {'id': monthly['id']})
     app_call(session, 'schedule', 'eventDelete', {'id': all_day['id']})

@@ -105,6 +105,12 @@ def test_file_api(session, root_path):
     assert data['success']
     upload_id = data['uploads'][0]['id']
 
+    partial_path = os.path.join(root_path, 'hello.txt.filepart')
+    assert os.path.isfile(partial_path)
+    assert not os.path.exists(os.path.join(root_path, 'hello.txt'))
+    listed = session.post(f'{BASE_URL}/api/file/browse', json={'path': ''}).json()
+    assert all(item['name'] != 'hello.txt.filepart' for item in listed['files'])
+
     content = b'Hello, BrookFile!'
     for i in range(0, len(content), 5):
         chunk = content[i:i + 5]
@@ -121,6 +127,7 @@ def test_file_api(session, root_path):
     assert resp.json()['success']
     with open(os.path.join(root_path, 'hello.txt'), 'rb') as f:
         assert f.read() == content
+    assert not os.path.exists(partial_path)
 
     # --- upload: already exists ---
     resp = session.post(f'{BASE_URL}/api/file/upload_start', json={

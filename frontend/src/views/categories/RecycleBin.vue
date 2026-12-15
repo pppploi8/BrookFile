@@ -353,7 +353,7 @@ const handleEmptyRecycleBin = () => {
 }
 
 .file-icon.is-folder {
-  color: #e6a23c;
+  color: var(--el-color-warning);
 }
 
 .btn-text {

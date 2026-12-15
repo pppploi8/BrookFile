@@ -480,7 +480,7 @@ pub async fn app_call(
         .iter()
         .find(|p| p.app_id == app_id)
         .map(|p| p.enabled)
-        .unwrap_or_else(|| record.is_builtin());
+        .unwrap_or(false);
     if !enabled {
         return fail_response("APP_NOT_ENABLED");
     }

@@ -197,7 +197,7 @@ function applyTheme(): void {
   view.value?.dispatch({ effects: themeCompartment.reconfigure(themeStore.isDark ? oneDark : []) })
 }
 
-watch(() => themeStore.isDark, applyTheme)
+watch(() => themeStore.theme, applyTheme)
 
 // 非协作模式下外部内容变化要同步进编辑器；协作模式的文档由 yCollab 承载，不接管
 watch(() => props.modelValue, (value) => {

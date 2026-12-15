@@ -6,6 +6,7 @@ import 'element-plus/theme-chalk/dark/css-vars.css'
 import * as ElementPlusIconsVue from '@element-plus/icons-vue'
 
 import '@/style.css'
+import '@/theme-ink.css'
 import pinia from '@/stores'
 import i18n from '@/i18n'
 import { useUserStore } from '@/stores/user'
@@ -21,7 +22,7 @@ function applyEnvironment(): void {
   }
   const themeStore = useThemeStore()
   const requestedTheme = params.get('theme')
-  if (requestedTheme === 'light' || requestedTheme === 'dark') {
+  if (requestedTheme === 'light' || requestedTheme === 'dark' || requestedTheme === 'ink') {
     themeStore.setTheme(requestedTheme)
   } else {
     themeStore.initTheme()
@@ -47,11 +48,15 @@ export function mountApp(view: Component, options?: { router?: Router; title?: s
   if (options && options.router) app.use(options.router)
   applyEnvironment()
   const bf = (window as any).bf
+  if (bf && bf.theme && bf.theme.onTheme) {
+    bf.theme.onTheme((theme: string) => {
+      if (theme === 'light' || theme === 'dark' || theme === 'ink') {
+        useThemeStore().setTheme(theme)
+      }
+    })
+  }
   if (bf && bf.chrome && options && options.title) {
     bf.chrome.setTitle(options.title)
-  }
-  if (bf && bf.theme && bf.theme.apply) {
-    bf.theme.apply()
   }
   app.mount('#app')
 }

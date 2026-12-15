@@ -1,6 +1,7 @@
+use crate::apps::package::normalize_rel;
 use crate::apps::registry::AppRecord;
 use std::hash::{Hash, Hasher};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 pub const APPKIT_VERSION: &str = "1";
 pub const BF_JS: &str = include_str!("sdk/bf.js");
@@ -34,41 +35,39 @@ pub fn content_type(path: &Path) -> &'static str {
     }
 }
 
-/// 页面根目录：`page` 所在目录，`page` 本身映射为站点首页。
-pub fn page_root(record: &AppRecord) -> Option<PathBuf> {
+/// 页面根路径：`page` 所在目录，`page` 本身映射为站点首页。
+pub fn page_root(record: &AppRecord) -> Option<String> {
     if record.manifest.page.is_empty() {
         return None;
     }
-    let page = record.dir.join(&record.manifest.page);
-    page.parent().map(|p| p.to_path_buf())
+    let page = normalize_rel(&record.manifest.page)?;
+    let root = page.rsplit_once('/').map(|(root, _)| root.to_string()).unwrap_or_default();
+    Some(root)
 }
 
-pub fn resolve(record: &AppRecord, relative: &str) -> Option<PathBuf> {
+pub fn resolve(record: &AppRecord, relative: &str) -> Option<String> {
+    let page = normalize_rel(&record.manifest.page)?;
     let root = page_root(record)?;
-    let root_canon = std::fs::canonicalize(&root).ok()?;
-    let rel = relative.trim_start_matches('/');
-    let mut target = if rel.is_empty() || rel == "index.html" {
-        if rel.is_empty() {
-            record.dir.join(&record.manifest.page)
-        } else {
-            root.join("index.html")
-        }
+    let rel = normalize_rel(relative)?;
+    let candidate = if rel.is_empty() {
+        page.clone()
+    } else if root.is_empty() {
+        rel.clone()
     } else {
-        root.join(rel)
+        format!("{}/{}", root, rel)
     };
-
-    if target.is_dir() {
-        target = target.join("index.html");
+    if record.package.exists(&candidate) {
+        return Some(candidate);
     }
-
-    let canon = std::fs::canonicalize(&target).ok()?;
-    if !canon.starts_with(&root_canon) {
-        return None;
+    let index = if candidate.is_empty() {
+        "index.html".to_string()
+    } else {
+        format!("{}/index.html", candidate)
+    };
+    if record.package.exists(&index) {
+        return Some(index);
     }
-    if !canon.is_file() {
-        return None;
-    }
-    Some(canon)
+    None
 }
 
 pub fn inject_sdk(html: &str, app_id: &str, app_name: &str, version: &str, revision: u64, tunnels: &[(String, String)]) -> String {

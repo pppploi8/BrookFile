@@ -1,5 +1,5 @@
 import ePub, { type Book, type Location, type NavItem, type Rendition } from 'epubjs'
-import { reactive } from 'vue'
+import { reactive, ref } from 'vue'
 import { removeBookmarkSynced, toggleBookmarkSynced } from '../persistence'
 import type {
   EngineOptions,
@@ -33,6 +33,7 @@ const THEMES = [
   { text: '#1f1f1f', bg: '#f7f7f4', label: 'reader.themeLight' },
   { text: '#5b4636', bg: '#f4ecd8', label: 'reader.themeSepia' },
   { text: '#c8c8c8', bg: '#1c1c1c', label: 'reader.themeDark' },
+  { text: '#000000', bg: '#ffffff', label: 'reader.themeInk' },
 ]
 
 // 字体设置下拉的可选字号（px）。
@@ -79,6 +80,8 @@ export class EpubEngine implements ReaderEngine {
 
   // 模式切换需销毁并重建 rendition，用链式串行化避免并发重建。
   private recreateChain: Promise<void> = Promise.resolve()
+  // 翻页串行化：跨章节换页时旧 iframe 会被销毁，避免连点造成多次重建。
+  private turnChain: Promise<void> = Promise.resolve()
 
   private destroyed = false
 
@@ -86,6 +89,8 @@ export class EpubEngine implements ReaderEngine {
   private fontFamily = FONT_FAMILIES[0]!
   private fontSize = 18
   private themeIdx = 0
+  // 主题序号本身不参与模板依赖，用它触发设置面板重算选中态。
+  private themeVersion = ref(0)
   private lineSpacing = 1.8
   private readingWidth = 820
 
@@ -98,12 +103,15 @@ export class EpubEngine implements ReaderEngine {
         key: 'epub-theme',
         icon: 'MagicStick',
         title: 'reader.themeToggle',
-        options: () => THEMES.map((t, i) => ({
-          key: String(i),
-          label: t.label,
-          color: t.bg,
-          active: i === this.themeIdx,
-        })),
+        options: () => {
+          void this.themeVersion.value
+          return THEMES.map((t, i) => ({
+            key: String(i),
+            label: t.label,
+            color: t.bg,
+            active: i === this.themeIdx,
+          }))
+        },
         select: (key) => this.setTheme(Number(key)),
       },
     ]
@@ -220,13 +228,87 @@ export class EpubEngine implements ReaderEngine {
   }
 
   goPrev(): void {
-    if (this.rendition) void this.rendition.prev()
+    this.enqueueTurn('prev')
     this.notifyPosition(false)
   }
 
   goNext(): void {
-    if (this.rendition) void this.rendition.next()
+    this.enqueueTurn('next')
     this.notifyPosition(false)
+  }
+
+  private enqueueTurn(direction: 'next' | 'prev'): void {
+    this.turnChain = this.turnChain
+      .then(() => this.turnPage(direction))
+      .catch(() => {})
+  }
+
+  private async turnPage(direction: 'next' | 'prev'): Promise<void> {
+    const rendition = this.rendition
+    if (!rendition) return
+    const loc = rendition.location
+    // epubjs 在同章内翻页只是滚动分栏；跨 spine item 时会先 clear 旧 view，
+    // 再创建新 iframe，加载期间整页会短暂空白。测试书每章一页，因此每次
+    // 翻页都会跨章。用 View Transition 把旧页快照保留到新章节渲染完成。
+    // 注意 loc.atEnd 只表示全书末尾，判断章节末尾要看当前节的分页信息。
+    const crossingSection =
+      this.turnMode === 'paginated' &&
+      !!loc &&
+      (direction === 'next'
+        ? !!loc.end?.displayed &&
+          loc.end.displayed.page >= loc.end.displayed.total
+        : !!loc.start?.displayed && loc.start.displayed.page <= 1)
+    const action = (): Promise<unknown> =>
+      direction === 'next' ? rendition.next() : rendition.prev()
+    if (!crossingSection) {
+      await action()
+      return
+    }
+    await this.runWithViewTransition(action)
+  }
+
+  private async runWithViewTransition(action: () => Promise<unknown>): Promise<void> {
+    const startViewTransition = (
+      document as Document & {
+        startViewTransition?: (callback: () => Promise<void>) => { finished: Promise<void> }
+      }
+    ).startViewTransition
+    let started = false
+    const update = (): Promise<void> => {
+      if (started) return Promise.resolve()
+      started = true
+      return new Promise<void>((resolve) => {
+        let settled = false
+        const finish = (): void => {
+          if (settled) return
+          settled = true
+          window.clearTimeout(timer)
+          this.rendition?.off('rendered', finish)
+          resolve()
+        }
+        const timer = window.setTimeout(finish, 500)
+        // 不能 await rendition.next()：View Transition 回调期间浏览器不派发
+        // 动画帧，epubjs 的 next() 可能一直等帧而卡住。等 rendered 事件或
+        // 兜底超时后再结束过渡，旧页快照会一直盖在空白阶段上。
+        this.rendition?.on('rendered', finish)
+        try {
+          void action().catch(finish)
+        } catch {
+          finish()
+        }
+      })
+    }
+    if (typeof startViewTransition !== 'function') {
+      await action()
+      return
+    }
+    try {
+      const transition = startViewTransition.call(document, update)
+      await transition.finished
+    } catch {
+      // 浏览器跳过过渡（如页面隐藏）时仍要完成翻页。
+      if (!started) await action()
+    }
   }
 
   // 定位到 CFI 或百分比（如 "50%"、"0.5"、"50"），不发位置事件。
@@ -323,10 +405,18 @@ export class EpubEngine implements ReaderEngine {
     this.applyLocation(location)
   }
 
-  // 正文渲染在 epubjs 的 iframe 内，点击不会冒泡到外壳的 viewport，
-  // 转发为容器上的 click 事件供 ReaderShell 的「全屏点击隐藏工具栏」使用
-  private onRenditionTap = (): void => {
-    this.container?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+  // 正文渲染在 epubjs 的 iframe 内，点击不会冒泡到外壳的 viewport。
+  // 把 iframe 内的坐标换算到外层容器后转发，ReaderShell 才能按左右区域翻页；
+  // 链接、表单控件和正在选词时不转发，避免翻页打断正文交互。
+  private onRenditionTap = (event?: MouseEvent): void => {
+    const target = event?.target as (Node & { closest?: (selector: string) => Element | null }) | null
+    if (target?.closest?.('a, button, input, textarea, select')) return
+    if (target?.ownerDocument?.getSelection()?.toString().trim()) return
+    const rect = this.container?.getBoundingClientRect()
+    if (!rect) return
+    const clientX = rect.left + (event?.clientX ?? rect.width / 2)
+    const clientY = rect.top + (event?.clientY ?? rect.height / 2)
+    this.container?.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX, clientY }))
   }
 
   private applyLocation(location: Location): void {
@@ -445,6 +535,7 @@ export class EpubEngine implements ReaderEngine {
 
   private setTheme(idx: number): void {
     this.themeIdx = ((idx % THEMES.length) + THEMES.length) % THEMES.length
+    this.themeVersion.value++
     localStorage.setItem(LS_THEME, String(this.themeIdx))
     this.applyThemes()
   }

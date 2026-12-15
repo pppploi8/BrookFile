@@ -102,6 +102,19 @@ pub fn is_safe_name(name: &str) -> bool {
     true
 }
 
+pub const PARTIAL_SUFFIX: &str = ".filepart";
+
+pub fn partial_path(target: &Path) -> Option<PathBuf> {
+    let name = target.file_name()?;
+    let mut partial = name.to_os_string();
+    partial.push(PARTIAL_SUFFIX);
+    Some(target.with_file_name(partial))
+}
+
+pub fn is_partial_name(name: &str) -> bool {
+    name.ends_with(PARTIAL_SUFFIX)
+}
+
 pub fn move_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
     if std::fs::rename(src, dst).is_ok() {
         return Ok(());

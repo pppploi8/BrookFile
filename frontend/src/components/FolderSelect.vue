@@ -11,6 +11,7 @@
     fit-input-width
     :placeholder="placeholder"
     :disabled="disabled"
+    :popper-style="{ maxWidth: 'calc(100vw - 24px)' }"
     clearable
     style="width: 100%"
   />

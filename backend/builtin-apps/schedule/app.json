@@ -1,7 +1,7 @@
 {
   "api": 1,
   "name": "日程",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "description": "日历、日程安排、重复事件与提醒通知",
   "icon": "assets/schedule.svg",
   "form": "static",
@@ -15,10 +15,10 @@
     { "name": "reminder", "schedule": "0 * * * * *", "script": "scripts/main.js", "method": "reminderTick" }
   ],
   "cli": [
-    { "name": "eventList", "description": "按日期区间查询日程，start/end 为 YYYY-MM-DD；缺省查今天", "input": "{\"start\":\"2026-12-07\",\"end\":\"2026-12-13\"}" },
-    { "name": "eventGet", "description": "按 id 读取一条日程详情", "input": "{\"id\":\"日程 id\"}" },
-    { "name": "eventSave", "description": "新建或修改日程；新建不传 id，修改传 id。start 支持 YYYY-MM-DD HH:mm 或全天日期", "input": "{\"id\":\"可选\",\"title\":\"标题\",\"start\":\"2026-12-08 09:00\",\"duration\":60,\"all_day\":false,\"repeat\":\"none\",\"reminder\":15,\"location\":\"\",\"description\":\"\"}" },
-    { "name": "eventDelete", "description": "按 id 删除日程", "input": "{\"id\":\"日程 id\"}" }
+    { "name": "eventList", "description": "按日期区间查询，返回重复实例。start/end 为 YYYY-MM-DD，end 省略等于 start，都省略查今天。items 含 id、occurrence_id、date、time、title；全天提醒详情用 eventGet。", "input": "{\"start\":\"2026-12-07\",\"end\":\"2026-12-13\"}" },
+    { "name": "eventGet", "description": "按 id 读取完整日程。event 含 id、title、start、duration、all_day、repeat、reminder、reminder_day、reminder_time、location、description。", "input": "{\"id\":\"evt_xxx\"}" },
+    { "name": "eventSave", "description": "新建不传id，必填title/start；修改传id，只传要改字段，未传保留。start用日期/日期+时间。普通用reminder；全天用all_day、reminder和reminder_day/reminder_time。返回id。", "input": "{\"title\":\"产品评审\",\"start\":\"2026-12-08 14:00\",\"duration\":60,\"all_day\":false,\"repeat\":\"none\",\"reminder\":15,\"reminder_day\":0,\"reminder_time\":\"09:00\",\"location\":\"会议室\",\"description\":\"带上原型\"}" },
+    { "name": "eventDelete", "description": "按 id 删除日程。id 必须是 eventList 或 eventSave 返回的真实 id。", "input": "{\"id\":\"evt_xxx\"}" }
   ],
   "permissions": { "notify": true },
   "requires": ["sqlite", "http", "notify", "log"],

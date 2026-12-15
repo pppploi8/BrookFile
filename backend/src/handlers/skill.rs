@@ -246,6 +246,9 @@ pub async fn fs_list(req: HttpRequest, state: web::Data<AppState>, body: web::Js
     let mut items = Vec::new();
     if let Ok(entries) = std::fs::read_dir(&abs) {
         for entry in entries.flatten() {
+            if crate::handlers::is_partial_name(&entry.file_name().to_string_lossy()) {
+                continue;
+            }
             items.push(file_item(&abs, &entry.path()));
         }
     }
@@ -350,6 +353,9 @@ pub async fn fs_search(req: HttpRequest, state: web::Data<AppState>, body: web::
                     Some(n) => n,
                     None => continue,
                 };
+                if crate::handlers::is_partial_name(name) {
+                    continue;
+                }
                 if name.to_lowercase().contains(&keyword) {
                     results.push(file_item(&session.scope.root, &path));
                     if results.len() >= limit {
@@ -565,10 +571,6 @@ fn upload_store() -> &'static Mutex<HashMap<String, UploadState>> {
     STORE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn upload_temp_dir() -> PathBuf {
-    registry::work_root().join(".bf-uploads")
-}
-
 #[derive(Deserialize)]
 pub struct UploadStartRequest {
     path: String,
@@ -585,9 +587,16 @@ pub async fn fs_upload_start(req: HttpRequest, state: web::Data<AppState>, body:
         Ok(v) => v,
         Err(resp) => return resp,
     };
-    let _ = std::fs::create_dir_all(upload_temp_dir());
     let id = uuid::Uuid::new_v4().to_string();
-    let temp = upload_temp_dir().join(format!("{}.part", id));
+    let temp = match crate::handlers::partial_path(&abs) {
+        Some(path) => path,
+        None => return fail("INVALID_FILE_PATH"),
+    };
+    if let Some(parent) = temp.parent() {
+        if std::fs::create_dir_all(parent).is_err() {
+            return fail("CREATE_TEMP_FILE_FAILED");
+        }
+    }
     if std::fs::File::create(&temp).is_err() {
         return fail("CREATE_TEMP_FILE_FAILED");
     }
@@ -769,7 +778,7 @@ fn memory_save_index(root: &Path, items: &[Value]) -> Result<(), String> {
     let index_path = root.join("index.json");
     let payload = json!({ "items": items });
     let text = serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())?;
-    std::fs::write(index_path, text).map_err(|e| e.to_string())
+    memory_write_atomic(&index_path, &text).map_err(|e| e.to_string())
 }
 
 fn memory_find(items: &[Value], title: &str) -> Option<usize> {
@@ -781,12 +790,50 @@ fn memory_content_path(root: &Path, item: &Value) -> PathBuf {
     root.join(file)
 }
 
+const MEMORY_CONTENT_MAX_CHARS: usize = 10_000;
+
 fn memory_title(value: &str) -> Result<String, HttpResponse> {
     let title = value.trim();
     if title.is_empty() || title.chars().count() > 100 || title.contains('\n') || title.contains('\r') {
         return Err(fail("PARAM_INVALID"));
     }
     Ok(title.to_string())
+}
+
+fn memory_content(value: &str) -> Result<String, HttpResponse> {
+    let chars = value.chars().count();
+    if chars > MEMORY_CONTENT_MAX_CHARS {
+        return Err(fail_detail(
+            "MEMORY_CONTENT_TOO_LARGE",
+            &format!(
+                "内容过长：当前 {} 字符，上限 {} 字符。未写入，请精简或拆分后重试。",
+                chars, MEMORY_CONTENT_MAX_CHARS
+            ),
+        ));
+    }
+    Ok(value.to_string())
+}
+
+fn memory_write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let stamp = chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0);
+    let tmp = parent.join(format!(".memory-{}-{}.tmp", std::process::id(), stamp));
+    {
+        let mut file = std::fs::File::create(&tmp)?;
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+    }
+    if cfg!(windows) && path.exists() {
+        std::fs::remove_file(path)?;
+    }
+    match std::fs::rename(&tmp, path) {
+        Ok(()) => Ok(()),
+        Err(err) => {
+            let _ = std::fs::remove_file(&tmp);
+            Err(err)
+        }
+    }
 }
 
 fn memory_file_name(root: &Path, title: &str) -> String {
@@ -854,9 +901,14 @@ pub async fn memory_read(req: HttpRequest, state: web::Data<AppState>, body: web
         None => return fail("MEMORY_NOT_FOUND"),
     };
     session.record(&state, "read", &format!("{}/{}", memory_dir(&session, &state).unwrap_or_default(), title));
+    let content = data.get("content").and_then(|v| v.as_str()).unwrap_or("");
+    let chars = content.chars().count();
     ok(json!({
         "title": title,
-        "content": data.get("content").cloned().unwrap_or(json!("")),
+        "content": content,
+        "chars": chars,
+        "limit": MEMORY_CONTENT_MAX_CHARS,
+        "over_limit": chars > MEMORY_CONTENT_MAX_CHARS,
         "updated_at": data.get("updated_at").cloned().unwrap_or(Value::Null),
     }))
 }
@@ -879,6 +931,11 @@ pub async fn memory_write(req: HttpRequest, state: web::Data<AppState>, body: we
         Ok(t) => t,
         Err(resp) => return resp,
     };
+    let content = match memory_content(&body.content) {
+        Ok(c) => c,
+        Err(resp) => return resp,
+    };
+    let chars = content.chars().count();
     let root = match memory_root(&session, &state) {
         Ok(root) => root,
         Err(resp) => return resp,
@@ -896,19 +953,20 @@ pub async fn memory_write(req: HttpRequest, state: web::Data<AppState>, body: we
     let payload = json!({
         "title": title,
         "tags": body.tags,
-        "content": body.content,
+        "content": content,
         "created_at": now,
         "updated_at": now,
     });
-    if let Err(e) = std::fs::write(root.join(&file), serde_json::to_string_pretty(&payload).unwrap_or_default()) {
+    if let Err(e) = memory_write_atomic(&root.join(&file), &serde_json::to_string_pretty(&payload).unwrap_or_default()) {
         return crate::handlers::response::internal_error_response("/api/skill/memory/write", &e.to_string());
     }
     items.push(json!({ "title": title, "file": file, "updated_at": now }));
     if let Err(e) = memory_save_index(&root, &items) {
+        let _ = std::fs::remove_file(root.join(&file));
         return crate::handlers::response::internal_error_response("/api/skill/memory/write", &e);
     }
     session.record(&state, "upload", &format!("{}/{}", memory_dir(&session, &state).unwrap_or_default(), title));
-    ok(json!({ "ok": true }))
+    ok(json!({ "ok": true, "chars": chars, "limit": MEMORY_CONTENT_MAX_CHARS }))
 }
 
 pub async fn memory_edit(req: HttpRequest, state: web::Data<AppState>, body: web::Json<MemoryWriteRequest>) -> HttpResponse {
@@ -920,6 +978,11 @@ pub async fn memory_edit(req: HttpRequest, state: web::Data<AppState>, body: web
         Ok(t) => t,
         Err(resp) => return resp,
     };
+    let content = match memory_content(&body.content) {
+        Ok(c) => c,
+        Err(resp) => return resp,
+    };
+    let chars = content.chars().count();
     let root = match memory_root(&session, &state) {
         Ok(root) => root,
         Err(resp) => return resp,
@@ -940,11 +1003,11 @@ pub async fn memory_edit(req: HttpRequest, state: web::Data<AppState>, body: web
     };
     let now = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
     if let Some(obj) = data.as_object_mut() {
-        obj.insert("content".to_string(), json!(body.content));
+        obj.insert("content".to_string(), json!(content));
         obj.insert("tags".to_string(), json!(body.tags));
         obj.insert("updated_at".to_string(), json!(now));
     }
-    if let Err(e) = std::fs::write(&path, serde_json::to_string_pretty(&data).unwrap_or_default()) {
+    if let Err(e) = memory_write_atomic(&path, &serde_json::to_string_pretty(&data).unwrap_or_default()) {
         return crate::handlers::response::internal_error_response("/api/skill/memory/edit", &e.to_string());
     }
     if let Some(obj) = items[index].as_object_mut() {
@@ -954,7 +1017,7 @@ pub async fn memory_edit(req: HttpRequest, state: web::Data<AppState>, body: web
         return crate::handlers::response::internal_error_response("/api/skill/memory/edit", &e);
     }
     session.record(&state, "upload", &format!("{}/{}", memory_dir(&session, &state).unwrap_or_default(), title));
-    ok(json!({ "ok": true }))
+    ok(json!({ "ok": true, "chars": chars, "limit": MEMORY_CONTENT_MAX_CHARS }))
 }
 
 pub async fn memory_delete(req: HttpRequest, state: web::Data<AppState>, body: web::Json<MemoryTitleRequest>) -> HttpResponse {
@@ -1276,6 +1339,10 @@ pub async fn app_submit(
             let _ = std::fs::remove_dir_all(&prepared.staging);
             return fail_detail("APP_ID_TAKEN", &format!("app_id 已被 {} 占用", occupying));
         }
+        if record.is_builtin() {
+            let _ = std::fs::remove_dir_all(&prepared.staging);
+            return fail("BUILTIN_APP_PROTECTED");
+        }
         if state.apps.status_of(&record.app_id) == "active" {
             let pending_dir = record.dir.join("pending");
             let _ = std::fs::remove_dir_all(&pending_dir);
@@ -1386,7 +1453,7 @@ pub async fn app_list(req: HttpRequest, state: web::Data<AppState>) -> HttpRespo
         let pref = prefs.iter().find(|p| p.app_id == record.app_id);
         let enabled = match pref {
             Some(p) => p.enabled,
-            None => record.is_builtin(),
+            None => false,
         };
         let bindings = state
             .ai
@@ -1481,7 +1548,7 @@ pub async fn app_call(
         .iter()
         .find(|p| p.app_id == app_id)
         .map(|p| p.enabled)
-        .unwrap_or_else(|| record.is_builtin());
+        .unwrap_or(false);
     if !enabled {
         return fail("APP_NOT_ENABLED");
     }
@@ -1598,6 +1665,10 @@ pub async fn app_update(
             return fail("APP_NOT_FOUND");
         }
     };
+    if record.is_builtin() {
+        let _ = std::fs::remove_dir_all(&prepared.staging);
+        return fail("BUILTIN_APP_PROTECTED");
+    }
     let is_active = state.apps.is_active(&record.app_id);
     let dev_root = dev && !is_active;
     let pending_dir = record.dir.join("pending");
@@ -1660,6 +1731,9 @@ pub async fn app_source(req: HttpRequest, state: web::Data<AppState>, body: web:
         Some(r) => r,
         None => return fail("APP_NOT_FOUND"),
     };
+    if record.is_builtin() {
+        return fail("BUILTIN_APP_PROTECTED");
+    }
     let mut buffer: Vec<u8> = Vec::new();
     {
         use std::io::Write;

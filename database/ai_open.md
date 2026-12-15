@@ -96,6 +96,20 @@
 
 索引：唯一 `(user_id, app_id, dir_key)`、普通 `(user_id, app_id)`。
 
+## 应用程序绑定表 (app_program_bindings)
+
+| 字段名 | 数据类型 | 约束 | 描述 |
+| --- | --- | --- | --- |
+| id | TEXT | PRIMARY KEY | 绑定ID |
+| user_id | TEXT | NOT NULL REFERENCES users(id) | 用户 |
+| app_id | TEXT | NOT NULL | 应用ID |
+| program_key | TEXT | NOT NULL | 清单 `programs[].key` |
+| path | TEXT | NOT NULL | 用户手选的程序绝对路径；为空记录不会写入，删除记录表示恢复自动查找 |
+| created_at | TIMESTAMP | DEFAULT CURRENT_TIMESTAMP | 创建时间 |
+| updated_at | TIMESTAMP | DEFAULT CURRENT_TIMESTAMP | 更新时间 |
+
+索引：唯一 `(user_id, app_id, program_key)`、普通 `(user_id, app_id)`。表在每次启动时 `CREATE TABLE IF NOT EXISTS`，已有数据库无需提升 schema 版本。
+
 ## 应用调试会话表 (app_dev_sessions)
 
 | 字段名 | 数据类型 | 约束 | 描述 |

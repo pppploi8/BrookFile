@@ -1,5 +1,16 @@
 import os
+from io import BytesIO
+
+from PIL import Image
+
 from test_utils import run_tests, BASE_URL, DEFAULT_USERNAME, DEFAULT_PASSWORD, DEFAULT_SYSTEM_NAME
+
+
+def make_png(size, color):
+    image = Image.new('RGBA', (size, size), color)
+    buffer = BytesIO()
+    image.save(buffer, format='PNG')
+    return buffer.getvalue()
 
 
 def test_system_api(session, root_path):
@@ -9,6 +20,12 @@ def test_system_api(session, root_path):
     assert data['initialized'] is False
     assert data['logged_in'] is False
     assert data['system_name'] == 'BrookFile'
+
+    # --- 1.1 favicon: default fallback before init ---
+    resp = session.get(f'{BASE_URL}/api/system/favicon')
+    assert resp.status_code == 200
+    assert resp.headers['Content-Type'].startswith('image/png')
+    assert resp.content.startswith(b'\x89PNG\r\n\x1a\n')
 
     # --- 2. browse: root (uninitialized) ---
     resp = session.post(f'{BASE_URL}/api/system/browse', json={})
@@ -115,6 +132,36 @@ def test_system_api(session, root_path):
     data = resp.json()
     assert data['success'] is False
     assert data['fail_code'] == 'SYSTEM_ALREADY_INITIALIZED'
+
+    # --- 13. logo + favicon: upload, read, delete fallback ---
+    logo_png = make_png(64, (220, 38, 38, 255))
+    favicon_png = make_png(180, (37, 99, 235, 255))
+    try:
+        resp = session.post(
+            f'{BASE_URL}/api/system/upload_logo',
+            files={'logo': ('logo.png', logo_png, 'image/png')},
+        )
+        assert resp.json()['success'] is True
+
+        resp = session.post(
+            f'{BASE_URL}/api/system/upload_favicon',
+            files={'favicon': ('favicon.png', favicon_png, 'image/png')},
+        )
+        assert resp.json()['success'] is True
+
+        resp = session.get(f'{BASE_URL}/api/system/favicon')
+        assert resp.status_code == 200
+        assert resp.headers['Content-Type'].startswith('image/png')
+        assert resp.content == favicon_png
+    finally:
+        resp = session.post(f'{BASE_URL}/api/system/delete_logo')
+        assert resp.json()['success'] is True
+
+    resp = session.get(f'{BASE_URL}/api/system/favicon')
+    assert resp.status_code == 200
+    assert resp.headers['Content-Type'].startswith('image/png')
+    assert resp.content.startswith(b'\x89PNG\r\n\x1a\n')
+    assert resp.content != favicon_png
 
 
 if __name__ == '__main__':

@@ -11,6 +11,8 @@ use base64::Engine;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
+use tokio::sync::broadcast;
 
 fn ok(data: Value) -> HttpResponse {
     HttpResponse::Ok().json(json!({ "success": true, "data": data }))
@@ -62,17 +64,7 @@ fn svg_safe(text: &str) -> bool {
         && !lower.contains("href='http")
 }
 
-fn icon_data_url_from(dir: &Path, icon: &str) -> Option<String> {
-    let rel = icon.trim();
-    if rel.is_empty() || !rel.to_ascii_lowercase().ends_with(".svg") {
-        return None;
-    }
-    let root = std::fs::canonicalize(dir).ok()?;
-    let target = std::fs::canonicalize(dir.join(rel)).ok()?;
-    if !target.starts_with(&root) || !target.is_file() {
-        return None;
-    }
-    let bytes = std::fs::read(&target).ok()?;
+fn icon_data_url_from_bytes(bytes: Vec<u8>) -> Option<String> {
     if bytes.is_empty() || bytes.len() > 128 * 1024 {
         return None;
     }
@@ -86,8 +78,29 @@ fn icon_data_url_from(dir: &Path, icon: &str) -> Option<String> {
     ))
 }
 
+fn icon_data_url_from(dir: &Path, icon: &str) -> Option<String> {
+    let rel = icon.trim();
+    if rel.is_empty() || !rel.to_ascii_lowercase().ends_with(".svg") {
+        return None;
+    }
+    let root = std::fs::canonicalize(dir).ok()?;
+    let target = std::fs::canonicalize(dir.join(rel)).ok()?;
+    if !target.starts_with(&root) || !target.is_file() {
+        return None;
+    }
+    icon_data_url_from_bytes(std::fs::read(&target).ok()?)
+}
+
+fn icon_data_url_from_package(package: &crate::apps::package::AppPackage, icon: &str) -> Option<String> {
+    let rel = icon.trim();
+    if rel.is_empty() || !rel.to_ascii_lowercase().ends_with(".svg") {
+        return None;
+    }
+    icon_data_url_from_bytes(package.read_file(rel).ok()?)
+}
+
 fn app_icon_data_url(record: &registry::AppRecord) -> Option<String> {
-    icon_data_url_from(&record.dir, &record.manifest.icon)
+    icon_data_url_from_package(&record.package, &record.manifest.icon)
 }
 
 fn pending_icon_data_url(record: &registry::AppRecord) -> Option<String> {
@@ -438,19 +451,49 @@ pub async fn apps_list(http_req: HttpRequest, state: web::Data<AppState>) -> Htt
         let enabled = match pref {
             Some(p) => p.enabled,
             None => {
-                // 新上架应用首次出现时就固定排序位，之后启用/停用不再改变位置。
-                let enabled = record.is_builtin();
+                // 新应用首次出现时就固定排序位；所有应用默认停用，由用户完成设置后手动启用。
+                let enabled = false;
                 let _ = state.ai.models.pref_model.set_enabled(&user_id, &record.app_id, enabled);
                 enabled
             }
         };
         let bindings = state.ai.models.binding_model.list(&user_id, &record.app_id).unwrap_or_default();
+        let selected_programs = state.apps.program_bindings_for(&user_id, &record.app_id);
+        let detected_programs = state.apps.detected_programs(&user_id, &record.app_id);
         let dir_needs: Vec<Value> = record
             .manifest
             .dirs
             .iter()
             .map(|d| json!({ "key": d.key, "purpose": d.name, "required": d.required }))
             .collect();
+        let program_needs: Vec<Value> = record
+            .manifest
+            .programs
+            .iter()
+            .map(|p| json!({
+                "key": p.key,
+                "purpose": p.name,
+                "command": p.command,
+                "required": p.required,
+                "path": selected_programs.get(&p.key).cloned().unwrap_or_default(),
+                "detected": detected_programs.get(&p.key).map(|v| v.to_string_lossy().to_string()).unwrap_or_default(),
+            }))
+            .collect();
+        let dir_ready = record
+            .manifest
+            .dirs
+            .iter()
+            .filter(|d| d.required)
+            .all(|d| bindings.iter().any(|b| b.dir_key == d.key && !b.path.trim().is_empty()));
+        let program_ready = record
+            .manifest
+            .programs
+            .iter()
+            .filter(|p| p.required)
+            .all(|p| {
+                selected_programs.get(&p.key).map(|v| !v.trim().is_empty()).unwrap_or(false)
+                    || detected_programs.contains_key(&p.key)
+            });
         let binding_values: Vec<Value> = bindings
             .iter()
             .map(|b| json!({ "dirKey": b.dir_key, "path": b.path }))
@@ -478,6 +521,12 @@ pub async fn apps_list(http_req: HttpRequest, state: web::Data<AppState>) -> Htt
             "status": "active",
             "description": record.manifest.description,
             "dirNeeds": dir_needs,
+            "programNeeds": program_needs,
+            "permissions": {
+                "notify": record.manifest.permissions.notify,
+                "udp": record.manifest.permissions.udp,
+                "process": record.manifest.permissions.process,
+            },
             "bindings": binding_values,
             "channelOnline": tunnel_online(&state, &record.app_id),
             "lastUsed": last_used,
@@ -492,12 +541,9 @@ pub async fn apps_list(http_req: HttpRequest, state: web::Data<AppState>) -> Htt
                 "description": item.description,
             })).collect::<Vec<_>>(),
             "imports": record.manifest.imports.clone(),
-            "dirReady": record
-                .manifest
-                .dirs
-                .iter()
-                .filter(|d| d.required)
-                .all(|d| bindings.iter().any(|b| b.dir_key == d.key && !b.path.trim().is_empty())),
+            "dirReady": dir_ready,
+            "programReady": program_ready,
+            "settingsReady": dir_ready && program_ready,
         }));
     }
 
@@ -524,7 +570,12 @@ pub async fn apps_enable(
         return fail_response("APP_NOT_AVAILABLE");
     }
     match state.apps.set_enabled(&user_id, &body.id, body.enabled) {
-        Ok(_) => ok(json!({ "ok": true })),
+        Ok(_) => {
+            if !body.enabled {
+                state.apps.processes.stop_user_app(&user_id, &body.id);
+            }
+            ok(json!({ "ok": true }))
+        }
         Err(e) => crate::handlers::response::internal_error_response("/api/ai/apps/enable", &e),
     }
 }
@@ -576,11 +627,21 @@ pub async fn app_bindings_get(
         None => return fail_response("APP_NOT_FOUND"),
     };
     let bindings = state.ai.models.binding_model.list(&user_id, &body.id).unwrap_or_default();
+    let selected_programs = state.apps.program_bindings_for(&user_id, &body.id);
+    let detected_programs = state.apps.detected_programs(&user_id, &body.id);
     ok(json!({
         "appId": record.app_id,
         "name": record.manifest.name,
         "description": record.manifest.description,
         "dirs": record.manifest.dirs.iter().map(|d| json!({ "key": d.key, "purpose": d.name, "required": d.required })).collect::<Vec<_>>(),
+        "programs": record.manifest.programs.iter().map(|p| json!({
+            "key": p.key,
+            "purpose": p.name,
+            "command": p.command,
+            "required": p.required,
+            "path": selected_programs.get(&p.key).cloned().unwrap_or_default(),
+            "detected": detected_programs.get(&p.key).map(|v| v.to_string_lossy().to_string()).unwrap_or_default(),
+        })).collect::<Vec<_>>(),
         "bindings": bindings.iter().map(|b| json!({ "dirKey": b.dir_key, "path": b.path })).collect::<Vec<_>>(),
         "root": state.ai.models.user_model.get_user_full(&user_id).ok().flatten().and_then(|u| u.root_path),
     }))
@@ -593,9 +654,18 @@ pub struct BindingInput {
 }
 
 #[derive(Deserialize)]
+pub struct ProgramInput {
+    program_key: String,
+    path: String,
+}
+
+#[derive(Deserialize)]
 pub struct BindingsSaveRequest {
     id: String,
+    #[serde(default)]
     bindings: Vec<BindingInput>,
+    #[serde(default)]
+    programs: Vec<ProgramInput>,
 }
 
 pub async fn app_bindings_save(
@@ -641,7 +711,56 @@ pub async fn app_bindings_save(
         }
     }
     let keys: Vec<String> = body.bindings.iter().map(|b| b.dir_key.clone()).collect();
-    let _ = state.ai.models.binding_model.delete_keys_not_in(&body.id, &keys);
+    let _ = state
+        .ai
+        .models
+        .binding_model
+        .delete_keys_not_in(&user_id, &body.id, &keys);
+    for program in &body.programs {
+        if !record.manifest.programs.iter().any(|d| d.key == program.program_key) {
+            return fail_response("PARAM_INVALID");
+        }
+        let path = program.path.trim();
+        if path.is_empty() {
+            if let Err(e) = state
+                .ai
+                .models
+                .program_binding_model
+                .delete(&user_id, &body.id, &program.program_key)
+            {
+                return crate::handlers::response::internal_error_response(
+                    "/api/ai/apps/bindings/save",
+                    &e,
+                );
+            }
+            continue;
+        }
+        let canonical = match crate::apps::programs::canonical_program_path(path) {
+            Ok(path) => path,
+            Err(code) => return fail_response(&code),
+        };
+        if let Err(e) = state.ai.models.program_binding_model.upsert(
+            &user_id,
+            &body.id,
+            &program.program_key,
+            &canonical.to_string_lossy(),
+        ) {
+            return crate::handlers::response::internal_error_response(
+                "/api/ai/apps/bindings/save",
+                &e,
+            );
+        }
+    }
+    let program_keys: Vec<String> = body
+        .programs
+        .iter()
+        .map(|p| p.program_key.clone())
+        .collect();
+    let _ = state
+        .ai
+        .models
+        .program_binding_model
+        .delete_keys_not_in(&user_id, &body.id, &program_keys);
     ok(json!({ "ok": true }))
 }
 
@@ -670,6 +789,15 @@ pub async fn runner_info(
         .all(|d| bindings.iter().any(|b| b.dir_key == d.key && !b.path.trim().is_empty()));
     if !dir_ready {
         return fail_response("APP_NO_DATA_DIR");
+    }
+    let program_ready = record.manifest.programs.iter().filter(|p| p.required).all(|p| {
+        state
+            .apps
+            .resolve_app_program(&user_id, &record.app_id, &p.key)
+            .is_ok()
+    });
+    if !program_ready {
+        return fail_response("APP_NO_PROGRAM");
     }
     let tunnels: Vec<Value> = record
         .manifest
@@ -852,6 +980,21 @@ pub async fn admin_apps_list(http_req: HttpRequest, state: web::Data<AppState>) 
                 "clientName": record.meta.client_name,
                 "submittedAt": format_time(if record.meta.submitted_at.is_empty() { None } else { Some(record.meta.submitted_at.clone()) }),
                 "dirs": record.manifest.dirs.iter().map(|d| json!({ "key": d.key, "purpose": d.name })).collect::<Vec<_>>(),
+                "permissions": {
+                    "notify": record.manifest.permissions.notify,
+                    "udp": record.manifest.permissions.udp,
+                    "process": record.manifest.permissions.process,
+                },
+                "pendingPermissions": record.pending.as_ref().map(|(_, m)| json!({
+                    "notify": m.permissions.notify,
+                    "udp": m.permissions.udp,
+                    "process": m.permissions.process,
+                })),
+                "devPermissions": dev_package.as_ref().map(|p| json!({
+                    "notify": p.record.manifest.permissions.notify,
+                    "udp": p.record.manifest.permissions.udp,
+                    "process": p.record.manifest.permissions.process,
+                })),
                 "tunnels": record.manifest.tunnels.iter().map(|t| json!({ "name": t.name, "type": t.r#type, "online": state.apps.tunnels.is_online(&record.app_id, &t.name) })).collect::<Vec<_>>(),
                 "channelOnline": tunnel_online(&state, &record.app_id),
                 "accent": accent_of(&record.app_id),
@@ -964,6 +1107,7 @@ pub async fn admin_unpublish(
         return crate::handlers::response::internal_error_response("/api/ai/apps/admin/unpublish", &e);
     }
     state.apps.rooms.drop_app(&body.id);
+    state.apps.processes.stop_app(&body.id);
     let users = match state.ai.models.pref_model.list_by_app_users(&body.id) {
         Ok(users) => users,
         Err(_) => Vec::new(),
@@ -984,12 +1128,16 @@ pub async fn admin_delete(
         Ok(id) => id,
         Err(resp) => return resp,
     };
+    if registry::is_builtin_id(&body.id) {
+        return fail_response("BUILTIN_APP_PROTECTED");
+    }
     if let Some(dir) = registry::app_dir_of(&body.id) {
         if dir.starts_with(registry::builtin_root()) {
             return fail_response("BUILTIN_APP_PROTECTED");
         }
         state.apps.rooms.drop_app(&body.id);
         state.apps.tunnels.drop_app(&body.id);
+        state.apps.processes.stop_app(&body.id);
         let users = state.ai.models.pref_model.list_by_app_users(&body.id).unwrap_or_default();
         for user_id in &users {
             state.apps.stop_background(&body.id, user_id);
@@ -1002,6 +1150,7 @@ pub async fn admin_delete(
     }
     let _ = state.ai.models.app_state_model.delete(&body.id);
     let _ = state.ai.models.binding_model.delete_by_app(&body.id);
+    let _ = state.ai.models.program_binding_model.delete_by_app(&body.id);
     if let Some(dev) = state.ai.models.dev_session_model.get(&body.id).ok().flatten() {
         let bindings = state.ai.models.dev_binding_model.list(&dev.owner_user_id, &body.id).unwrap_or_default();
         crate::handlers::apps::remove_dev_sandbox(&state, &dev.owner_user_id, &body.id, &bindings);
@@ -1027,6 +1176,9 @@ pub async fn admin_accept_update(
         Some(r) => r,
         None => return fail_response("APP_NOT_FOUND"),
     };
+    if record.is_builtin() {
+        return fail_response("BUILTIN_APP_PROTECTED");
+    }
     let pending_dir = record.pending_dir();
     if !pending_dir.is_dir() {
         return fail_response("UPDATE_NOT_FOUND");
@@ -1133,6 +1285,9 @@ pub async fn admin_export(
                 Some(r) => r,
                 None => return fail_response("APP_NOT_FOUND"),
             };
+            if record.is_builtin() {
+                return fail_response("BUILTIN_APP_PROTECTED");
+            }
             let mut meta = record.meta.clone();
             meta.app_id = record.app_id.clone();
             let _ = registry::write_meta(&record.dir, &meta);
@@ -1378,7 +1533,7 @@ fn inspect_package_roots(roots: &[PathBuf]) -> Result<Vec<Value>, String> {
             None => continue,
         };
         let exists = registry::load(&app_id).is_some();
-        let builtin = registry::BUILTIN_IDS.contains(&app_id.as_str());
+        let builtin = registry::is_builtin_id(&app_id);
         apps.push(json!({
             "id": app_id,
             "name": manifest.name,
@@ -1554,7 +1709,7 @@ pub async fn admin_restore_apps(
         let mut restored = Vec::new();
         let mut pending = Vec::new();
         for id in ids {
-            if registry::BUILTIN_IDS.contains(&id.as_str()) {
+            if registry::is_builtin_id(&id) {
                 return Err("BUILTIN_APP_PROTECTED".to_string());
             }
             let package_root = by_id.get(&id).ok_or_else(|| "APP_NOT_FOUND".to_string())?;
@@ -1739,6 +1894,45 @@ pub async fn notices_list(
         .collect();
     let unread = state.ai.models.notice_model.count(&user_id, true).unwrap_or(0);
     ok(json!({ "items": items, "unread": unread }))
+}
+
+pub async fn notices_stream(http_req: HttpRequest, state: web::Data<AppState>) -> HttpResponse {
+    let user_id = match get_current_user_id(&http_req, &state) {
+        Ok(id) => id,
+        Err(_) => return HttpResponse::NoContent().finish(),
+    };
+    let mut rx = state.ai.notify.subscribe();
+    let stream = async_stream::stream! {
+        yield Ok::<web::Bytes, actix_web::Error>(web::Bytes::from_static(b"retry: 5000\n\n"));
+        let mut heartbeat = tokio::time::interval(Duration::from_secs(20));
+        heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                result = rx.recv() => {
+                    match result {
+                        Ok(event) => {
+                            if event.user_id == user_id {
+                                let data = serde_json::to_string(&event.payload).unwrap_or_else(|_| "{}".to_string());
+                                yield Ok(web::Bytes::from(format!("event: notice\ndata: {}\n\n", data)));
+                            }
+                        }
+                        Err(broadcast::error::RecvError::Lagged(_)) => {
+                            yield Ok(web::Bytes::from_static(b"event: resync\ndata: {}\n\n"));
+                        }
+                        Err(broadcast::error::RecvError::Closed) => break,
+                    }
+                }
+                _ = heartbeat.tick() => {
+                    yield Ok(web::Bytes::from_static(b": keep-alive\n\n"));
+                }
+            }
+        }
+    };
+    HttpResponse::Ok()
+        .content_type("text/event-stream")
+        .insert_header(("Cache-Control", "no-cache"))
+        .insert_header(("X-Accel-Buffering", "no"))
+        .streaming(stream)
 }
 
 pub async fn notices_unread(http_req: HttpRequest, state: web::Data<AppState>) -> HttpResponse {

@@ -47,6 +47,10 @@ pub fn configure(app: &mut web::ServiceConfig, app_state: web::Data<AppState>) {
             web::post().to(handlers::browse_folders),
         )
         .route(
+            "/api/system/browse_local",
+            web::post().to(handlers::browse_local),
+        )
+        .route(
             "/api/system/get_settings",
             web::post().to(handlers::get_settings),
         )
@@ -59,12 +63,20 @@ pub fn configure(app: &mut web::ServiceConfig, app_state: web::Data<AppState>) {
             web::post().to(handlers::upload_system_logo),
         )
         .route(
+            "/api/system/upload_favicon",
+            web::post().to(handlers::upload_system_favicon),
+        )
+        .route(
             "/api/system/delete_logo",
             web::post().to(handlers::delete_system_logo),
         )
         .route(
             "/api/system/logo",
             web::get().to(handlers::get_system_logo),
+        )
+        .route(
+            "/api/system/favicon",
+            web::get().to(handlers::get_system_favicon),
         )
         .route("/api/auth/login", web::post().to(handlers::login))
         .route("/api/auth/logout", web::post().to(handlers::logout))
@@ -280,6 +292,7 @@ pub fn configure(app: &mut web::ServiceConfig, app_state: web::Data<AppState>) {
         .route("/api/ai/logs/list", web::post().to(handlers::ai::logs_list))
         .route("/api/ai/logs/clear", web::post().to(handlers::ai::logs_clear))
         .route("/api/ai/notices/list", web::post().to(handlers::ai::notices_list))
+        .route("/api/ai/notices/stream", web::get().to(handlers::ai::notices_stream))
         .route("/api/ai/notices/unread", web::post().to(handlers::ai::notices_unread))
         .route("/api/ai/notices/read", web::post().to(handlers::ai::notices_read))
         .route("/api/ai/notices/read_all", web::post().to(handlers::ai::notices_read_all))

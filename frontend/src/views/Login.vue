@@ -3,10 +3,7 @@
     <div class="login-card">
       <div class="login-header">
         <div class="logo">
-          <img v-if="userStore.systemLogoUrl" :src="userStore.systemLogoUrl" class="logo-image" alt="Logo" />
-          <svg v-else width="40" height="40" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
-            <path d="M3 7V17C3 18.1046 3.89543 19 5 19H19C20.1046 19 21 18.1046 21 17V9C21 7.89543 20.1046 7 19 7H13L11 5H5C3.89543 5 3 5.89543 3 7Z" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-          </svg>
+          <BrandLogo :src="userStore.systemLogoUrl" :size="56" />
         </div>
         <h1>{{ userStore.systemName }}</h1>
       </div>
@@ -50,6 +47,7 @@ import { useI18n } from 'vue-i18n'
 import { ElMessage } from '@/utils/message'
 import { type FormInstance, type FormRules } from 'element-plus'
 import { login, getSystemInfo } from '@/api'
+import BrandLogo from '@/components/BrandLogo.vue'
 import { useUserStore } from '@/stores/user'
 
 const { t } = useI18n()
@@ -127,22 +125,15 @@ const handleLogin = async () => {
 }
 
 .logo {
-  width: 56px;
-  height: 56px;
+  width: 64px;
+  height: 64px;
   margin: 0 auto 12px;
-  background: rgba(255, 255, 255, 0.2);
-  border-radius: 12px;
+  background: #ffffff;
+  border-radius: 14px;
   display: flex;
   align-items: center;
   justify-content: center;
-  color: #ffffff;
-}
-
-.logo-image {
-  width: 56px;
-  height: 56px;
-  object-fit: contain;
-  border-radius: 12px;
+  box-shadow: 0 6px 18px rgba(2, 132, 199, 0.22);
 }
 
 .login-header h1 {

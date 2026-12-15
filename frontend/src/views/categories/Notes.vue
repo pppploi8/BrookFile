@@ -262,6 +262,7 @@
     <div v-if="contextMenu.visible" class="context-menu-overlay" @click="hideContextMenu" @contextmenu.prevent="hideContextMenu"></div>
     <div
       v-if="contextMenu.visible"
+      ref="contextMenuRef"
       class="context-menu"
       :style="{ left: contextMenu.x + 'px', top: contextMenu.y + 'px' }"
       @click.stop
@@ -681,6 +682,7 @@ const mobileFolderLabel = computed(() => {
 
 const currentNotebook = ref<NotebookItem | null>(null)
 const treeRef = ref<InstanceType<typeof ElTree>>()
+const contextMenuRef = ref<HTMLElement | null>(null)
 
 const unlockDialogVisible = ref(false)
 const unlockPassword = ref('')
@@ -940,6 +942,54 @@ function reloadNotebookNode(nbId: string) {
     node.loaded = false
     node.expand()
   }
+}
+
+function selectTreeNodeWhenReady(nodeId: string, tries = 30) {
+  const attempt = () => {
+    const tree = treeRef.value
+    if (tree?.store.nodesMap[nodeId]) {
+      tree.setCurrentKey(nodeId)
+      return
+    }
+    if (tries > 0) {
+      tries -= 1
+      setTimeout(attempt, 100)
+    }
+  }
+  nextTick(attempt)
+}
+
+function addCreatedNoteNode(nbId: string, parentPath: string, notePath: string, label: string) {
+  const nodeId = `note-${nbId}-${notePath}`
+  const tree = treeRef.value
+  if (!tree) return
+  if (tree.store.nodesMap[nodeId]) {
+    tree.setCurrentKey(nodeId)
+    return
+  }
+  const parentNode = tree.store.nodesMap[parentPath ? `folder-${nbId}-${parentPath}` : nbId]
+  if (!parentNode || !parentNode.loaded) {
+    if (parentNode) parentNode.expand()
+    else reloadNotebookNode(nbId)
+    selectTreeNodeWhenReady(nodeId)
+    return
+  }
+  const newNode: TreeNodeData = {
+    id: nodeId,
+    label,
+    isNote: true,
+    notebookId: nbId,
+    path: notePath,
+    isLeaf: true,
+  }
+  const before = (parentNode.childNodes || []).find((n: any) => {
+    const child = n.data || {}
+    return !!child.isNote && (child.label || '').localeCompare(label) > 0
+  })
+  if (before) tree.insertBefore(newNode, before.data)
+  else tree.append(newNode, parentNode.data)
+  if (!parentNode.expanded) parentNode.expand()
+  nextTick(() => tree.setCurrentKey(nodeId))
 }
 
 function removeTreeNode(nodeId: string) {
@@ -1214,7 +1264,7 @@ async function handleNodeClick(data: TreeNodeData) {
   }
 }
 
-function handleNodeContextMenu(event: MouseEvent, data: TreeNodeData) {
+async function handleNodeContextMenu(event: MouseEvent, data: TreeNodeData) {
   event.preventDefault()
   contextMenu.x = event.clientX
   contextMenu.y = event.clientY
@@ -1227,6 +1277,15 @@ function handleNodeContextMenu(event: MouseEvent, data: TreeNodeData) {
   contextMenu.path = data.path || ''
   contextMenu.label = data.label || ''
   contextMenu.visible = true
+
+  await nextTick()
+  const menu = contextMenuRef.value
+  if (!menu) return
+  const margin = 8
+  const maxX = Math.max(margin, window.innerWidth - menu.offsetWidth - margin)
+  const maxY = Math.max(margin, window.innerHeight - menu.offsetHeight - margin)
+  contextMenu.x = Math.min(contextMenu.x, maxX)
+  contextMenu.y = Math.min(contextMenu.y, maxY)
 }
 
 function hideContextMenu() { contextMenu.visible = false }
@@ -1992,8 +2051,10 @@ async function submitNoteForm() {
   }
     const res = await apiSaveNote({ notebook_id: nbId, path: savePath, content: contentToSave })
   if (res.success) {
-    reloadNotebookNode(nbId)
+    await notebookStore.fetchFileTree(nbId)
     noteDialogVisible.value = false
+    currentNotebook.value = nb
+    addCreatedNoteNode(nbId, noteParentPath.value, savePath, noteFormName.value.trim())
     noteStore.openNote(nbId, savePath, encrypted, noteFormName.value.trim())
     ElMessage.success({ __key: 'notes.createNoteSuccess' })
   } else {
@@ -2120,7 +2181,7 @@ onUnmounted(() => {
 .note-panel { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .note-empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; color: var(--el-text-color-secondary); gap: 12px; }
 .context-menu-overlay { position: fixed; top: 0; left: 0; right: 0; bottom: 0; z-index: 1999; }
-.context-menu { position: fixed; z-index: 2000; background: var(--el-bg-color-overlay); border: 1px solid var(--el-border-color-light); border-radius: 4px; padding: 4px 0; box-shadow: var(--el-box-shadow-light); }
+.context-menu { position: fixed; z-index: 2000; background: var(--el-bg-color-overlay); border: 1px solid var(--el-border-color-light); border-radius: 4px; padding: 4px 0; box-shadow: var(--el-box-shadow-light); max-height: calc(100vh - 16px); overflow-y: auto; }
 .context-menu-item { display: flex; align-items: center; gap: 8px; padding: 8px 16px; cursor: pointer; font-size: 14px; color: var(--el-text-color-regular); white-space: nowrap; }
 .context-menu-item:hover { background: var(--el-fill-color-light); color: var(--el-color-primary); }
 .context-menu-danger:hover { background: var(--el-color-danger-light-9); color: var(--el-color-danger); }

@@ -189,13 +189,38 @@ def test_skill_cli(session, root_path):
     run_cli('delete', '/docs/sub/b.txt', '/docs/big.bin')
 
     print('--- CLI 记忆 ---')
-    run_cli('memory', 'write', '--title', '偏好', '--content', '喜欢简洁', '--tags', 'style')
+    memory_file = os.path.join(cli_home, 'memory-content.txt')
+
+    def write_memory_file(text):
+        with open(memory_file, 'w', encoding='utf-8', newline='') as fh:
+            fh.write(text)
+
+    write_memory_file('喜欢简洁')
+    run_cli('memory', 'write', '--title', '偏好', '--file', memory_file, '--tags', 'style')
     assert '偏好' in run_cli('memory', 'list').stdout
     assert '喜欢简洁' in run_cli('memory', 'read', '--title', '偏好').stdout
-    run_cli('memory', 'edit', '--title', '偏好', '--content', '更喜欢简洁')
-    assert '更喜欢简洁' in run_cli('memory', 'read', '--title', '偏好').stdout
-    assert '偏好' in run_cli('memory', 'search', '--keyword', '简洁').stdout
+
+    tricky = '第一行 type:"支出" \\ 结尾\n第二行 emoji 😀\n第三行 "引号"'
+    write_memory_file(tricky)
+    edit_out = run_cli('memory', 'edit', '--title', '偏好', '--file', memory_file).stdout
+    assert '字符' in edit_out, edit_out
+    assert tricky in run_cli('memory', 'read', '--title', '偏好').stdout
+    assert '偏好' in run_cli('memory', 'search', '--keyword', '支出').stdout
+
+    rejected = run_cli('memory', 'write', '--title', '旧接口', '--content', '不应写入', check=False)
+    assert rejected.returncode != 0 and '--file' in rejected.stderr, rejected.stderr
+    extra = run_cli('memory', 'write', '--title', '多余参数', '--file', memory_file, '残片', check=False)
+    assert extra.returncode != 0 and 'unrecognized arguments' in extra.stderr, extra.stderr
+
+    write_memory_file('保留内容')
+    run_cli('memory', 'write', '--title', '长度校验', '--file', memory_file)
+    write_memory_file('字' * 10001)
+    too_long = run_cli('memory', 'edit', '--title', '长度校验', '--file', memory_file, check=False)
+    assert too_long.returncode != 0 and '内容过长' in too_long.stderr, too_long.stderr
+    assert '保留内容' in run_cli('memory', 'read', '--title', '长度校验').stdout
+
     run_cli('memory', 'delete', '--title', '偏好')
+    run_cli('memory', 'delete', '--title', '长度校验')
     assert '偏好' not in run_cli('memory', 'list').stdout
 
     print('--- CLI 通知 / 文档 ---')

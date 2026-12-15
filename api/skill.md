@@ -42,13 +42,13 @@
 | 接口 | 请求 | 说明 |
 | --- | --- | --- |
 | `/api/skill/memory/list` | `{}` | 返回 `{ items:[{ title, updated_at }] }`；主索引文件只存标题 |
-| `/api/skill/memory/read` | `{ title }` | 返回 `{ title, content, updated_at }` |
-| `/api/skill/memory/write` | `{ title, content, tags? }` | 新建一条；标题唯一，重复返回 `MEMORY_TITLE_EXISTS`；满 50 条返回 `MEMORY_LIMIT_EXCEEDED` |
-| `/api/skill/memory/edit` | `{ title, content, tags? }` | 按标题覆盖内容；不存在返回 `MEMORY_NOT_FOUND` |
+| `/api/skill/memory/read` | `{ title }` | 返回 `{ title, content, chars, limit, over_limit, updated_at }`；内容完整返回，不截断 |
+| `/api/skill/memory/write` | `{ title, content, tags? }` | 新建一条；标题唯一，重复返回 `MEMORY_TITLE_EXISTS`；满 50 条返回 `MEMORY_LIMIT_EXCEEDED`；正文超过 10000 字符返回 `MEMORY_CONTENT_TOO_LARGE` 且不写入 |
+| `/api/skill/memory/edit` | `{ title, content, tags? }` | 按标题覆盖内容；不存在返回 `MEMORY_NOT_FOUND`；正文超过 10000 字符返回 `MEMORY_CONTENT_TOO_LARGE` 且不写入 |
 | `/api/skill/memory/delete` | `{ title }` | 按标题删除；不存在返回 `MEMORY_NOT_FOUND` |
 | `/api/skill/memory/search` | `{ keyword }` | 标题与内容搜索，返回标题与摘要 |
 
-记忆目录未配置返回 `MEMORY_NOT_CONFIGURED`。记忆内容按纯文本处理，每条一个文件，`index.json` 只存标题与文件名；写入后可通过普通文件接口查看与备份。
+记忆目录未配置返回 `MEMORY_NOT_CONFIGURED`。记忆内容按纯文本处理，每条一个文件，`index.json` 只存标题与文件名；写入后可通过普通文件接口查看与备份。单条正文最多 10000 字符；写入和编辑使用临时文件原子替换，不会留下半截内容。CLI 写记忆必须用 `--file` 上传本地 UTF-8 文件，不接受 `--content`。
 
 ## 通知
 

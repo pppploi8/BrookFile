@@ -33,6 +33,11 @@ def bind_many(page, app_id, bindings):
     assert data.get('success'), (app_id, data)
 
 
+def enable(page, app_id):
+    data = post_json(page, '/api/ai/apps/enable', {'id': app_id, 'enabled': True})
+    assert data.get('success'), (app_id, data)
+
+
 def app_call(page, app_id, method, payload=None):
     data = post_json(page, f'/api/apps/{app_id}/{method}', payload or {})
     assert data.get('success'), (app_id, method, data)
@@ -166,30 +171,19 @@ def test_builtin_apps_ui(page, agent, root_path, workdir):
     page.goto(FRONTEND_URL + '/apps')
     page.locator('.app-card').filter(has_text='云笔记').wait_for(timeout=20000)
     card = page.locator('.app-card').filter(has_text='云笔记')
-    assert card.locator('.tag').filter(has_text='待设置数据目录').count() == 1
-    card.locator('.el-button').filter(has_text='设置数据目录').click()
-    drawer = page.get_by_role('dialog', name='设置数据目录')
+    assert 'off' in (card.get_attribute('class') or '').split(), '内置应用首次出现应默认停用'
+    assert card.locator('.tag').filter(has_text='待设置').count() == 1
+    card.locator('.el-button').filter(has_text='设置').click()
+    drawer = page.get_by_role('dialog', name='设置')
     drawer.wait_for(timeout=10000)
-    assert card.locator('.tag').filter(has_text='数据目录已设置').count() == 0, '未绑定目录时不能显示已设置'
+    assert card.locator('.tag').filter(has_text='设置已完成').count() == 0, '未绑定目录时不能显示已设置'
     drawer.locator('.el-button').filter(has_text='取消').click()
     page.wait_for_timeout(500)
     assert '/apps' in page.url
     card.click()
-    drawer.wait_for(timeout=10000)
-    assert '/apps' in page.url, '未设置目录时点击卡片不能进入应用'
-    drawer.locator('.el-button').filter(has_text='取消').click()
     page.wait_for_timeout(500)
-
-    page.goto(FRONTEND_URL + '/files')
-    page.wait_for_timeout(1000)
-    page.locator('.sidebar .nav-item').filter(has_text='电子书').click()
-    page.wait_for_selector('.runner-full', timeout=20000)
-    assert '/files' in page.url, '全屏轻应用应以覆盖层打开，不能切换当前路由'
-    assert page.locator('.runner-toolbar .toolbar-left .el-button').filter(has_text='关闭').count() == 1
-    page.locator('.runner-toolbar .toolbar-left .el-button').filter(has_text='关闭').click()
-    page.wait_for_timeout(1000)
-    assert '/files' in page.url, '关闭全屏轻应用后应回到进入前的位置'
-    assert page.locator('.runner-full').count() == 0
+    assert page.get_by_role('dialog', name='设置').count() == 0, '停用状态下点击卡片不应进入应用'
+    assert '/apps' in page.url
 
     for name in ('notes', 'vault', 'library/books', 'schedule'):
         os.makedirs(os.path.join(root_path, name), exist_ok=True)
@@ -201,6 +195,19 @@ def test_builtin_apps_ui(page, agent, root_path, workdir):
         {'dir_key': 'library', 'path': 'library'},
         {'dir_key': 'books', 'path': 'library/books'},
     ])
+    for app_id in ('notes', 'passwords', 'ebooks', 'schedule'):
+        enable(page, app_id)
+
+    page.goto(FRONTEND_URL + '/files')
+    page.wait_for_timeout(1000)
+    page.locator('.sidebar .nav-item').filter(has_text='电子书').click()
+    page.wait_for_selector('.runner-full', timeout=20000)
+    assert '/files' in page.url, '全屏轻应用应以覆盖层打开，不能切换当前路由'
+    assert page.locator('.runner-toolbar .toolbar-left .el-button').filter(has_text='关闭').count() == 1
+    page.locator('.runner-toolbar .toolbar-left .el-button').filter(has_text='关闭').click()
+    page.wait_for_timeout(1000)
+    assert '/files' in page.url, '关闭全屏轻应用后应回到进入前的位置'
+    assert page.locator('.runner-full').count() == 0
 
     app_call(page, 'notes', 'notebookCreate', {'path': 'test', 'name': '测试笔记', 'description': '', 'encrypted': False})
     app_call(page, 'notes', 'noteSave', {'notebookId': 'test', 'path': 'hello.md', 'content': '# 你好\n\n这是独立云笔记应用的自测。'})
@@ -271,6 +278,7 @@ def test_builtin_apps_ui(page, agent, root_path, workdir):
     page.set_viewport_size({'width': 390, 'height': 844})
     page.goto(FRONTEND_URL + '/apps/ebooks/full')
     page.wait_for_selector('.runner-toolbar', timeout=20000)
+    page.locator('.runner-toolbar .toolbar-title').filter(has_text='电子书').wait_for(timeout=10000)
     assert page.locator('.runner-toolbar .toolbar-title').count() == 1, '移动端全屏标题栏应显示标题文字'
     assert page.locator('.runner-toolbar .toolbar-title').inner_text().strip() == '电子书'
     assert page.locator('.runner-toolbar .toolbar-label').count() == 0, '移动端全屏标题栏按钮不应显示文字'
@@ -298,6 +306,11 @@ def test_builtin_apps_ui(page, agent, root_path, workdir):
         last_cell.click()
         page.wait_for_timeout(300)
         assert frame.locator('.day-cell.selected').count() == 1, (label, '滚动到底部后日期格应可点击')
+        frame.locator('.new-event-button').click()
+        frame.locator('.event-dialog').wait_for(timeout=10000)
+        time_box = frame.locator('.time-control').bounding_box()
+        assert time_box and time_box['height'] > 0, (label, '编辑日程应显示具体时间输入框', time_box)
+        frame.locator('.event-dialog .icon-button').click()
         body.evaluate("el => el.scrollTop = el.scrollHeight")
         page.wait_for_timeout(200)
         visible_bottom = body.evaluate("el => el.getBoundingClientRect().bottom")

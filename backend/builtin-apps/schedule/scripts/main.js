@@ -45,16 +45,23 @@ function parseDateOnly(value) {
 }
 
 function parseDateTime(value) {
-  const match = /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2}))?$/.exec(String(value || '').trim());
+  const match = /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2})(?::(\d{2}))?(Z|[+-]\d{2}:?\d{2})?)?$/.exec(String(value || '').trim());
   if (!match) return null;
-  const date = new Date(
-    Number(match[1]),
-    Number(match[2]) - 1,
-    Number(match[3]),
-    Number(match[4] || 0),
-    Number(match[5] || 0)
-  );
-  return Number.isNaN(date.getTime()) ? null : date;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4] || 0);
+  const minute = Number(match[5] || 0);
+  const second = Number(match[6] || 0);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  if (hour > 23 || minute > 59 || second > 59) return null;
+  const calendarDate = new Date(year, month - 1, day);
+  if (calendarDate.getFullYear() !== year || calendarDate.getMonth() !== month - 1 || calendarDate.getDate() !== day) return null;
+  const date = match[7]
+    ? new Date(year + '-' + pad(month) + '-' + pad(day) + 'T' + pad(hour) + ':' + pad(minute) + ':' + pad(second) + match[7])
+    : new Date(year, month - 1, day, hour, minute, second);
+  if (Number.isNaN(date.getTime())) return null;
+  return date;
 }
 
 function addDays(date, days) {
@@ -123,18 +130,19 @@ function normalizeClock(value) {
 }
 
 function normalizeEvent(payload, existing) {
-  const allDay = !!payload.all_day;
-  const title = String(payload.title || '').trim().slice(0, 200);
+  const source = existing ? Object.assign({}, rawEvent(existing), payload) : (payload || {});
+  const allDay = !!source.all_day;
+  const title = String(source.title || '').trim().slice(0, 200);
   if (!title) fail('请输入日程主题', 'INVALID_TITLE');
 
-  let start = parseDateTime(payload.start);
+  let start = parseDateTime(source.start);
   if (!start) fail('开始时间无效', 'INVALID_START');
   if (allDay) start = new Date(start.getFullYear(), start.getMonth(), start.getDate());
 
-  const repeat = String(payload.repeat || 'none');
+  const repeat = String(source.repeat || 'none');
   if (REPEATS.indexOf(repeat) < 0) fail('重复规则无效', 'INVALID_REPEAT');
 
-  let reminder = Number(payload.reminder);
+  let reminder = Number(source.reminder);
   let reminderDay = 0;
   let reminderTime = '';
   if (allDay) {
@@ -142,8 +150,8 @@ function normalizeEvent(payload, existing) {
       reminder = -1;
       reminderTime = '09:00';
     } else {
-      reminderDay = Number(payload.reminder_day) === -1 || reminder === 1440 ? -1 : 0;
-      reminderTime = normalizeClock(payload.reminder_time);
+      reminderDay = Number(source.reminder_day) === -1 || reminder === 1440 ? -1 : 0;
+      reminderTime = normalizeClock(source.reminder_time);
       reminder = 0;
     }
   } else {
@@ -152,11 +160,11 @@ function normalizeEvent(payload, existing) {
     if (REMINDER_TIMED.indexOf(reminder) < 0) reminder = 15;
   }
 
-  let duration = allDay ? 1440 : (Number(payload.duration) || 60);
+  let duration = allDay ? 1440 : (Number(source.duration) || 60);
   duration = Math.floor(clamp(duration, 1, 1440));
 
   return {
-    id: String(payload.id || (existing && existing.id) || '').trim(),
+    id: String(source.id || (existing && existing.id) || '').trim(),
     title: title,
     start_at: formatDateTime(start),
     duration_minutes: duration,
@@ -165,8 +173,8 @@ function normalizeEvent(payload, existing) {
     reminder_minutes: reminder,
     reminder_day: reminderDay,
     reminder_time: reminderTime,
-    location: String(payload.location || '').trim().slice(0, 200),
-    description: String(payload.description || '').trim().slice(0, 1000)
+    location: String(source.location || '').trim().slice(0, 200),
+    description: String(source.description || '').trim().slice(0, 1000)
   };
 }
 
@@ -508,6 +516,7 @@ export async function eventSave(payload) {
   if (requestedId) {
     const rows = (await db.query('SELECT * FROM events WHERE id = ?', [requestedId])).rows || [];
     existing = rows[0] || null;
+    if (!existing) fail('日程不存在', 'NOT_FOUND');
   }
   const event = normalizeEvent(payload, existing);
   if (!event.id) {

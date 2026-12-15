@@ -223,6 +223,7 @@ def test_ai_open(session, root_path):
     skill(token, '/api/skill/memory/write', {'title': '偏好', 'content': '喜欢简洁', 'tags': ['style']})
     mem = skill(token, '/api/skill/memory/read', {'title': '偏好'})
     assert mem['content'] == '喜欢简洁', mem
+    assert mem['chars'] == 4 and mem['limit'] == 10000 and mem['over_limit'] is False, mem
     listed = skill(token, '/api/skill/memory/list')
     assert any(item['title'] == '偏好' for item in listed['items'])
     resp = session.post(f'{BASE_URL}/api/skill/memory/write', json={'title': '偏好', 'content': '重复'},
@@ -231,6 +232,18 @@ def test_ai_open(session, root_path):
     skill(token, '/api/skill/memory/edit', {'title': '偏好', 'content': '更喜欢简洁'})
     assert skill(token, '/api/skill/memory/read', {'title': '偏好'})['content'] == '更喜欢简洁'
     assert skill(token, '/api/skill/memory/search', {'keyword': '简洁'})['items']
+
+    too_long = '字' * 10001
+    resp = session.post(f'{BASE_URL}/api/skill/memory/edit', json={'title': '偏好', 'content': too_long},
+                        headers={'Authorization': 'Bearer ' + token})
+    body = resp.json()
+    assert body.get('fail_code') == 'MEMORY_CONTENT_TOO_LARGE', body
+    assert '10000' in body.get('detail', ''), body
+    assert skill(token, '/api/skill/memory/read', {'title': '偏好'})['content'] == '更喜欢简洁'
+    resp = session.post(f'{BASE_URL}/api/skill/memory/write', json={'title': '超长记忆', 'content': too_long},
+                        headers={'Authorization': 'Bearer ' + token})
+    assert resp.json().get('fail_code') == 'MEMORY_CONTENT_TOO_LARGE', resp.text
+    assert not any(item['title'] == '超长记忆' for item in skill(token, '/api/skill/memory/list')['items'])
 
     print('--- 通知与活动 ---')
     skill(token, '/api/skill/notify', {'title': '任务完成', 'body': '测试消息', 'level': 'info'})

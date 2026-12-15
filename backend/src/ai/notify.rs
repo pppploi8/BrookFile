@@ -3,6 +3,7 @@ use serde::Serialize;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
+use tokio::sync::broadcast;
 
 pub const RECENT_LIMIT: usize = 10;
 pub const RATE_LIMIT_PER_MINUTE: usize = 10;
@@ -15,10 +16,17 @@ pub struct MailSendRecord {
     pub status: String,
 }
 
+#[derive(Clone)]
+pub struct NoticeEvent {
+    pub user_id: String,
+    pub payload: serde_json::Value,
+}
+
 pub struct NotifyService {
     models: Arc<AiModels>,
     recent: Arc<Mutex<VecDeque<MailSendRecord>>>,
     rates: Arc<Mutex<HashMap<String, VecDeque<Instant>>>>,
+    events: broadcast::Sender<NoticeEvent>,
 }
 
 pub struct NotifyInput<'a> {
@@ -42,11 +50,17 @@ fn new_record(subject: &str, status: &str) -> MailSendRecord {
 
 impl NotifyService {
     pub fn new(models: Arc<AiModels>) -> Self {
+        let (events, _) = broadcast::channel(256);
         NotifyService {
             models,
             recent: Arc::new(Mutex::new(VecDeque::new())),
             rates: Arc::new(Mutex::new(HashMap::new())),
+            events,
         }
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<NoticeEvent> {
+        self.events.subscribe()
     }
 
     pub fn install_global(service: &Arc<NotifyService>) {
@@ -87,6 +101,21 @@ impl NotifyService {
             input.body,
             input.link,
         )?;
+        let now = chrono::Local::now();
+        let _ = self.events.send(NoticeEvent {
+            user_id: input.user_id.to_string(),
+            payload: serde_json::json!({
+                "id": id,
+                "client": input.source_name,
+                "sourceKind": input.source_kind,
+                "title": input.title,
+                "body": input.body,
+                "level": input.level,
+                "link": input.link,
+                "time": format!("今天 {}", now.format("%H:%M")),
+                "read": false,
+            }),
+        });
         self.deliver_mail(input.user_id, input.title, input.body);
         Ok(id)
     }

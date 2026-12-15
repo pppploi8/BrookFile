@@ -7,9 +7,11 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::process::{Command as ProcessCommand, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::thread;
+use std::time::{Duration, Instant};
 
 pub const BF_MODULE: &str = r#"
 const host = globalThis.__bfInvoke;
@@ -93,6 +95,17 @@ export const background = {
   cancel: (jobId) => call('background.cancel', { job_id: jobId })
 };
 export const config = { get: (key) => call('config.get', { key }) };
+export const dirs = {
+  path: (key, relative) => call('dirs.path', { key, path: relative || '' }).path
+};
+export const user = { id: () => call('user.id') };
+export const process = {
+  run: (key, args, options) => call('process.run', Object.assign({ key, args: args || [] }, options || {})),
+  start: (key, args, options) => call('process.start', Object.assign({ key, args: args || [] }, options || {})),
+  read: (options) => call('process.read', options || {}),
+  write: (id, data) => call('process.write', { id, data: String(data) }),
+  stop: (id) => call('process.stop', { id })
+};
 export const apps = {
   call: (appId, method, payload) => call('apps.call', {
     app_id: appId,
@@ -110,13 +123,14 @@ export const ws = {
   send: (id, text) => call('ws.send', { id, text }),
   close: (id) => call('ws.close', { id })
 };
+export const udp = { send: (options) => call('udp.send', options || {}) };
 export function fileRef(key, path, options) {
   return { __bfFile: Object.assign({ key, path }, options || {}) };
 }
 export function uploadRef(key, path, options) {
   return { __bfUpload: Object.assign({ key, path }, options || {}) };
 }
-export default { fs, sqlite, text, http, hash, notify, push, log, channel, background, config, ws, apps, fileRef, uploadRef };
+export default { fs, sqlite, text, http, hash, notify, push, log, channel, background, config, dirs, user, process, ws, udp, apps, fileRef, uploadRef };
 "#;
 
 const JS_HELPERS: &str = r#"
@@ -184,6 +198,7 @@ pub struct ExecCtx {
     pub source: String,
     pub source_name: Option<String>,
     pub notify_allowed: bool,
+    pub udp_allowed: bool,
     pub sqlite: Mutex<HashMap<String, rusqlite::Connection>>,
     pub dev: bool,
     pub imports: Vec<String>,
@@ -259,6 +274,65 @@ fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+fn parse_process_args(value: Option<&Json>) -> Result<Vec<String>, HostError> {
+    let items = match value {
+        None | Some(Json::Null) => return Ok(Vec::new()),
+        Some(Json::Array(items)) => items,
+        Some(_) => return Err(HostError::new("E_PARAM", "args 必须是字符串数组")),
+    };
+    if items.len() > 64 {
+        return Err(HostError::new("E_PARAM", "args 最多 64 项"));
+    }
+    let mut args = Vec::with_capacity(items.len());
+    let mut total = 0usize;
+    for item in items {
+        let text = item
+            .as_str()
+            .ok_or_else(|| HostError::new("E_PARAM", "args 只能包含字符串"))?;
+        if text.contains('\0') {
+            return Err(HostError::new("E_PARAM", "args 含非法字符"));
+        }
+        total = total.saturating_add(text.len());
+        if total > 8192 {
+            return Err(HostError::new("E_PARAM", "args 总长度超过 8192"));
+        }
+        args.push(text.to_string());
+    }
+    Ok(args)
+}
+
+fn path_is_under(path: &Path, root: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        let path = path.to_string_lossy().to_lowercase();
+        let root = root.to_string_lossy().to_lowercase();
+        let prefix = format!("{}\\", root.trim_end_matches('\\'));
+        path == root || path.starts_with(&prefix)
+    }
+    #[cfg(not(windows))]
+    {
+        path == root || path.starts_with(root)
+    }
+}
+
+fn read_capped(mut reader: impl Read, cap: usize) -> String {
+    let mut output = Vec::new();
+    let mut buffer = [0u8; 8192];
+    loop {
+        match reader.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(read) => {
+                if output.len() < cap {
+                    let take = read.min(cap - output.len());
+                    output.extend_from_slice(&buffer[..take]);
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    String::from_utf8_lossy(&output).to_string()
+}
+
 impl ExecCtx {
     fn record_activity(&self, action: &str, path: Option<&str>) {
         let _ = self.hub.models.activity_model.insert(
@@ -324,6 +398,7 @@ impl ExecCtx {
             "text.tokenize" => self.op_text_tokenize(payload),
             "hash.file" => self.op_hash_file(payload),
             "http.request" => self.op_http(payload),
+            "udp.send" => self.op_udp(payload),
             "notify.send" => self.op_notify(payload),
             "push.send" => self.op_push(payload),
             "log.write" => self.op_log(payload),
@@ -339,6 +414,13 @@ impl ExecCtx {
             "ws.send" => self.op_ws_send(payload),
             "ws.close" => self.op_ws_close(payload),
             "config.get" => self.op_config_get(payload),
+            "dirs.path" => self.op_dirs_path(payload),
+            "user.id" => self.op_user_id(payload),
+            "process.run" => self.op_process_run(payload),
+            "process.start" => self.op_process_start(payload),
+            "process.read" => self.op_process_read(payload),
+            "process.write" => self.op_process_write(payload),
+            "process.stop" => self.op_process_stop(payload),
             "apps.call" => self.op_apps_call(payload),
             _ => Err(HostError::new("E_OP", format!("未定义的操作：{}", op))),
         }
@@ -473,13 +555,15 @@ impl ExecCtx {
         let (_, abs) = self.resolve(key, rel)?;
         let is_dir = abs.is_dir();
         let size = if is_dir { dir_size(&abs) } else { abs.metadata().map(|m| m.len() as i64).unwrap_or(0) };
-        let recycle = self
+        let recycle = match self
             .hub
             .models
             .user_model
             .get_recycle_bin_path(&self.user_id)
-            .ok()
-            .flatten();
+        {
+            Ok(value) => value.filter(|path| !path.trim().is_empty()),
+            Err(e) => return Err(HostError::new("E_DATA", e)),
+        };
         if let Some(rb_path) = recycle {
             let record_id = uuid::Uuid::new_v4().to_string();
             let dest = Path::new(&rb_path).join(&record_id);
@@ -497,8 +581,18 @@ impl ExecCtx {
             } else {
                 let _ = std::fs::remove_file(&abs);
             }
+            let binding_rel = self
+                .hub
+                .binding_paths(&self.user_id, &self.app_id)
+                .get(key)
+                .map(|(path, _)| path.trim_matches('/').to_string())
+                .unwrap_or_default();
+            let original = if binding_rel.is_empty() {
+                normalized
+            } else {
+                format!("{}/{}", binding_rel, normalized)
+            };
             let model = crate::models::RecycleBinModel::new(&self.hub.models.pool);
-            let original = normalized;
             model
                 .insert(&record_id, &self.user_id, &original, &name, is_dir, size)
                 .map_err(|e| HostError::new("E_IO", e))?;
@@ -670,32 +764,55 @@ impl ExecCtx {
             .timeout(Duration::from_secs(15))
             .build()
             .map_err(|e| HostError::new("E_HTTP", e.to_string()))?;
-        let mut request = match method.as_str() {
-            "POST" => client.post(&url),
-            "PUT" => client.put(&url),
-            "DELETE" => client.delete(&url),
-            "PATCH" => client.patch(&url),
-            _ => client.get(&url),
-        };
-        if let Some(headers) = payload.get("headers").and_then(|v| v.as_object()) {
-            for (name, value) in headers {
-                if let Some(text) = value.as_str() {
-                    if let Ok(header_name) = name.parse::<reqwest::header::HeaderName>() {
-                        if let Ok(header_value) = reqwest::header::HeaderValue::from_str(text) {
-                            request = request.header(header_name, header_value);
+        let body_text = payload.get("body").map(|body| match body {
+            Json::String(s) => s.clone(),
+            other => other.to_string(),
+        });
+        let retries = payload
+            .get("retries")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0)
+            .min(20);
+        let retry_delay = payload
+            .get("retryDelayMs")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(150)
+            .clamp(10, 5000);
+        let mut attempt = 0u64;
+        let response = loop {
+            let mut request = match method.as_str() {
+                "POST" => client.post(&url),
+                "PUT" => client.put(&url),
+                "DELETE" => client.delete(&url),
+                "PATCH" => client.patch(&url),
+                _ => client.get(&url),
+            };
+            if let Some(headers) = payload.get("headers").and_then(|v| v.as_object()) {
+                for (name, value) in headers {
+                    if let Some(text) = value.as_str() {
+                        if let Ok(header_name) = name.parse::<reqwest::header::HeaderName>() {
+                            if let Ok(header_value) = reqwest::header::HeaderValue::from_str(text) {
+                                request = request.header(header_name, header_value);
+                            }
                         }
                     }
                 }
             }
-        }
-        if let Some(body) = payload.get("body") {
-            let text = match body {
-                Json::String(s) => s.clone(),
-                other => other.to_string(),
-            };
-            request = request.body(text);
-        }
-        let response = request.send().map_err(|e| HostError::new("E_HTTP", e.to_string()))?;
+            if let Some(body) = &body_text {
+                request = request.body(body.clone());
+            }
+            match request.send() {
+                Ok(response) => break response,
+                Err(e) => {
+                    if attempt < retries {
+                        attempt += 1;
+                        thread::sleep(Duration::from_millis(retry_delay));
+                        continue;
+                    }
+                    return Err(HostError::new("E_HTTP", e.to_string()));
+                }
+            }
+        };
         let status = response.status().as_u16();
         let headers: Map<String, Json> = response
             .headers()
@@ -704,6 +821,52 @@ impl ExecCtx {
             .collect();
         let body = response.text().unwrap_or_default();
         Ok(json!({ "status": status, "headers": headers, "body": body }))
+    }
+
+    fn op_udp(&self, payload: &Json) -> Result<Json, HostError> {
+        if !self.udp_allowed {
+            return Err(HostError::new("E_PERM", "应用未声明 udp 权限"));
+        }
+        let host = payload.get("host").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+        if host.is_empty() {
+            return Err(HostError::new("E_PARAM", "host 必填"));
+        }
+        let port = payload.get("port").and_then(|v| v.as_u64()).unwrap_or(0);
+        if port == 0 || port > 65535 {
+            return Err(HostError::new("E_PARAM", "port 必须在 1-65535"));
+        }
+        let data = payload.get("data").and_then(|v| v.as_str()).unwrap_or("");
+        let encoding = payload.get("encoding").and_then(|v| v.as_str()).unwrap_or("utf8");
+        let bytes: Vec<u8> = match encoding {
+            "hex" => {
+                let cleaned: String = data.chars().filter(|c| !c.is_whitespace()).collect();
+                hex::decode(&cleaned).map_err(|e| HostError::new("E_PARAM", format!("hex 解析失败：{}", e)))?
+            }
+            "base64" => {
+                use base64::Engine;
+                base64::engine::general_purpose::STANDARD
+                    .decode(data.trim())
+                    .map_err(|e| HostError::new("E_PARAM", format!("base64 解析失败：{}", e)))?
+            }
+            _ => data.as_bytes().to_vec(),
+        };
+        if bytes.len() > 4096 {
+            return Err(HostError::new("E_PARAM", "单次最多发送 4096 字节"));
+        }
+        let broadcast = payload.get("broadcast").and_then(|v| v.as_bool()).unwrap_or(false);
+        use std::net::ToSocketAddrs;
+        let target = (host.as_str(), port as u16)
+            .to_socket_addrs()
+            .map_err(|e| HostError::new("E_UDP", e.to_string()))?
+            .find(|addr| addr.is_ipv4())
+            .ok_or_else(|| HostError::new("E_UDP", "未解析到 IPv4 地址"))?;
+        let socket = std::net::UdpSocket::bind("0.0.0.0:0")
+            .map_err(|e| HostError::new("E_UDP", e.to_string()))?;
+        if broadcast {
+            socket.set_broadcast(true).map_err(|e| HostError::new("E_UDP", e.to_string()))?;
+        }
+        let sent = socket.send_to(&bytes, target).map_err(|e| HostError::new("E_UDP", e.to_string()))?;
+        Ok(json!({ "bytes": sent, "host": host, "port": port }))
     }
 
     fn op_notify(&self, payload: &Json) -> Result<Json, HostError> {
@@ -942,6 +1105,282 @@ impl ExecCtx {
         Ok(json!({ "key": key, "value": value == "true" }))
     }
 
+    fn op_dirs_path(&self, payload: &Json) -> Result<Json, HostError> {
+        let key = Self::key_of(payload)?;
+        let relative = payload
+            .get("path")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let path = self.secure_abs(&key, relative)?;
+        Ok(json!({ "key": key, "path": path.to_string_lossy() }))
+    }
+
+    fn op_user_id(&self, _payload: &Json) -> Result<Json, HostError> {
+        Ok(json!({ "id": self.user_id }))
+    }
+
+    fn require_process(&self) -> Result<(), HostError> {
+        let record = crate::apps::registry::load(&self.app_id)
+            .ok_or_else(|| HostError::new("E_APP", "应用不存在"))?;
+        if !record.manifest.permissions.process {
+            return Err(HostError::new("E_PERM", "应用未声明 process 权限"));
+        }
+        Ok(())
+    }
+
+    fn process_program(&self, payload: &Json) -> Result<PathBuf, HostError> {
+        self.require_process()?;
+        let key = payload
+            .get("key")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+        if key.is_empty() {
+            return Err(HostError::new("E_PARAM", "key 必填"));
+        }
+        self.hub
+            .resolve_app_program(&self.user_id, &self.app_id, key)
+            .map_err(|code| HostError::new("E_PROGRAM", format!("程序不可用（{}）：{}", code, key)))
+    }
+
+    fn secure_abs(&self, key: &str, relative: &str) -> Result<PathBuf, HostError> {
+        let (_, abs) = self.resolve(key, relative)?;
+        if abs.exists() {
+            std::fs::canonicalize(&abs).map_err(|_| HostError::new("E_PATH", "路径不存在"))
+        } else {
+            Ok(abs)
+        }
+    }
+
+    fn bound_roots(&self) -> Vec<PathBuf> {
+        self.dirs
+            .values()
+            .filter_map(|path| std::fs::canonicalize(path).ok())
+            .collect()
+    }
+
+    fn process_cwd(&self, payload: &Json) -> Result<PathBuf, HostError> {
+        if let Some(value) = payload.get("cwd") {
+            if let Some(text) = value.as_str() {
+                let text = text.trim();
+                if text.is_empty() {
+                    return Err(HostError::new("E_CWD", "cwd 不能为空"));
+                }
+                let path = PathBuf::from(text);
+                if !path.is_absolute() {
+                    return Err(HostError::new("E_CWD", "cwd 必须是绝对路径"));
+                }
+                let path = std::fs::canonicalize(path)
+                    .map_err(|_| HostError::new("E_CWD", "工作目录不存在"))?;
+                if !path.is_dir() {
+                    return Err(HostError::new("E_CWD", "工作目录不是目录"));
+                }
+                if !self.bound_roots().iter().any(|root| path_is_under(&path, root)) {
+                    return Err(HostError::new("E_CWD", "工作目录超出应用授权目录"));
+                }
+                return Ok(path);
+            }
+            if let Some(obj) = value.as_object() {
+                let key = obj
+                    .get("key")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
+                if key.is_empty() {
+                    return Err(HostError::new("E_CWD", "cwd.key 必填"));
+                }
+                let relative = obj.get("path").and_then(|v| v.as_str()).unwrap_or("");
+                let path = self.secure_abs(key, relative)?;
+                if !path.is_dir() {
+                    return Err(HostError::new("E_CWD", "工作目录不是目录"));
+                }
+                return Ok(path);
+            }
+            return Err(HostError::new("E_CWD", "cwd 必须是字符串或 {key,path}"));
+        }
+
+        let record = crate::apps::registry::load(&self.app_id)
+            .ok_or_else(|| HostError::new("E_APP", "应用不存在"))?;
+        for dir in &record.manifest.dirs {
+            if let Some(path) = self.dirs.get(&dir.key) {
+                if let Ok(path) = std::fs::canonicalize(path) {
+                    if path.is_dir() {
+                        return Ok(path);
+                    }
+                }
+            }
+        }
+        Err(HostError::new("E_CWD", "未指定工作目录且应用没有可用目录"))
+    }
+
+    fn op_process_run(&self, payload: &Json) -> Result<Json, HostError> {
+        let path = self.process_program(payload)?;
+        let args = parse_process_args(payload.get("args"))?;
+        let cwd = self.process_cwd(payload)?;
+        let timeout_ms = payload
+            .get("timeoutMs")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(10_000)
+            .clamp(100, 60_000);
+        let max_output = payload
+            .get("maxOutputBytes")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(256 * 1024)
+            .clamp(1024, 1024 * 1024) as usize;
+        let mut command = ProcessCommand::new(&path);
+        command.args(&args);
+        command.current_dir(cwd);
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let started = Instant::now();
+        let mut child = command
+            .spawn()
+            .map_err(|e| HostError::new("E_PROCESS", format!("启动失败：{}", e)))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| HostError::new("E_PROCESS", "无法读取标准输出"))?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| HostError::new("E_PROCESS", "无法读取错误输出"))?;
+        let out_thread = thread::spawn(move || read_capped(stdout, max_output));
+        let err_thread = thread::spawn(move || read_capped(stderr, max_output));
+        let mut timed_out = false;
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break Some(status),
+                Ok(None) => {
+                    if started.elapsed() >= Duration::from_millis(timeout_ms) {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        timed_out = true;
+                        break None;
+                    }
+                    thread::sleep(Duration::from_millis(20));
+                }
+                Err(e) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(HostError::new("E_PROCESS", e.to_string()));
+                }
+            }
+        };
+        let stdout = out_thread.join().unwrap_or_default();
+        let stderr = err_thread.join().unwrap_or_default();
+        Ok(json!({
+            "exitCode": status.and_then(|s| s.code()),
+            "stdout": stdout,
+            "stderr": stderr,
+            "timedOut": timed_out,
+            "durationMs": started.elapsed().as_millis() as u64
+        }))
+    }
+
+    fn op_process_start(&self, payload: &Json) -> Result<Json, HostError> {
+        let path = self.process_program(payload)?;
+        let args = parse_process_args(payload.get("args"))?;
+        let cwd = self.process_cwd(payload)?;
+        let capture = payload.get("capture").and_then(|v| v.as_bool()).unwrap_or(false);
+        let stdin = payload.get("stdin").and_then(|v| v.as_bool()).unwrap_or(false);
+        let buffer_bytes = payload
+            .get("maxBufferBytes")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(256 * 1024)
+            .clamp(1024, 4 * 1024 * 1024) as usize;
+        let mut command = ProcessCommand::new(&path);
+        command.args(&args);
+        command.current_dir(cwd);
+        command
+            .stdin(if stdin { Stdio::piped() } else { Stdio::null() })
+            .stdout(if capture { Stdio::piped() } else { Stdio::null() })
+            .stderr(if capture { Stdio::piped() } else { Stdio::null() });
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x08000000);
+        }
+        let mut child = command
+            .spawn()
+            .map_err(|e| HostError::new("E_PROCESS", format!("启动失败：{}", e)))?;
+        let stdin_handle = child.stdin.take();
+        let id = uuid::Uuid::new_v4().to_string();
+        let managed = crate::apps::processes::ManagedProcess::new(
+            id.clone(),
+            self.app_id.clone(),
+            self.user_id.clone(),
+            child,
+            stdin_handle,
+            capture,
+            buffer_bytes,
+        );
+        let pid = managed.pid;
+        self.hub.processes.insert(managed);
+        Ok(json!({ "id": id, "pid": pid }))
+    }
+
+    fn op_process_read(&self, payload: &Json) -> Result<Json, HostError> {
+        self.require_process()?;
+        let id = payload.get("id").and_then(|v| v.as_str()).unwrap_or("");
+        let process = self
+            .hub
+            .processes
+            .get(id, &self.app_id, &self.user_id)
+            .ok_or_else(|| HostError::new("E_PROCESS", "进程不存在"))?;
+        let stream = payload.get("stream").and_then(|v| v.as_str()).unwrap_or("stdout");
+        if stream != "stdout" && stream != "stderr" {
+            return Err(HostError::new("E_PARAM", "stream 只能是 stdout/stderr"));
+        }
+        let offset = payload.get("offset").and_then(|v| v.as_u64()).unwrap_or(0);
+        let max_bytes = payload
+            .get("maxBytes")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(64 * 1024)
+            .clamp(1, 1024 * 1024) as usize;
+        let (data, next_offset, eof, truncated) = process.read(stream, offset, max_bytes);
+        Ok(json!({
+            "data": data,
+            "nextOffset": next_offset,
+            "eof": eof,
+            "truncated": truncated,
+            "exitCode": process.exit_code()
+        }))
+    }
+
+    fn op_process_write(&self, payload: &Json) -> Result<Json, HostError> {
+        self.require_process()?;
+        let id = payload.get("id").and_then(|v| v.as_str()).unwrap_or("");
+        let process = self
+            .hub
+            .processes
+            .get(id, &self.app_id, &self.user_id)
+            .ok_or_else(|| HostError::new("E_PROCESS", "进程不存在"))?;
+        let data = payload.get("data").and_then(|v| v.as_str()).unwrap_or("");
+        if data.len() > 64 * 1024 {
+            return Err(HostError::new("E_PARAM", "单次写入最多 64KB"));
+        }
+        let written = process
+            .write(data)
+            .map_err(|code| HostError::new("E_PROCESS", format!("写入失败：{}", code)))?;
+        Ok(json!({ "written": written }))
+    }
+
+    fn op_process_stop(&self, payload: &Json) -> Result<Json, HostError> {
+        self.require_process()?;
+        let id = payload.get("id").and_then(|v| v.as_str()).unwrap_or("");
+        let process = self
+            .hub
+            .processes
+            .get(id, &self.app_id, &self.user_id)
+            .ok_or_else(|| HostError::new("E_PROCESS", "进程不存在"))?;
+        let exit_code = process
+            .stop()
+            .map_err(|e| HostError::new("E_PROCESS", format!("停止失败：{}", e)))?;
+        Ok(json!({ "ok": true, "exitCode": exit_code }))
+    }
+
     fn op_apps_call(&self, payload: &Json) -> Result<Json, HostError> {
         let target_app = payload
             .get("app_id")
@@ -1026,12 +1465,13 @@ impl ExecCtx {
             source: "app".to_string(),
             source_name: Some(format!("{}:{}", self.app_id, method)),
             notify_allowed: record.manifest.permissions.notify,
+            udp_allowed: record.manifest.permissions.udp,
             sqlite: Mutex::new(HashMap::new()),
             dev: false,
             imports: record.manifest.imports.clone(),
         });
         run_with_session(
-            &record.dir,
+            Arc::clone(&record.package),
             exec,
             &record.manifest.entry.script,
             &method,
@@ -1107,7 +1547,7 @@ impl Resolver for AppResolver {
 }
 
 struct AppLoader {
-    dir: PathBuf,
+    package: Arc<crate::apps::package::AppPackage>,
 }
 
 impl rquickjs::loader::Loader for AppLoader {
@@ -1116,8 +1556,7 @@ impl rquickjs::loader::Loader for AppLoader {
             return Module::declare(ctx.clone(), "bf", BF_MODULE);
         }
         let relative = name.strip_prefix("pkg/").unwrap_or(name);
-        let path = self.dir.join(relative);
-        let source = std::fs::read_to_string(&path)
+        let source = self.package.read_text(relative)
             .map_err(|_| rquickjs::Error::new_loading_message(name, "模块文件不存在"))?;
         Module::declare(ctx.clone(), name, source)
     }
@@ -1155,12 +1594,12 @@ pub struct JsSession {
 }
 
 impl JsSession {
-    pub fn new(package_dir: &Path, exec: Arc<ExecCtx>, script: &str) -> Result<Self, String> {
-        Self::new_with_cancel(package_dir, exec, script, None)
+    pub fn new(package: Arc<crate::apps::package::AppPackage>, exec: Arc<ExecCtx>, script: &str) -> Result<Self, String> {
+        Self::new_with_cancel(package, exec, script, None)
     }
 
     pub fn new_with_cancel(
-        package_dir: &Path,
+        package: Arc<crate::apps::package::AppPackage>,
         exec: Arc<ExecCtx>,
         script: &str,
         cancel: Option<Arc<AtomicBool>>,
@@ -1177,13 +1616,12 @@ impl JsSession {
             (limit != u64::MAX && now_millis() > limit) || handler_cancel.load(Ordering::Relaxed)
         })));
         rt.set_loader(AppResolver, AppLoader {
-            dir: package_dir.to_path_buf(),
+            package: Arc::clone(&package),
         });
 
         let exec_for_host = Arc::clone(&exec);
-        let source_path = package_dir.join(script);
         let module_name = format!("pkg/{}", script);
-        let source = std::fs::read_to_string(&source_path).map_err(|e| format!("{}: {}", script, e))?;
+        let source = package.read_text(script).map_err(|e| format!("{}: {}", script, e))?;
 
         let ctx = Context::full(&rt).map_err(|e| e.to_string())?;
         ctx.with(|ctx| -> Result<(), String> {
@@ -1286,14 +1724,14 @@ impl Drop for JsSession {
 }
 
 pub fn run_with_session(
-    package_dir: &Path,
+    package: Arc<crate::apps::package::AppPackage>,
     exec: Arc<ExecCtx>,
     script: &str,
     method: &str,
     payload: Json,
     timeout: Duration,
 ) -> Result<Json, RunError> {
-    let session = JsSession::new(package_dir, exec, script)
+    let session = JsSession::new(package, exec, script)
         .map_err(|e| RunError::new("E_RUNTIME", &e))?;
     session.call(method, payload, timeout)
 }

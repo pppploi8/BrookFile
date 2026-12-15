@@ -1758,11 +1758,11 @@ const handleCreateShare = async () => {
 }
 
 .file-icon.is-folder {
-  color: #e6a23c;
+  color: var(--el-color-warning);
 }
 
 .file-icon.is-parent {
-  color: #909399;
+  color: var(--el-color-info);
 }
 
 .file-name {
@@ -1916,7 +1916,7 @@ const handleCreateShare = async () => {
 
 .move-folder-item .el-icon {
   font-size: 18px;
-  color: #e6a23c;
+  color: var(--el-color-warning);
 }
 
 .move-empty {

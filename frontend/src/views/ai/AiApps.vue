@@ -3,20 +3,25 @@
     <div v-if="items.length === 0" class="apps-empty">
       <el-empty :description="t('aiOpen.appsEmpty')" />
     </div>
-    <div v-else class="apps-grid">
+    <TransitionGroup
+      v-else
+      name="app-grid"
+      tag="div"
+      class="apps-grid"
+      @dragover.prevent
+      @drop.prevent="onDrop"
+      @dragend="onDragEnd"
+    >
       <div
-        v-for="(item, index) in items"
+        v-for="item in gridItems"
         :key="item.app.id"
         class="app-card"
         :class="{
           off: !item.pref.enabled,
-          dragging: dragIndex === index,
-          'drop-target': dragIndex !== null && dragIndex !== index && overIndex === index,
+          dragging: dragId === item.app.id,
         }"
         @click="openApp(item)"
-        @dragover="onDragOver(index, $event)"
-        @dragleave="onDragLeave(index)"
-        @drop.prevent="onDrop(index)"
+        @dragover="onDragOver(item.app.id, $event)"
       >
         <div class="card-top">
           <AppIcon :app="item.app" :size="38" />
@@ -26,8 +31,7 @@
             draggable="true"
             :title="t('aiOpen.dragSort')"
             @click.stop
-            @dragstart.stop="onDragStart(index, $event)"
-            @dragend.stop="onDragEnd"
+            @dragstart.stop="onDragStart(item.app.id, $event)"
           >
             <el-icon><Rank /></el-icon>
           </span>
@@ -42,21 +46,25 @@
           <span v-if="item.app.form === 'tunnel'" class="tag" :class="item.app.channelOnline ? 'online' : 'offline'">
             {{ item.app.channelOnline ? t('aiOpen.channelOnline') : t('aiOpen.channelOffline') }}
           </span>
-          <span class="tag" :class="dirClass(item.app)">{{ dirLabel(item.app) }}</span>
+          <span class="tag" :class="settingsClass(item.app)">{{ settingsLabel(item.app) }}</span>
+        </div>
+        <div v-if="permissionKeys(item.app).length" class="card-perms">
+          <span class="card-perms-label">{{ t('aiOpen.permDeclared') }}</span>
+          <span v-for="key in permissionKeys(item.app)" :key="key" class="perm-chip">{{ permissionLabel(key) }}</span>
         </div>
         <div class="card-foot">
           <el-button text size="small" @click.stop="openLogs(item.app)">
             <span v-if="lastLevel(item.app)" class="log-dot" :class="lastLevel(item.app)"></span>
             {{ logLabel(item.app) }}
           </el-button>
-          <el-button v-if="item.app.dirNeeds.length > 0" text size="small" @click.stop="openDrawer(item.app)">
-            {{ t('aiOpen.setDataDir') }}
+          <el-button v-if="hasSettings(item.app)" text size="small" @click.stop="openDrawer(item.app)">
+            {{ t('aiOpen.settings') }}
           </el-button>
         </div>
       </div>
-    </div>
+    </TransitionGroup>
 
-    <el-drawer v-model="drawerVisible" :title="t('aiOpen.setDataDir')" :size="drawerSize">
+    <el-drawer v-model="drawerVisible" :title="t('aiOpen.settings')" :size="drawerSize">
       <AppDataBindingDrawer
         v-if="drawerApp"
         :key="drawerApp.id"
@@ -78,13 +86,13 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, TransitionGroup } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { appDescription, appDisplayName } from '@/utils/appI18n'
 import { ElMessage } from 'element-plus'
 import { Rank } from '@element-plus/icons-vue'
-import { appsState, getBindings, listApps, prefsState, saveAppOrder, saveBindings as saveBindingsApi, setAppEnabled, type AiApp, type LogLevel, type UserAppPref } from '@/api/ai'
+import { appsState, getBindings, listApps, prefsState, saveAppOrder, saveBindings as saveBindingsApi, setAppEnabled, type AiApp, type LogLevel, type ProgramBinding, type UserAppPref } from '@/api/ai'
 import AppDataBindingDrawer from '@/components/ai/AppDataBindingDrawer.vue'
 import AppIcon from '@/components/ai/AppIcon.vue'
 import AppLogsDrawer from '@/components/ai/AppLogsDrawer.vue'
@@ -104,8 +112,9 @@ const bindingRef = ref<{ save: () => void } | null>(null)
 const canSave = ref(false)
 const logsVisible = ref(false)
 const logsApp = ref<AiApp | null>(null)
-const dragIndex = ref<number | null>(null)
-const overIndex = ref<number | null>(null)
+const dragId = ref<string | null>(null)
+const dragFrom = ref(-1)
+const dropIndex = ref(-1)
 
 const items = computed(() => appList.value
   .filter(a => a.status === 'active')
@@ -114,6 +123,18 @@ const items = computed(() => appList.value
     pref: prefs.value.find(p => p.appId === app.id) ?? { appId: app.id, enabled: app.enabled, order: Number.MAX_SAFE_INTEGER },
   }))
   .sort((a, b) => a.pref.order - b.pref.order))
+
+const gridItems = computed(() => {
+  const list = items.value
+  if (dragId.value === null) return list
+  const dragged = list.find(item => item.app.id === dragId.value)
+  if (!dragged) return list
+  const rest = list.filter(item => item.app.id !== dragId.value)
+  const index = Math.min(Math.max(dropIndex.value, 0), rest.length)
+  const preview = rest.slice()
+  preview.splice(index, 0, dragged)
+  return preview
+})
 
 function checkLayout(): void {
   isMobile.value = window.innerWidth <= 768
@@ -137,20 +158,45 @@ function onToggle(pref: UserAppPref): void {
   })
 }
 
-function dirReady(app: AiApp): boolean {
-  return app.dirNeeds
+function hasSettings(app: AiApp): boolean {
+  return app.dirNeeds.length > 0 || (app.programNeeds?.length || 0) > 0
+}
+
+function settingsReady(app: AiApp): boolean {
+  if (typeof app.settingsReady === 'boolean') return app.settingsReady
+  const dirsOk = app.dirNeeds
     .filter(need => need.required !== false)
     .every(need => app.bindings.some(binding => binding.dirKey === need.key && binding.path.trim().length > 0))
+  const programsOk = (app.programNeeds || [])
+    .filter(need => need.required !== false)
+    .every(need => !!need.path.trim() || !!need.detected)
+  return dirsOk && programsOk
 }
 
-function dirLabel(app: AiApp): string {
-  if (app.dirNeeds.length === 0) return t('aiOpen.dirNone')
-  return dirReady(app) ? t('aiOpen.dirSet') : t('aiOpen.dirPending')
+function settingsLabel(app: AiApp): string {
+  if (!hasSettings(app)) return t('aiOpen.dirNone')
+  return settingsReady(app) ? t('aiOpen.settingsSet') : t('aiOpen.settingsPending')
 }
 
-function dirClass(app: AiApp): string {
-  if (app.dirNeeds.length === 0) return ''
-  return dirReady(app) ? 'online' : 'warn'
+function settingsClass(app: AiApp): string {
+  if (!hasSettings(app)) return ''
+  return settingsReady(app) ? 'online' : 'warn'
+}
+
+const PERMISSION_LABELS = {
+  notify: 'aiOpen.permNotify',
+  udp: 'aiOpen.permUdp',
+  process: 'aiOpen.permProcess',
+} as const
+
+type PermissionKey = keyof typeof PERMISSION_LABELS
+
+function permissionKeys(app: AiApp): PermissionKey[] {
+  return (Object.keys(PERMISSION_LABELS) as PermissionKey[]).filter(key => app.permissions?.[key])
+}
+
+function permissionLabel(key: PermissionKey): string {
+  return t(PERMISSION_LABELS[key])
 }
 
 function lastLevel(app: AiApp): LogLevel | '' {
@@ -168,43 +214,58 @@ function logLabel(app: AiApp): string {
   return `${t('aiOpen.logs')} · ${map[level] || map.debug}`
 }
 
-function onDragStart(index: number, e: DragEvent): void {
-  dragIndex.value = index
+function onDragStart(id: string, e: DragEvent): void {
+  const index = items.value.findIndex(item => item.app.id === id)
+  if (index < 0) return
+  dragId.value = id
+  dragFrom.value = index
+  dropIndex.value = index
   if (e.dataTransfer) {
     e.dataTransfer.effectAllowed = 'move'
-    e.dataTransfer.setData('text/plain', String(index))
+    e.dataTransfer.setData('text/plain', id)
+    const card = (e.currentTarget as HTMLElement | null)?.closest('.app-card') as HTMLElement | null
+    if (card) {
+      const rect = card.getBoundingClientRect()
+      e.dataTransfer.setDragImage(card, e.clientX - rect.left, e.clientY - rect.top)
+    }
   }
 }
 
-function onDragOver(index: number, e: DragEvent): void {
-  if (dragIndex.value === null) return
+function onDragOver(id: string, e: DragEvent): void {
+  if (dragId.value === null || id === dragId.value) return
   e.preventDefault()
   if (e.dataTransfer) e.dataTransfer.dropEffect = 'move'
-  overIndex.value = index
+  const index = items.value.findIndex(item => item.app.id === id)
+  if (index >= 0) dropIndex.value = index
 }
 
-function onDragLeave(index: number): void {
-  if (overIndex.value === index) overIndex.value = null
-}
-
-function onDrop(index: number): void {
-  if (dragIndex.value !== null) reorder(dragIndex.value, index)
+function onDrop(): void {
+  if (dragId.value === null) return
+  const from = dragFrom.value
+  const to = Math.min(Math.max(dropIndex.value, 0), items.value.length - 1)
+  if (from < 0 || from === to) {
+    onDragEnd()
+    return
+  }
+  const ordered = items.value.slice()
+  const [moved] = ordered.splice(from, 1)
+  if (!moved) {
+    onDragEnd()
+    return
+  }
+  ordered.splice(to, 0, moved)
+  const previous = items.value.map(item => ({ pref: item.pref, order: item.pref.order }))
+  ordered.forEach((item, index) => { item.pref.order = index })
   onDragEnd()
+  saveAppOrder(ordered.map(item => item.app.id)).catch(() => {
+    previous.forEach(({ pref, order }) => { pref.order = order })
+  })
 }
 
 function onDragEnd(): void {
-  dragIndex.value = null
-  overIndex.value = null
-}
-
-function reorder(from: number, to: number): void {
-  const ordered = items.value.map(i => i.pref)
-  if (from === to || from < 0 || to < 0 || from >= ordered.length || to >= ordered.length) return
-  const [moved] = ordered.splice(from, 1)
-  if (!moved) return
-  ordered.splice(to, 0, moved)
-  ordered.forEach((pref, i) => { pref.order = i })
-  saveAppOrder(ordered.map(p => p.appId)).catch(() => {})
+  dragId.value = null
+  dragFrom.value = -1
+  dropIndex.value = -1
 }
 
 function openLogs(app: AiApp): void {
@@ -220,6 +281,7 @@ async function openDrawer(app: AiApp): Promise<void> {
       ...need,
       required: need.required ?? requiredByKey.get(need.key) ?? true,
     }))
+    app.programNeeds = data.programs || []
     app.bindings = data.bindings
   } catch {}
   drawerApp.value = app
@@ -231,7 +293,7 @@ function openApp(item: { app: AiApp; pref: UserAppPref }): void {
     ElMessage.warning(t('aiOpen.enableFirst'))
     return
   }
-  if (!dirReady(item.app)) {
+  if (!settingsReady(item.app)) {
     openDrawer(item.app)
     return
   }
@@ -253,11 +315,23 @@ function saveBindings(): void {
   bindingRef.value?.save()
 }
 
-function onBindingsSaved(bindings: AiApp['bindings']): void {
+function onBindingsSaved(bindings: AiApp['bindings'], programs: ProgramBinding[]): void {
   const app = drawerApp.value
   if (!app) return
-  saveBindingsApi(app.id, bindings).then(() => {
+  saveBindingsApi(app.id, bindings, programs).then(() => {
     app.bindings = bindings.map(b => ({ ...b }))
+    if (app.programNeeds) {
+      app.programNeeds = app.programNeeds.map(need => {
+        const saved = programs.find(item => item.programKey === need.key)
+        return saved ? { ...need, path: saved.path } : need
+      })
+    }
+    app.settingsReady = app.dirNeeds
+      .filter(need => need.required !== false)
+      .every(need => bindings.some(binding => binding.dirKey === need.key && binding.path.trim().length > 0))
+      && (app.programNeeds || [])
+        .filter(need => need.required !== false)
+        .every(need => !!need.path.trim() || !!need.detected)
     drawerVisible.value = false
     ElMessage.success(t('common.submit'))
   }).catch(() => {})
@@ -276,6 +350,9 @@ function onBindingsSaved(bindings: AiApp['bindings']): void {
   grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
   gap: 16px;
 }
+.app-card.app-grid-move {
+  transition: transform 0.24s cubic-bezier(0.2, 0, 0, 1);
+}
 .app-card {
   display: flex;
   flex-direction: column;
@@ -292,11 +369,9 @@ function onBindingsSaved(bindings: AiApp['bindings']): void {
   opacity: 0.55;
 }
 .app-card.dragging {
-  opacity: 0.4;
-}
-.app-card.drop-target {
-  border-color: var(--el-color-primary);
-  box-shadow: 0 0 0 2px var(--el-color-primary-light-7);
+  opacity: 0.25;
+  border-style: dashed;
+  pointer-events: none;
 }
 .card-top {
   display: flex;
@@ -374,6 +449,30 @@ function onBindingsSaved(bindings: AiApp['bindings']): void {
 .tag.offline { color: #ef4444; }
 .tag.warn { color: #f59e0b; }
 .tag.builtin { color: var(--el-color-primary); }
+.card-perms {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: -2px 0 8px;
+  font-size: 12px;
+  line-height: 20px;
+  color: var(--el-text-color-secondary);
+}
+.card-perms-label {
+  margin-right: 2px;
+}
+.perm-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 10px;
+  background: var(--el-fill-color);
+  color: var(--el-text-color-regular);
+  font-size: 12px;
+  white-space: nowrap;
+}
 .card-foot {
   margin-top: auto;
   height: 24px;

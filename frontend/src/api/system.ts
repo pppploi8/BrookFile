@@ -317,6 +317,27 @@ export async function changePassword(oldPassword: string, newPassword: string): 
   return requestWithSuccess({ method: 'POST', url: '/user/change_password', data: { old_password: oldPassword, new_password: newPassword } })
 }
 
+export interface LocalBrowseEntry {
+  name: string
+  path: string
+  kind: 'directory' | 'file'
+  executable: boolean
+}
+
+export interface LocalBrowseResponse {
+  path: string
+  parent: string | null
+  entries: LocalBrowseEntry[]
+}
+
+export async function browseLocal(path?: string): Promise<LocalBrowseResponse> {
+  return await request<LocalBrowseResponse>({
+    method: 'POST',
+    url: '/system/browse_local',
+    data: { path: path || '' },
+  })
+}
+
 export async function browseFolders(path?: string): Promise<BrowseResponse> {
   const data = path ? { path } : {}
   return request({ method: 'POST', url: '/system/browse', data })
@@ -967,6 +988,13 @@ export async function uploadSystemLogo(file: File): Promise<ApiResponse> {
   const formData = new FormData()
   formData.append('logo', file)
   const response = await requestRaw({ url: '/system/upload_logo', formData })
+  return response.json()
+}
+
+export async function uploadSystemFavicon(blob: Blob): Promise<ApiResponse> {
+  const formData = new FormData()
+  formData.append('favicon', blob, 'favicon.png')
+  const response = await requestRaw({ url: '/system/upload_favicon', formData })
   return response.json()
 }
 

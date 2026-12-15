@@ -1,22 +1,23 @@
 import { defineStore } from 'pinia'
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 
-export type Theme = 'light' | 'dark'
+export type Theme = 'light' | 'dark' | 'ink'
+
+const isTheme = (value: string | null): value is Theme => value === 'light' || value === 'dark' || value === 'ink'
 
 const getInitialTheme = (): Theme => {
   const saved = localStorage.getItem('theme')
-  return (saved === 'light' || saved === 'dark') ? saved : 'dark'
+  return isTheme(saved) ? saved : 'dark'
 }
 
 const initialTheme = getInitialTheme()
 
 const applyThemeToDom = (newTheme: Theme) => {
   const root = document.documentElement
-  if (newTheme === 'dark') {
-    root.classList.add('dark')
-  } else {
-    root.classList.remove('dark')
-  }
+  root.classList.toggle('dark', newTheme === 'dark')
+  root.classList.toggle('ink', newTheme === 'ink')
+  root.dataset.theme = newTheme
+  root.style.colorScheme = newTheme === 'dark' ? 'dark' : 'light'
 }
 
 if (typeof document !== 'undefined') {
@@ -25,40 +26,42 @@ if (typeof document !== 'undefined') {
 
 export const useThemeStore = defineStore('theme', () => {
   const theme = ref<Theme>(initialTheme)
-  const isDark = ref(initialTheme === 'dark')
-
-  const setTheme = (newTheme: Theme) => {
-    theme.value = newTheme
-    isDark.value = newTheme === 'dark'
-    applyTheme(newTheme)
-    localStorage.setItem('theme', newTheme)
-  }
-
-  const toggleTheme = () => {
-    setTheme(theme.value === 'dark' ? 'light' : 'dark')
-  }
+  const isDark = computed(() => theme.value === 'dark')
+  const isInk = computed(() => theme.value === 'ink')
 
   const applyTheme = (newTheme: Theme) => {
     applyThemeToDom(newTheme)
   }
 
+  const setTheme = (newTheme: Theme) => {
+    if (!isTheme(newTheme)) return
+    theme.value = newTheme
+    applyTheme(newTheme)
+    localStorage.setItem('theme', newTheme)
+  }
+
+  const toggleTheme = () => {
+    const order: Theme[] = ['light', 'dark', 'ink']
+    const nextIndex = (order.indexOf(theme.value) + 1) % order.length
+    setTheme(order[nextIndex] ?? 'dark')
+  }
+
   const resetToLight = () => {
     theme.value = 'light'
-    isDark.value = false
     applyThemeToDom('light')
   }
 
   const initTheme = () => {
-    const savedTheme = localStorage.getItem('theme') as Theme | null
-    const targetTheme = savedTheme || 'dark'
+    const savedTheme = localStorage.getItem('theme')
+    const targetTheme = isTheme(savedTheme) ? savedTheme : 'dark'
     theme.value = targetTheme
-    isDark.value = targetTheme === 'dark'
     applyThemeToDom(targetTheme)
   }
 
   return {
     theme,
     isDark,
+    isInk,
     setTheme,
     toggleTheme,
     initTheme,

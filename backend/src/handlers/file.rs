@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 use crate::app_state::AppState;
-use crate::handlers::{ApiResponse, get_current_user_id, get_user_root_path, is_path_under_root, is_safe_name, is_safe_path, internal_error_response, move_recursive};
+use crate::handlers::{ApiResponse, get_current_user_id, get_user_root_path, is_path_under_root, is_safe_name, is_safe_path, internal_error_response, move_recursive, is_partial_name};
 
 #[derive(Debug, Serialize)]
 pub struct FileBrowseResponse {
@@ -164,6 +164,10 @@ pub async fn browse_files(
                 .and_then(|n| n.to_str())
                 .unwrap_or("")
                 .to_string();
+
+            if is_partial_name(&name) {
+                continue;
+            }
 
             let size = if metadata.is_dir() { 0 } else { metadata.len() };
 

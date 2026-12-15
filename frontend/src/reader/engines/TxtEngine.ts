@@ -1,4 +1,4 @@
-import { reactive } from 'vue'
+import { reactive, ref } from 'vue'
 import { chapterLabel } from '../chapters'
 import { chapterCoord, parseCoord } from '../coord'
 import { removeBookmarkSynced, toggleBookmarkSynced } from '../persistence'
@@ -19,6 +19,9 @@ const SPREAD_GAP = 16 // 双页对开时两页之间的间距
 const CHAPTER_GAP = 32 // 滚动模式下相邻块之间的间距
 const PAGE_PAD_X = 36 // 翻页模式页内左右边距
 const PAGE_PAD_Y = 20 // 翻页模式页内上下边距
+const MOBILE_BREAKPOINT = 768
+const MOBILE_PAGE_PAD_X = 16 // 手机屏幕两侧留白更窄
+const MOBILE_PAGE_PAD_Y = 8
 const SLAB_KEEP = 8 // 双页滚动时视口外保留的已渲染对开屏数量
 
 // TXT 阅读器设置均以该前缀存入 localStorage。
@@ -43,6 +46,7 @@ const THEMES = [
   { text: '#1f1f1f', bg: '#f7f7f4', label: 'reader.themeLight' },
   { text: '#5b4636', bg: '#f4ecd8', label: 'reader.themeSepia' },
   { text: '#c8c8c8', bg: '#1c1c1c', label: 'reader.themeDark' },
+  { text: '#000000', bg: '#ffffff', label: 'reader.themeInk' },
 ]
 
 // 字体设置下拉的可选字号（px）。
@@ -54,6 +58,8 @@ interface PageMetrics {
   clipW: number
   clipH: number
   pitch: number
+  padX: number
+  padY: number
 }
 
 interface PageSlot {
@@ -146,6 +152,8 @@ export class TxtEngine implements ReaderEngine {
   private fontFamily = FONT_FAMILIES[0]!
   private fontSize = 18
   private themeIdx = 0
+  // 主题序号本身不参与模板依赖，用它触发设置面板重算选中态。
+  private themeVersion = ref(0)
   private lineSpacing = 1.8
   private readingWidth = 820
   // 自适应宽度：内容区始终铺满视口可用宽度（同 PDF 的自适应宽度按钮）。
@@ -175,12 +183,15 @@ export class TxtEngine implements ReaderEngine {
         key: 'txt-theme',
         icon: 'MagicStick',
         title: 'reader.themeToggle',
-        options: () => THEMES.map((t, i) => ({
-          key: String(i),
-          label: t.label,
-          color: t.bg,
-          active: i === this.themeIdx,
-        })),
+        options: () => {
+          void this.themeVersion.value
+          return THEMES.map((t, i) => ({
+            key: String(i),
+            label: t.label,
+            color: t.bg,
+            active: i === this.themeIdx,
+          }))
+        },
         select: (key) => this.setTheme(Number(key)),
       },
     ]
@@ -467,7 +478,8 @@ export class TxtEngine implements ReaderEngine {
     const fs = this.fontSize
     const lineH = fs * this.lineSpacing
     const colW = this.layout === 'double' ? (this.effectiveWidth() - SPREAD_GAP) / 2 : this.effectiveWidth()
-    const innerW = Math.max(120, colW - 48)
+    const narrow = (this.scrollEl?.clientWidth ?? window.innerWidth) <= MOBILE_BREAKPOINT
+    const innerW = Math.max(120, colW - (narrow ? 32 : 48))
     // 混合 CJK/拉丁的平均字宽约为 0.6em。
     const charsPerLine = Math.max(8, Math.floor(innerW / (fs * 0.6)))
     const lines = Math.ceil(len / charsPerLine)
@@ -593,7 +605,8 @@ export class TxtEngine implements ReaderEngine {
     wrap.dataset.chapter = String(ci)
     wrap.style.flex = '1 1 0'
     wrap.style.minWidth = '0'
-    wrap.style.padding = '0 24px 48px'
+    const narrow = (this.scrollEl?.clientWidth ?? window.innerWidth) <= MOBILE_BREAKPOINT
+    wrap.style.padding = narrow ? '0 16px 24px' : '0 24px 48px'
     wrap.style.boxSizing = 'border-box'
 
     const titleEl = document.createElement('div')
@@ -611,6 +624,8 @@ export class TxtEngine implements ReaderEngine {
     bodyEl.textContent = this.chapterText(ci)
     bodyEl.style.whiteSpace = 'pre-wrap'
     bodyEl.style.overflowWrap = 'break-word'
+    bodyEl.style.textAlign = 'justify'
+    bodyEl.style.setProperty('text-justify', 'inter-ideograph')
 
     wrap.appendChild(titleEl)
     wrap.appendChild(bodyEl)
@@ -706,13 +721,17 @@ export class TxtEngine implements ReaderEngine {
     const availH = Math.max(240, this.vpH - VIEWPORT_PAD * 2 - this.chromeInset())
     const areaW = Math.min(this.effectiveWidth(), availW)
     const pageW = this.layout === 'double' ? Math.floor((areaW - SPREAD_GAP) / 2) : areaW
-    const clipW = Math.max(120, pageW - PAGE_PAD_X * 2)
+    const padX = this.vpW <= MOBILE_BREAKPOINT ? MOBILE_PAGE_PAD_X : PAGE_PAD_X
+    const padY = this.vpW <= MOBILE_BREAKPOINT ? MOBILE_PAGE_PAD_Y : PAGE_PAD_Y
+    const clipW = Math.max(120, pageW - padX * 2)
     this.pm = {
       pageW,
       pageH: availH,
       clipW,
-      clipH: Math.max(120, availH - PAGE_PAD_Y * 2),
+      clipH: Math.max(120, availH - padY * 2),
       pitch: clipW + SPREAD_GAP,
+      padX,
+      padY,
     }
     this.pageCountCache.clear()
   }
@@ -735,10 +754,10 @@ export class TxtEngine implements ReaderEngine {
     const clip = document.createElement('div')
     clip.className = 'txt-page-clip'
     clip.style.position = 'absolute'
-    clip.style.left = `${PAGE_PAD_X}px`
-    clip.style.right = `${PAGE_PAD_X}px`
-    clip.style.top = `${PAGE_PAD_Y}px`
-    clip.style.bottom = `${PAGE_PAD_Y}px`
+    clip.style.left = `${pm.padX}px`
+    clip.style.right = `${pm.padX}px`
+    clip.style.top = `${pm.padY}px`
+    clip.style.bottom = `${pm.padY}px`
     clip.style.overflow = 'hidden'
     box.appendChild(clip)
     return { box, clip }
@@ -810,6 +829,8 @@ export class TxtEngine implements ReaderEngine {
     bodyEl.textContent = this.chapterText(ch)
     bodyEl.style.whiteSpace = 'pre-wrap'
     bodyEl.style.overflowWrap = 'break-word'
+    bodyEl.style.textAlign = 'justify'
+    bodyEl.style.setProperty('text-justify', 'inter-ideograph')
 
     inner.appendChild(titleEl)
     inner.appendChild(bodyEl)
@@ -1442,6 +1463,7 @@ export class TxtEngine implements ReaderEngine {
 
   private setTheme(idx: number): void {
     this.themeIdx = ((idx % THEMES.length) + THEMES.length) % THEMES.length
+    this.themeVersion.value++
     localStorage.setItem(LS_THEME, String(this.themeIdx))
     this.applyStyles()
   }

@@ -207,7 +207,7 @@ fn app_targets(hub: &AppHub, user_id: &str, records: &HashMap<String, AppRecord>
             .iter()
             .find(|pref| pref.app_id == record.app_id)
             .map(|pref| pref.enabled)
-            .unwrap_or_else(|| record.is_builtin());
+            .unwrap_or(false);
         if !enabled {
             continue;
         }

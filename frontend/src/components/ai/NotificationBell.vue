@@ -1,10 +1,10 @@
 <template>
-  <div class="bell-wrap">
+  <div class="bell-wrap" v-click-outside="close">
     <div class="bell-btn" @click="toggle">
       <el-icon :size="20"><Bell /></el-icon>
       <span v-if="unreadCount > 0" class="bell-badge">{{ unreadCount }}</span>
     </div>
-    <div v-if="open" class="bell-panel" v-click-outside="close">
+    <div v-if="open" class="bell-panel">
       <div class="bell-head">
         <span>{{ t('aiOpen.bellRecent') }}</span>
         <span class="bell-unread">{{ t('aiOpen.bellUnread') }} {{ unreadCount }}</span>
@@ -28,28 +28,75 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { Bell } from '@element-plus/icons-vue'
 import { ClickOutside as vClickOutside } from 'element-plus'
-import { listNotices, noticesState, readAllNotices } from '@/api/ai'
+import { listNotices, noticesState, readAllNotices, type Notice } from '@/api/ai'
 
 const { t } = useI18n()
 const router = useRouter()
 const open = ref(false)
 const items = noticesState
+let stream: EventSource | null = null
+let loading = false
+const buffered: Notice[] = []
 
 const unreadCount = computed(() => items.filter(n => !n.read).length)
 const recent = computed(() => items.slice(0, 3))
 
-async function load(): Promise<void> {
-  try {
-    await listNotices(200, 0)
-  } catch {}
+function receive(notice: Notice): void {
+  if (loading) {
+    buffered.push(notice)
+    return
+  }
+  if (items.some(n => n.id === notice.id)) return
+  items.unshift(notice)
+  if (items.length > 200) items.length = 200
 }
 
-onMounted(() => { void load() })
+async function load(): Promise<void> {
+  if (loading) return
+  loading = true
+  try {
+    await listNotices(200, 0)
+  } catch {
+  } finally {
+    loading = false
+    const pending = buffered.splice(0, buffered.length)
+    for (const notice of pending) {
+      if (!items.some(n => n.id === notice.id)) items.unshift(notice)
+    }
+    if (items.length > 200) items.length = 200
+  }
+}
+
+function connectStream(): void {
+  if (stream) return
+  const es = new EventSource('/api/ai/notices/stream', { withCredentials: true })
+  stream = es
+  es.addEventListener('notice', (event) => {
+    try {
+      const notice = JSON.parse((event as MessageEvent<string>).data) as Notice
+      if (notice?.id) receive(notice)
+    } catch {}
+  })
+  es.addEventListener('resync', () => { void load() })
+  es.onopen = () => { void load() }
+}
+
+onMounted(() => {
+  connectStream()
+  void load()
+})
+
+onUnmounted(() => {
+  if (stream) {
+    stream.close()
+    stream = null
+  }
+})
 
 async function toggle(): Promise<void> {
   open.value = !open.value
@@ -63,6 +110,7 @@ function close(): void {
 async function markAll(): Promise<void> {
   try {
     await readAllNotices()
+    open.value = false
   } catch {}
 }
 

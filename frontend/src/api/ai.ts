@@ -28,6 +28,26 @@ export interface DirNeed {
   required: boolean
 }
 
+export interface ProgramNeed {
+  key: string
+  purpose: string
+  command: string
+  required: boolean
+  path: string
+  detected: string
+}
+
+export interface ProgramBinding {
+  programKey: string
+  path: string
+}
+
+export interface AppPermissions {
+  notify: boolean
+  udp: boolean
+  process: boolean
+}
+
 export interface AiApp {
   id: string
   name: string
@@ -37,7 +57,14 @@ export interface AiApp {
   status: AppStatus
   description: string
   dirNeeds: DirNeed[]
+  programNeeds?: ProgramNeed[]
+  permissions?: AppPermissions
+  pendingPermissions?: AppPermissions | null
+  devPermissions?: AppPermissions | null
   bindings: { dirKey: string; path: string }[]
+  dirReady?: boolean
+  programReady?: boolean
+  settingsReady?: boolean
   channelOnline: boolean
   lastUsed: string
   accent: string
@@ -231,8 +258,18 @@ export async function saveAppOrder(items: string[]): Promise<void> {
   })
 }
 
-export async function getBindings(id: string): Promise<{ dirs: DirNeed[]; bindings: { dirKey: string; path: string }[] }> {
-  const res = await request<{ success: boolean; data: { dirs: DirNeed[]; bindings: { dirKey: string; path: string }[] } }>({
+export interface AppSettings {
+  appId: string
+  name: string
+  description: string
+  dirs: DirNeed[]
+  programs: ProgramNeed[]
+  bindings: { dirKey: string; path: string }[]
+  root?: string | null
+}
+
+export async function getBindings(id: string): Promise<AppSettings> {
+  const res = await request<{ success: boolean; data: AppSettings }>({
     url: '/ai/apps/bindings/get',
     method: 'POST',
     data: { id },
@@ -240,14 +277,25 @@ export async function getBindings(id: string): Promise<{ dirs: DirNeed[]; bindin
   return res.data
 }
 
-export async function saveBindings(id: string, bindings: { dirKey: string; path: string }[]): Promise<void> {
+export async function saveBindings(
+  id: string,
+  bindings: { dirKey: string; path: string }[],
+  programs: ProgramBinding[] = [],
+): Promise<void> {
   await request({
     url: '/ai/apps/bindings/save',
     method: 'POST',
-    data: { id, bindings: bindings.map(b => ({ dir_key: b.dirKey, path: b.path })) },
+    data: {
+      id,
+      bindings: bindings.map(b => ({ dir_key: b.dirKey, path: b.path })),
+      programs: programs.map(p => ({ program_key: p.programKey, path: p.path })),
+    },
   })
   const app = appsState.find(a => a.id === id)
-  if (app) app.bindings = bindings.map(b => ({ ...b }))
+  if (app) {
+    app.bindings = bindings.map(b => ({ ...b }))
+    app.dirReady = bindings.length > 0 && bindings.every(b => !!b.path.trim())
+  }
 }
 
 export async function getRunnerInfo(id: string): Promise<RunnerInfo> {
@@ -276,6 +324,9 @@ export interface AdminApp {
   clientName?: string | null
   submittedAt: string
   dirs: DirNeed[]
+  permissions: AppPermissions
+  pendingPermissions?: AppPermissions | null
+  devPermissions?: AppPermissions | null
   accent: string
   iconUrl?: string | null
   pendingIconUrl?: string | null

@@ -98,8 +98,9 @@ async fn main() -> std::io::Result<()> {
     let restore_manager = Arc::new(RestoreManager::new());
     println!("RestoreManager initialized");
 
-    if let Err(e) = apps::registry::install_builtins() {
-        eprintln!("Install builtin apps failed: {}", e);
+    match apps::registry::init_builtins() {
+        Ok(count) => println!("Builtin apps indexed: {}", count),
+        Err(e) => eprintln!("Index builtin apps failed: {}", e),
     }
 
     let app_state = web::Data::new(app_state::AppState::new(

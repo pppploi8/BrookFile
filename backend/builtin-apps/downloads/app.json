@@ -1,0 +1,38 @@
+{
+  "api": 1,
+  "name": "离线下载",
+  "version": "1.0.0",
+  "description": "基于 aria2 的离线下载，支持 HTTP、FTP、BT、磁力链接和 .torrent 种子文件上传；可配置公共 Tracker、全局上传上限和 BT 做种分享率",
+  "icon": "assets/downloads.svg",
+  "form": "static",
+  "page": "site/index.html",
+  "render": "embedded",
+  "dirs": [
+    { "key": "data", "name": "数据目录", "required": true },
+    { "key": "download", "name": "下载保存目录", "required": true }
+  ],
+  "programs": [
+    { "key": "aria2", "name": "Aria2 程序", "command": "aria2c", "required": true }
+  ],
+  "entry": { "script": "scripts/main.js", "method": "taskList" },
+  "cli": [
+    { "name": "taskList", "description": "查询 aria2 当前任务和进度。status 可筛选状态；query 搜索文件名或下载链接；offset/limit 分页（limit 最大 200）。任务状态以 aria2 为准，不保存历史记录。返回 items、total、hasMore。items 每项含 gid、status、phase、filename、progress、fileCount、selectedCount、selectionRequired、downloadSpeed、uploadSpeed、uploadLength、seeding、shareRatio、seedRatio、errorMessage；phase 为 metadata 表示种子解析中，selection 表示多文件任务等待选择；seeding 为 true 表示选中文件已下载完、正在做种（此时 status 仍是 active，做种结束后 aria2 才会删除未选中的文件），shareRatio 是当前分享率，seedRatio 是设置的目标分享率。", "input": "{\"status\":\"active\",\"query\":\"ubuntu\",\"offset\":0,\"limit\":50}" },
+    { "name": "taskAdd", "description": "只添加任务，不启动任何下载。url/urls 二选一，支持 headers、proxy、限速、连接数、HTTP/FTP 账号、checksum 和 aria2 options。磁力链或 .torrent 会先解析文件列表，普通链接会保持暂停；必须再调用 taskStart 才会真正开始。返回 gid、kind（magnet/torrent/direct）、requiresStart、mayRequireSelection、warning。磁力链没有 tracker 且未配置公共 Tracker 时返回 warning。", "input": "{\"url\":\"https://example.com/a.zip\",\"filename\":\"a.zip\",\"headers\":{\"Referer\":\"https://example.com\",\"User-Agent\":\"Mozilla/5.0\"},\"proxy\":\"http://127.0.0.1:7890\",\"max_download_limit\":\"5M\",\"split\":8,\"max_connection_per_server\":8,\"http_user\":\"u\",\"http_password\":\"p\",\"ftp_user\":\"u\",\"ftp_password\":\"p\",\"checksum\":\"sha-256=abc\",\"options\":{\"max-tries\":\"3\"}}" },
+    { "name": "taskAddTorrent", "description": "用本地 .torrent 种子文件添加任务，只添加、不启动，之后必须调用 taskStart。torrent 为种子文件内容的 base64（最大 2 MB），也可用 data URL；CLI 可直接用 --file torrent=./xxx.torrent 上传本地种子，无需手工编码。name 可选，仅用于展示。种子内的文件列表会立即可读，多文件任务需要把选中的 index 传给 taskStart。返回 gid、kind（固定 torrent）、requiresStart、mayRequireSelection、size。", "input": "{\"torrent\":\"<base64>\",\"name\":\"example.torrent\"}" },
+    { "name": "taskFiles", "description": "查看种子解析状态和文件列表，只读，不启动下载。返回 ready、phase、fileCount、selectedCount、selectionRequired、selectionLocked、files；files 每项含 index（1 开始）、name、path、length、selected。phase 为 metadata 时继续轮询；phase 为 removed 表示任务已被取消或删除，应停止轮询，不再重复调用；多文件任务在 paused 状态下如果没有 select-file，会返回 selectionRequired=true，需要把选中的 index 数组传给 taskStart.indexes。offset/limit 可翻页，limit 最大 2000。", "input": "{\"gid\":\"gid_xxx\",\"offset\":0,\"limit\":500}" },
+    { "name": "taskStart", "description": "启动一个已经添加、尚未开始的任务，是唯一的启动入口。多文件任务必须传 indexes（文件序号数组，1 开始）或 all:true；没有选择时返回 NEED_SELECTION。单文件任务和普通链接可以不传 indexes 直接启动。任务已经开始后不能再改文件选择，会返回 TASK_ALREADY_STARTED。返回 started、selectedCount、selectedLength。", "input": "{\"gid\":\"gid_xxx\",\"indexes\":[1,3]}" },
+    { "name": "settingsGet", "description": "读取下载设置：公共 Tracker 列表、全局上传上限和分享率。返回 trackers、count、uploadLimit（字节/秒）、uploadLimitKb（KB/秒）、seedRatio（做种分享率，默认 1，0 表示下载完成后不做种）。", "input": "{}" },
+    { "name": "settingsSet", "description": "保存下载设置并立即推送到运行中的 aria2。trackers 为公共 Tracker 数组；uploadLimit 为全局上传上限（字节/秒，0 表示不限制），也可传 uploadLimitKb（KB/秒）；seedRatio 为做种分享率（0 表示下载完成后不做种）。只传其中一项时保留其余项。返回保存后的 trackers、count、uploadLimit、uploadLimitKb、seedRatio、applied、warning。", "input": "{\"trackers\":[\"udp://tracker.opentrackr.org:1337/announce\"],\"uploadLimitKb\":512,\"seedRatio\":1}" },
+    { "name": "trackerGet", "description": "查看已配置的公共 Tracker 列表，兼容旧调用；新调用建议使用 settingsGet。", "input": "{}" },
+    { "name": "trackerSet", "description": "设置公共 Tracker，供后续没有 tr 参数的磁力链使用；兼容旧调用，新调用建议使用 settingsSet。传空数组清空。返回 trackers、count、applied。", "input": "{\"trackers\":[\"udp://tracker.opentrackr.org:1337/announce\"]}" },
+    { "name": "taskPause", "description": "暂停一个正在下载或等待中的任务。", "input": "{\"gid\":\"gid_xxx\"}" },
+    { "name": "taskResume", "description": "兼容别名，等同于 taskStart，只用于继续已选择文件或单文件的暂停任务；新调用请统一使用 taskStart。多文件未选择时返回 NEED_SELECTION。", "input": "{\"gid\":\"gid_xxx\"}" },
+    { "name": "taskCancel", "description": "取消任务并停止下载，保留已下载的部分文件，任务仍会出现在列表中。", "input": "{\"gid\":\"gid_xxx\"}" },
+    { "name": "taskDelete", "description": "删除任务记录，不删除已下载文件。传 cleanup:true 用于清理还没开始的任务残留的 .torrent、.aria2 临时文件；已开始或已完成的任务不会删除下载内容。", "input": "{\"gid\":\"gid_xxx\",\"cleanup\":true}" },
+    { "name": "taskFileDelete", "description": "删除任务已下载的本地文件。多文件任务只删除已选择的文件，未选择的文件从未落盘；任务处于 active/waiting 时需先 taskCancel。返回 deleted、missing。", "input": "{\"gid\":\"gid_xxx\"}" },
+    { "name": "daemonStatus", "description": "查看 aria2 下载服务是否运行，以及版本、活动任务数和全局速度。", "input": "{}" },
+    { "name": "daemonRestart", "description": "重启 aria2 下载服务，已有任务会从会话文件恢复；用于下载服务异常时恢复。", "input": "{}" }
+  ],
+  "permissions": { "process": true },
+  "requires": ["fs", "http", "process"]
+}

@@ -29,6 +29,26 @@
             <div class="pending-title">{{ appNameOf(update.appId) }}</div>
             <div class="pending-meta">{{ t('aiOpen.source') }}：{{ update.client }} · v{{ update.version }} · {{ update.time }}</div>
             <div class="pending-desc">{{ update.summary }}</div>
+            <div class="perm-line">
+              <span class="perm-label">{{ t('aiOpen.permDeclared') }}</span>
+              <span
+                v-for="key in permKeys(appOf(update.appId)?.pendingPermissions)"
+                :key="'perm-' + key"
+                class="perm-chip"
+                :class="{ add: permIsNew(appOf(update.appId)?.permissions, appOf(update.appId)?.pendingPermissions, key) }"
+              >{{ permIsNew(appOf(update.appId)?.permissions, appOf(update.appId)?.pendingPermissions, key) ? '+' : '' }}{{ permLabel(key) }}</span>
+              <span v-if="permKeys(appOf(update.appId)?.pendingPermissions).length === 0" class="perm-chip none">
+                {{ t('aiOpen.permNone') }}
+              </span>
+              <span
+                v-for="key in permRemovedKeys(appOf(update.appId)?.permissions, appOf(update.appId)?.pendingPermissions)"
+                :key="'del-' + key"
+                class="perm-chip del"
+              >−{{ permLabel(key) }}</span>
+              <span v-if="!permHasChange(appOf(update.appId)?.permissions, appOf(update.appId)?.pendingPermissions)" class="perm-same">
+                {{ t('aiOpen.permUnchanged') }}
+              </span>
+            </div>
           </div>
           <div class="pending-actions">
             <el-button type="primary" @click="acceptUpdate(update)">{{ t('aiOpen.acceptUpdate') }}</el-button>
@@ -53,6 +73,21 @@
             <span class="tag">{{ app.devTarget === 'pending' ? t('aiOpen.devUpdate') : t('aiOpen.devNew') }}</span>
             <span class="tag">{{ t('aiOpen.devTtl', { minutes: app.devTtlMinutes ?? 10 }) }}</span>
           </div>
+          <div class="perm-line">
+            <span class="perm-label">{{ t('aiOpen.permDeclared') }}</span>
+            <span
+              v-for="key in permKeys(app.devPermissions)"
+              :key="'perm-' + key"
+              class="perm-chip"
+              :class="{ add: app.devTarget === 'pending' && permIsNew(app.permissions, app.devPermissions, key) }"
+            >{{ app.devTarget === 'pending' && permIsNew(app.permissions, app.devPermissions, key) ? '+' : '' }}{{ permLabel(key) }}</span>
+            <span v-if="permKeys(app.devPermissions).length === 0" class="perm-chip none">{{ t('aiOpen.permNone') }}</span>
+            <span
+              v-for="key in app.devTarget === 'pending' ? permRemovedKeys(app.permissions, app.devPermissions) : []"
+              :key="'del-' + key"
+              class="perm-chip del"
+            >−{{ permLabel(key) }}</span>
+          </div>
           <div class="card-actions">
             <el-button size="small" @click="openDevPreview(app)">{{ t('aiOpen.devPreview') }}</el-button>
             <el-button v-if="app.devRunning" size="small" @click="closeDev(app)">{{ t('aiOpen.devClose') }}</el-button>
@@ -75,6 +110,11 @@
               {{ t('aiOpen.dirNeeds') }}：{{ app.dirNeeds.length === 0 ? t('aiOpen.dirNone') : t('aiOpen.dirCount', { count: app.dirNeeds.length }) }}
             </div>
             <div class="pending-desc">{{ appDescription(app) }}</div>
+            <div class="perm-line">
+              <span class="perm-label">{{ t('aiOpen.permDeclared') }}</span>
+              <span v-for="key in permKeys(app.permissions)" :key="'perm-' + key" class="perm-chip">{{ permLabel(key) }}</span>
+              <span v-if="permKeys(app.permissions).length === 0" class="perm-chip none">{{ t('aiOpen.permNone') }}</span>
+            </div>
           </div>
           <div class="pending-actions">
             <el-button type="primary" @click="publish(app)">{{ t('aiOpen.confirmList') }}</el-button>
@@ -100,6 +140,11 @@
           </span>
           <span class="tag">{{ app.renderMode === 'fullscreen' ? t('aiOpen.renderFull') : t('aiOpen.renderEmbedded') }}</span>
           <span class="tag">{{ app.dirNeeds.length === 0 ? t('aiOpen.dirNone') : t('aiOpen.dirCount', { count: app.dirNeeds.length }) }}</span>
+        </div>
+        <div class="perm-line">
+          <span class="perm-label">{{ t('aiOpen.permDeclared') }}</span>
+          <span v-for="key in permKeys(app.permissions)" :key="'perm-' + key" class="perm-chip">{{ permLabel(key) }}</span>
+          <span v-if="permKeys(app.permissions).length === 0" class="perm-chip none">{{ t('aiOpen.permNone') }}</span>
         </div>
         <div class="card-actions">
           <el-button v-if="app.origin !== 'builtin'" size="small" @click="pickIcon(app)">{{ t('aiOpen.uploadIcon') }}</el-button>
@@ -127,7 +172,7 @@
       </div>
     </template>
 
-    <el-dialog v-model="backupVisible" :title="t('aiOpen.backupTitle')" width="460px" append-to-body>
+    <el-dialog v-model="backupVisible" :title="t('aiOpen.backupTitle')" width="min(460px, calc(100vw - 32px))" append-to-body>
       <el-form label-position="top">
         <el-form-item :label="t('aiOpen.backupDir')">
           <FolderSelect v-model="backupDir" :placeholder="t('aiOpen.backupDirPlaceholder')" />
@@ -172,7 +217,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, h, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -195,6 +240,7 @@ import {
   uploadAppIcon,
   type AdminApp,
   type AiApp,
+  type AppPermissions,
   type AppUpdate,
   type BackupArchiveApp,
 } from '@/api/ai'
@@ -241,6 +287,9 @@ function toAiApp(item: AdminApp): AiApp {
     status: item.status,
     description: item.description,
     dirNeeds: item.dirs ?? [],
+    permissions: item.permissions,
+    pendingPermissions: item.pendingPermissions,
+    devPermissions: item.devPermissions,
     bindings: [],
     channelOnline: item.channelOnline,
     lastUsed: '—',
@@ -295,6 +344,64 @@ function appOf(id: string): AiApp | undefined {
 function appNameOf(id: string): string {
   const app = appOf(id)
   return app ? appDisplayName(app) : ''
+}
+
+const PERM_KEYS = ['notify', 'udp', 'process'] as const
+const PERM_LABELS: Record<(typeof PERM_KEYS)[number], string> = {
+  notify: 'aiOpen.permNotify',
+  udp: 'aiOpen.permUdp',
+  process: 'aiOpen.permProcess',
+}
+
+function permKeys(perms?: AppPermissions | null): (typeof PERM_KEYS)[number][] {
+  return PERM_KEYS.filter(key => perms?.[key])
+}
+
+function permLabel(key: (typeof PERM_KEYS)[number]): string {
+  return t(PERM_LABELS[key])
+}
+
+function permText(perms?: AppPermissions | null): string {
+  const list = permKeys(perms).map(permLabel)
+  return list.length ? list.join('、') : t('aiOpen.permNone')
+}
+
+function permDiff(current?: AppPermissions | null, next?: AppPermissions | null): { added: string[]; removed: string[] } {
+  const currentKeys = permKeys(current)
+  const nextKeys = permKeys(next)
+  return {
+    added: nextKeys.filter(key => !currentKeys.includes(key)).map(permLabel),
+    removed: currentKeys.filter(key => !nextKeys.includes(key)).map(permLabel),
+  }
+}
+
+function permIsNew(current: AppPermissions | null | undefined, next: AppPermissions | null | undefined, key: (typeof PERM_KEYS)[number]): boolean {
+  return Boolean(next?.[key]) && !current?.[key]
+}
+
+function permRemovedKeys(current?: AppPermissions | null, next?: AppPermissions | null): (typeof PERM_KEYS)[number][] {
+  return permKeys(current).filter(key => !next?.[key])
+}
+
+function permHasChange(current?: AppPermissions | null, next?: AppPermissions | null): boolean {
+  return permKeys(current).some(key => !next?.[key]) || permKeys(next).some(key => !current?.[key])
+}
+
+function devDiffOf(app: AiApp): { added: string[]; removed: string[] } {
+  if (app.devTarget !== 'pending') return { added: [], removed: [] }
+  return permDiff(app.permissions, app.devPermissions)
+}
+
+function permMessage(lines: string[]) {
+  return h('div', { style: { whiteSpace: 'pre-line', lineHeight: '1.7' } }, lines.join('\n'))
+}
+
+function permLines(perms?: AppPermissions | null, diff?: { added: string[]; removed: string[] }): string[] {
+  const lines = [`${t('aiOpen.permDeclared')}：${permText(perms)}`]
+  if (diff?.added.length) lines.push(`${t('aiOpen.permAdded')}：${diff.added.join('、')}`)
+  if (diff?.removed.length) lines.push(`${t('aiOpen.permRemoved')}：${diff.removed.join('、')}`)
+  if (diff && !diff.added.length && !diff.removed.length) lines.push(t('aiOpen.permUnchanged'))
+  return lines
 }
 
 function openBackup(): void {
@@ -367,11 +474,18 @@ async function doRestore(): Promise<void> {
 }
 
 async function publish(app: AiApp): Promise<void> {
+  if (app.status === 'pending') {
+    try {
+      await ElMessageBox.confirm(permMessage(permLines(app.permissions)), t('aiOpen.confirmList'), { type: 'warning' })
+    } catch {
+      return
+    }
+  }
   try {
     await publishApp(app.id)
     app.status = 'active'
     ElMessage.success(t('aiOpen.confirmList'))
-    await listApps().catch(() => {})
+    await Promise.all([loadAdmin().catch(() => {}), listApps().catch(() => {})])
   } catch {}
 }
 
@@ -407,8 +521,16 @@ async function removeDev(app: AiApp): Promise<void> {
 }
 
 async function promoteDev(app: AiApp): Promise<void> {
+  const diff = app.devTarget === 'pending' ? devDiffOf(app) : undefined
   try {
-    await ElMessageBox.confirm(t('aiOpen.devPromoteConfirm', { name: appDisplayName(app) }), t('common.confirm'), { type: 'warning' })
+    await ElMessageBox.confirm(
+      permMessage([
+        t('aiOpen.devPromoteConfirm', { name: appDisplayName(app) }),
+        ...permLines(app.devPermissions, diff),
+      ]),
+      t('common.confirm'),
+      { type: 'warning' },
+    )
   } catch {
     return
   }
@@ -421,8 +543,10 @@ async function promoteDev(app: AiApp): Promise<void> {
     app.devActive = false
     app.devRunning = false
     ElMessage.success(t('aiOpen.devPromote'))
-    await loadAdmin().catch(() => {})
-  } catch {}
+  } catch {
+  } finally {
+    await Promise.all([loadAdmin().catch(() => {}), listApps().catch(() => {})])
+  }
 }
 
 async function unpublish(app: AiApp): Promise<void> {
@@ -458,13 +582,23 @@ async function rejectPending(app: AiApp): Promise<void> {
 }
 
 async function acceptUpdate(update: AppUpdate): Promise<void> {
+  const app = appOf(update.appId)
+  try {
+    await ElMessageBox.confirm(
+      permMessage(permLines(app?.pendingPermissions, permDiff(app?.permissions, app?.pendingPermissions))),
+      t('aiOpen.acceptUpdate'),
+      { type: 'warning' },
+    )
+  } catch {
+    return
+  }
   try {
     await acceptAppUpdate(update.appId)
     const app = appOf(update.appId)
     if (app) app.version = update.version
     updates.value = updates.value.filter(u => u.id !== update.id)
     ElMessage.success(t('aiOpen.acceptUpdate'))
-    await listApps().catch(() => {})
+    await Promise.all([loadAdmin().catch(() => {}), listApps().catch(() => {})])
   } catch {}
 }
 
@@ -699,6 +833,47 @@ async function importApps(event: Event): Promise<void> {
 }
 .tag.builtin {
   color: var(--el-color-primary);
+}
+.perm-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 10px 0 12px;
+  font-size: 12px;
+  line-height: 20px;
+  color: var(--el-text-color-secondary);
+}
+.perm-label {
+  color: var(--el-text-color-secondary);
+  margin-right: 2px;
+}
+.perm-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 10px;
+  background: var(--el-fill-color);
+  color: var(--el-text-color-regular);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.perm-chip.none {
+  padding: 0;
+  background: transparent;
+  color: var(--el-text-color-placeholder);
+}
+.perm-chip.add {
+  color: #10b981;
+  background: rgba(16, 185, 129, 0.12);
+}
+.perm-chip.del {
+  color: #ef4444;
+  background: rgba(239, 68, 68, 0.12);
+}
+.perm-same {
+  color: var(--el-text-color-placeholder);
 }
 .card-actions {
   display: flex;

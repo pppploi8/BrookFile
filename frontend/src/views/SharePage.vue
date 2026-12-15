@@ -245,7 +245,7 @@ watch(code, () => {
 }
 
 .file-type-icon.is-folder {
-  color: #e6a23c;
+  color: var(--el-color-warning);
 }
 
 .file-detail {

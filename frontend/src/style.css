@@ -67,6 +67,24 @@ body.mobile-shell #app {
   overflow-x: hidden !important;
 }
 
+/* EPUB 跨章节换页时保留旧页快照，避免 iframe 重建期间整页空白。 */
+::view-transition-old(root) {
+  animation: none;
+  opacity: 1;
+}
+::view-transition-new(root) {
+  animation: epub-page-in 0.1s both;
+}
+@keyframes epub-page-in {
+  0%,
+  99% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
 .el-drawer__body {
   padding: 0 20px;
 }

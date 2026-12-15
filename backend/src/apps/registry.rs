@@ -1,9 +1,10 @@
 use crate::apps::manifest::Manifest;
-use rust_embed::Embed;
+use crate::apps::package::AppPackage;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 
 pub const SOURCE_APP: &str = "app";
 pub const SOURCE_BUILTIN: &str = "builtin";
@@ -11,12 +12,6 @@ pub const SOURCE_BUILTIN: &str = "builtin";
 fn default_revision() -> u64 {
     1
 }
-pub const BUILTIN_IDS: &[&str] = &["notes", "passwords", "ebooks", "schedule"];
-
-#[derive(Embed)]
-#[folder = "builtin-apps"]
-struct BuiltinAssets;
-
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct AppMeta {
@@ -42,6 +37,7 @@ pub struct AppMeta {
 pub struct AppRecord {
     pub app_id: String,
     pub dir: PathBuf,
+    pub package: Arc<AppPackage>,
     pub meta: AppMeta,
     pub manifest: Manifest,
     pub pending: Option<(AppMeta, Manifest)>,
@@ -83,61 +79,190 @@ pub fn apps_root() -> PathBuf {
 }
 
 pub fn builtin_root() -> PathBuf {
-    work_root().join(".builtin-apps")
-}
-
-fn embedded_builtin_file(path: &str) -> Option<Vec<u8>> {
-    BuiltinAssets::get(path).map(|file| file.data.into_owned())
-}
-
-/// 把随二进制发布的内置应用同步到工作目录。内置应用不可删除，
-/// 每次启动覆盖包内容，但保留 meta.json / backup / pending。
-pub fn install_builtins() -> Result<(), String> {
-    let root = builtin_root();
-    fs::create_dir_all(&root).map_err(|e| e.to_string())?;
-    for app_id in BUILTIN_IDS {
-        let prefix = format!("{}/", app_id);
-        let paths: Vec<String> = BuiltinAssets::iter()
-            .filter(|path| path.starts_with(&prefix))
-            .map(|path| path.to_string())
-            .collect();
-        if paths.is_empty() {
-            continue;
-        }
-        let target = root.join(app_id);
-        fs::create_dir_all(&target).map_err(|e| e.to_string())?;
-        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("builtin-apps");
-        let same_as_source = fs::canonicalize(&target).ok() == fs::canonicalize(&source).ok();
-        if !same_as_source {
-            clear_dir(&target, &["meta.json", "backup", "pending"])?;
-        }
-        for path in paths {
-            let bytes = match embedded_builtin_file(&path) {
-                Some(bytes) => bytes,
-                None => continue,
-            };
-            let rel = path.trim_start_matches(&prefix);
-            let dest = match safe_join(&target, rel) {
-                Some(dest) => dest,
-                None => continue,
-            };
-            if let Some(parent) = dest.parent() {
-                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-            }
-            fs::write(&dest, bytes).map_err(|e| e.to_string())?;
+    if let Ok(value) = std::env::var("BROOKFILE_BUILTIN_APPS_DIR") {
+        if !value.trim().is_empty() {
+            return PathBuf::from(value);
         }
     }
-    Ok(())
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|path| path.parent().map(Path::to_path_buf));
+    if let Some(dir) = &exe_dir {
+        let sibling = dir.join("builtin-apps");
+        if sibling.exists() {
+            return sibling;
+        }
+    }
+    #[cfg(debug_assertions)]
+    if std::env::var("BROOKFILE_BUILTIN_APPS_DIR").is_err() {
+        for dev in [
+            work_root().join("builtin-apps"),
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("builtin-apps"),
+        ] {
+            if dev.exists() {
+                return dev;
+            }
+        }
+    }
+    exe_dir.unwrap_or_else(work_root).join("builtin-apps")
 }
 
-pub fn valid_app_id(app_id: &str) -> bool {
-    !app_id.is_empty()
-        && app_id.len() <= 64
-        && app_id
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
-        && !app_id.starts_with('-')
-        && !app_id.ends_with('-')
+fn builtin_manifest_path(root: &Path) -> PathBuf {
+    if let Ok(value) = std::env::var("BROOKFILE_BUILTIN_APPS_MANIFEST") {
+        if !value.trim().is_empty() {
+            return PathBuf::from(value);
+        }
+    }
+    root.parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("builtin-apps.json")
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct BuiltinManifest {
+    #[serde(default)]
+    apps: Vec<String>,
+}
+
+static BUILTIN_CACHE: OnceLock<Mutex<Option<Vec<AppRecord>>>> = OnceLock::new();
+
+fn builtin_cache() -> &'static Mutex<Option<Vec<AppRecord>>> {
+    BUILTIN_CACHE.get_or_init(|| Mutex::new(None))
+}
+
+/// 启动时索引二进制同级的内置应用 tar；只读 tar 头，不解压、不落盘。
+pub fn init_builtins() -> Result<usize, String> {
+    let records = load_builtin_records()?;
+    let count = records.len();
+    let mut guard = builtin_cache().lock().unwrap_or_else(|e| e.into_inner());
+    *guard = Some(records);
+    Ok(count)
+}
+
+fn builtin_records() -> Vec<AppRecord> {
+    let guard = builtin_cache().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(records) = guard.as_ref() {
+        return records.clone();
+    }
+    drop(guard);
+    let records = load_builtin_records().unwrap_or_default();
+    let mut guard = builtin_cache().lock().unwrap_or_else(|e| e.into_inner());
+    if guard.is_none() {
+        *guard = Some(records.clone());
+    }
+    guard.as_ref().cloned().unwrap_or(records)
+}
+
+fn load_builtin_records() -> Result<Vec<AppRecord>, String> {
+    let root = builtin_root();
+    if !root.exists() {
+        return Ok(Vec::new());
+    }
+    let mut records = Vec::new();
+    let manifest_path = builtin_manifest_path(&root);
+    let names = if manifest_path.is_file() {
+        let text = fs::read_to_string(&manifest_path).map_err(|e| e.to_string())?;
+        let manifest: BuiltinManifest = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+        manifest.apps
+    } else {
+        let mut names = Vec::new();
+        if let Ok(entries) = fs::read_dir(&root) {
+            for entry in entries.flatten() {
+                let name = match entry.file_name().to_str() {
+                    Some(name) => name.to_string(),
+                    None => continue,
+                };
+                if name.ends_with(".tar") {
+                    names.push(name);
+                }
+            }
+        }
+        names.sort();
+        names
+    };
+
+    for name in names {
+        if name.contains('/') || name.contains('\\') || !name.ends_with(".tar") {
+            continue;
+        }
+        let app_id = name.trim_end_matches(".tar");
+        if !valid_app_id(app_id) {
+            continue;
+        }
+        let path = root.join(&name);
+        if !path.is_file() {
+            continue;
+        }
+        match load_tar_record(app_id, &path) {
+            Ok(record) => records.push(record),
+            Err(e) => eprintln!("Skip builtin app {}: {}", name, e),
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    if records.is_empty() {
+        records.extend(load_builtin_dir_records(&root));
+    }
+
+    records.sort_by(|a, b| a.app_id.cmp(&b.app_id));
+    Ok(records)
+}
+
+#[cfg(debug_assertions)]
+fn load_builtin_dir_records(root: &Path) -> Vec<AppRecord> {
+    let mut records = Vec::new();
+    let entries = match fs::read_dir(root) {
+        Ok(entries) => entries,
+        Err(_) => return records,
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let app_id = match path.file_name().and_then(|name| name.to_str()) {
+            Some(name) if valid_app_id(name) => name.to_string(),
+            _ => continue,
+        };
+        if !path.join("app.json").is_file() {
+            continue;
+        }
+        if let Some(record) = load_dir_record(&app_id, &path, SOURCE_BUILTIN) {
+            records.push(record);
+        }
+    }
+    records
+}
+
+fn load_tar_record(app_id: &str, path: &Path) -> Result<AppRecord, String> {
+    let package = Arc::new(AppPackage::from_tar(path)?);
+    let manifest: Manifest = match package.read_text("app.json") {
+        Ok(text) => serde_json::from_str(&text).map_err(|e| e.to_string())?,
+        Err(e) => return Err(format!("app.json: {}", e)),
+    };
+    let submitted_at = fs::metadata(path)
+        .and_then(|meta| meta.modified())
+        .map(|time| chrono::DateTime::<chrono::Utc>::from(time).format("%Y-%m-%d %H:%M:%S").to_string())
+        .unwrap_or_default();
+    let meta = AppMeta {
+        app_id: app_id.to_string(),
+        version: manifest.version.clone(),
+        revision: 1,
+        submitted_at,
+        source: SOURCE_BUILTIN.to_string(),
+        connection_id: None,
+        client_name: None,
+        builtin: true,
+    };
+    Ok(AppRecord {
+        app_id: app_id.to_string(),
+        dir: path.to_path_buf(),
+        package,
+        meta,
+        manifest,
+        pending: None,
+        source: SOURCE_BUILTIN.to_string(),
+    })
 }
 
 fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {
@@ -170,7 +295,7 @@ pub fn load_meta(dir: &Path, app_id: &str, builtin: bool) -> AppMeta {
     }
 }
 
-fn load_record(app_id: &str, dir: &Path, source: &str) -> Option<AppRecord> {
+fn load_dir_record(app_id: &str, dir: &Path, source: &str) -> Option<AppRecord> {
     let manifest = read_json::<Manifest>(&dir.join("app.json"))?;
     let builtin = source == SOURCE_BUILTIN;
     let mut meta = load_meta(dir, app_id, builtin);
@@ -209,6 +334,7 @@ fn load_record(app_id: &str, dir: &Path, source: &str) -> Option<AppRecord> {
     Some(AppRecord {
         app_id: app_id.to_string(),
         dir: dir.to_path_buf(),
+        package: Arc::new(AppPackage::from_dir(dir.to_path_buf())),
         meta,
         manifest,
         pending,
@@ -216,30 +342,44 @@ fn load_record(app_id: &str, dir: &Path, source: &str) -> Option<AppRecord> {
     })
 }
 
-pub fn scan() -> Vec<AppRecord> {
+pub fn valid_app_id(app_id: &str) -> bool {
+    !app_id.is_empty()
+        && app_id.len() <= 64
+        && app_id
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        && !app_id.starts_with('-')
+        && !app_id.ends_with('-')
+}
+
+fn scan_app_root() -> Vec<AppRecord> {
     let mut records: Vec<AppRecord> = Vec::new();
-    for (root, source) in [(apps_root(), SOURCE_APP), (builtin_root(), SOURCE_BUILTIN)] {
-        let entries = match fs::read_dir(&root) {
-            Ok(e) => e,
-            Err(_) => continue,
+    let entries = match fs::read_dir(apps_root()) {
+        Ok(entries) => entries,
+        Err(_) => return records,
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let app_id = match path.file_name().and_then(|name| name.to_str()) {
+            Some(name) if !name.starts_with('.') && valid_app_id(name) => name.to_string(),
+            _ => continue,
         };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if !path.is_dir() {
-                continue;
-            }
-            let app_id = match path.file_name().and_then(|n| n.to_str()) {
-                Some(name) if !name.starts_with('.') && valid_app_id(name) => name.to_string(),
-                _ => continue,
-            };
-            if !path.join("app.json").is_file() {
-                continue;
-            }
-            if let Some(record) = load_record(&app_id, &path, source) {
-                records.push(record);
-            }
+        if !path.join("app.json").is_file() {
+            continue;
+        }
+        if let Some(record) = load_dir_record(&app_id, &path, SOURCE_APP) {
+            records.push(record);
         }
     }
+    records
+}
+
+pub fn scan() -> Vec<AppRecord> {
+    let mut records = scan_app_root();
+    records.extend(builtin_records());
     records.sort_by(|a, b| a.app_id.cmp(&b.app_id));
     records
 }
@@ -250,13 +390,15 @@ pub fn load(app_id: &str) -> Option<AppRecord> {
     }
     let app_dir = apps_root().join(app_id);
     if app_dir.is_dir() && app_dir.join("app.json").is_file() {
-        return load_record(app_id, &app_dir, SOURCE_APP);
+        return load_dir_record(app_id, &app_dir, SOURCE_APP);
     }
-    let builtin_dir = builtin_root().join(app_id);
-    if builtin_dir.is_dir() && builtin_dir.join("app.json").is_file() {
-        return load_record(app_id, &builtin_dir, SOURCE_BUILTIN);
-    }
-    None
+    builtin_records()
+        .into_iter()
+        .find(|record| record.app_id == app_id)
+}
+
+pub fn is_builtin_id(app_id: &str) -> bool {
+    builtin_records().iter().any(|record| record.app_id == app_id)
 }
 
 pub fn app_dir_of(app_id: &str) -> Option<PathBuf> {
@@ -264,11 +406,10 @@ pub fn app_dir_of(app_id: &str) -> Option<PathBuf> {
     if app_dir.is_dir() {
         return Some(app_dir);
     }
-    let builtin_dir = builtin_root().join(app_id);
-    if builtin_dir.is_dir() {
-        return Some(builtin_dir);
-    }
-    None
+    builtin_records()
+        .into_iter()
+        .find(|record| record.app_id == app_id)
+        .map(|record| record.dir)
 }
 
 fn safe_join(base: &Path, relative: &str) -> Option<PathBuf> {

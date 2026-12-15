@@ -275,6 +275,7 @@ pub struct AppHub {
     pub notify: Arc<NotifyService>,
     pub rooms: RoomHub,
     pub tunnels: TunnelHub,
+    pub processes: crate::apps::processes::ProcessRegistry,
     background: Mutex<HashMap<(String, String), BgHandle>>,
     dev_background: Mutex<HashMap<(String, String), BgHandle>>,
     dev_runtimes: Mutex<HashMap<(String, String), DevRuntime>>,
@@ -305,6 +306,7 @@ impl AppHub {
             notify,
             rooms: RoomHub::new(),
             tunnels: TunnelHub::new(),
+            processes: crate::apps::processes::ProcessRegistry::new(),
             background: Mutex::new(HashMap::new()),
             dev_background: Mutex::new(HashMap::new()),
             dev_runtimes: Mutex::new(HashMap::new()),
@@ -387,6 +389,54 @@ impl AppHub {
                     None => PathBuf::from(&row.path),
                 };
                 map.insert(row.dir_key.clone(), (row.path.clone(), abs));
+            }
+        }
+        map
+    }
+
+    pub fn program_bindings_for(&self, user_id: &str, app_id: &str) -> HashMap<String, String> {
+        let mut map = HashMap::new();
+        if let Ok(rows) = self.models.program_binding_model.list(user_id, app_id) {
+            for row in rows {
+                if !row.path.trim().is_empty() {
+                    map.insert(row.program_key, row.path);
+                }
+            }
+        }
+        map
+    }
+
+    pub fn resolve_app_program(&self, user_id: &str, app_id: &str, key: &str) -> Result<PathBuf, String> {
+        let record = registry::load(app_id).ok_or_else(|| "APP_NOT_FOUND".to_string())?;
+        let program = record
+            .manifest
+            .programs
+            .iter()
+            .find(|item| item.key == key)
+            .ok_or_else(|| "PROGRAM_NOT_DECLARED".to_string())?;
+        let selected = self
+            .program_bindings_for(user_id, app_id)
+            .remove(key)
+            .unwrap_or_default();
+        if !selected.trim().is_empty() {
+            return crate::apps::programs::canonical_program_path(&selected);
+        }
+        crate::apps::programs::resolve_command(&program.command)
+    }
+
+    pub fn detected_programs(&self, user_id: &str, app_id: &str) -> HashMap<String, PathBuf> {
+        let mut map = HashMap::new();
+        let record = match registry::load(app_id) {
+            Some(record) => record,
+            None => return map,
+        };
+        let selected = self.program_bindings_for(user_id, app_id);
+        for program in &record.manifest.programs {
+            if selected.contains_key(&program.key) {
+                continue;
+            }
+            if let Ok(path) = crate::apps::programs::resolve_command(&program.command) {
+                map.insert(program.key.clone(), path);
             }
         }
         map
@@ -662,13 +712,14 @@ impl AppHub {
             source: "background".to_string(),
             source_name: Some(bg.module.clone()),
             notify_allowed: launch.manifest.permissions.notify,
+            udp_allowed: launch.manifest.permissions.udp,
             sqlite: Mutex::new(HashMap::new()),
             dev: true,
             imports: launch.manifest.imports.clone(),
         });
 
         let init_name = if bg.module.is_empty() { "init".to_string() } else { bg.module.clone() };
-        let package_dir = launch.package_dir.clone();
+        let package = Arc::new(crate::apps::package::AppPackage::from_dir(launch.package_dir.clone()));
         let script = bg.script.clone();
         let (tx, rx) = std::sync::mpsc::channel::<BgCommand>();
         let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<(), String>>();
@@ -681,7 +732,7 @@ impl AppHub {
         let app_id_owned = app_id.to_string();
         let user_id_owned = user_id.to_string();
         std::thread::spawn(move || {
-            let session = match JsSession::new(&package_dir, Arc::clone(&exec), &script) {
+            let session = match JsSession::new(Arc::clone(&package), Arc::clone(&exec), &script) {
                 Ok(session) => session,
                 Err(e) => {
                     let _ = ready_tx.send(Err(e));
@@ -792,13 +843,14 @@ impl AppHub {
             source: "background".to_string(),
             source_name: Some(format!("{}#{}", bg.module, job_id)),
             notify_allowed: launch.manifest.permissions.notify,
+            udp_allowed: launch.manifest.permissions.udp,
             sqlite: Mutex::new(HashMap::new()),
             dev: true,
             imports: launch.manifest.imports.clone(),
         });
 
         let init_name = if bg.module.is_empty() { "init".to_string() } else { bg.module.clone() };
-        let package_dir = launch.package_dir.clone();
+        let package = Arc::new(crate::apps::package::AppPackage::from_dir(launch.package_dir.clone()));
         let script = bg.script.clone();
         let hub = Arc::clone(self);
         let job_name = name.to_string();
@@ -821,7 +873,7 @@ impl AppHub {
                 job.state = "running".to_string();
                 job.message = Some("运行中".to_string());
             });
-            let session = match JsSession::new_with_cancel(&package_dir, Arc::clone(&exec), &script, Some(Arc::clone(&thread_cancel))) {
+            let session = match JsSession::new_with_cancel(Arc::clone(&package), Arc::clone(&exec), &script, Some(Arc::clone(&thread_cancel))) {
                 Ok(session) => session,
                 Err(e) => {
                     hub.finish_background_job(&thread_job_id, "failed", None, Some(json!({ "code": "E_RUNTIME", "message": e })));
@@ -904,8 +956,9 @@ impl AppHub {
         let hook_name = format!("{}:{}", hook.dir, hook.method);
         let exec_dirs = bindings.into_iter().map(|(key, (_, path))| (key, path)).collect();
         let notify_allowed = record.manifest.permissions.notify;
+        let udp_allowed = record.manifest.permissions.udp;
         let imports = record.manifest.imports.clone();
-        let package_dir = record.dir.clone();
+        let package = Arc::clone(&record.package);
 
         std::thread::spawn(move || {
             let exec = Arc::new(ExecCtx {
@@ -916,12 +969,13 @@ impl AppHub {
                 source: "file_hook".to_string(),
                 source_name: Some(hook_name.clone()),
                 notify_allowed,
+                udp_allowed,
                 sqlite: Mutex::new(HashMap::new()),
                 dev: false,
                 imports,
             });
             let started = Instant::now();
-            if let Err(error) = run_with_session(&package_dir, exec, &script, &method, payload, Duration::from_secs(60)) {
+            if let Err(error) = run_with_session(Arc::clone(&package), exec, &script, &method, payload, Duration::from_secs(60)) {
                 let duration = started.elapsed().as_millis() as i64;
                 hub.log(
                     &app,
@@ -1001,13 +1055,14 @@ impl AppHub {
             source: "background".to_string(),
             source_name: Some(format!("{}#{}", bg.module, job_id)),
             notify_allowed: record.manifest.permissions.notify,
+            udp_allowed: record.manifest.permissions.udp,
             sqlite: Mutex::new(HashMap::new()),
             dev: false,
             imports: record.manifest.imports.clone(),
         });
 
         let init_name = if bg.module.is_empty() { "init".to_string() } else { bg.module.clone() };
-        let package_dir = record.dir.clone();
+        let package = Arc::clone(&record.package);
         let script = bg.script.clone();
         let hub = Arc::clone(self);
         let job_name = name.to_string();
@@ -1030,7 +1085,7 @@ impl AppHub {
                 job.state = "running".to_string();
                 job.message = Some("运行中".to_string());
             });
-            let session = match JsSession::new_with_cancel(&package_dir, Arc::clone(&exec), &script, Some(Arc::clone(&thread_cancel))) {
+            let session = match JsSession::new_with_cancel(Arc::clone(&package), Arc::clone(&exec), &script, Some(Arc::clone(&thread_cancel))) {
                 Ok(session) => session,
                 Err(e) => {
                     hub.finish_background_job(&thread_job_id, "failed", None, Some(json!({ "code": "E_RUNTIME", "message": e })));
@@ -1186,13 +1241,14 @@ impl AppHub {
             source: "background".to_string(),
             source_name: Some(bg.module.clone()),
             notify_allowed: record.manifest.permissions.notify,
+            udp_allowed: record.manifest.permissions.udp,
             sqlite: Mutex::new(HashMap::new()),
             dev: false,
             imports: record.manifest.imports.clone(),
         });
 
         let init_name = if bg.module.is_empty() { "init".to_string() } else { bg.module.clone() };
-        let package_dir = record.dir.clone();
+        let package = Arc::clone(&record.package);
         let script = bg.script.clone();
         let (tx, rx) = std::sync::mpsc::channel::<BgCommand>();
         let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<(), String>>();
@@ -1205,7 +1261,7 @@ impl AppHub {
         let app_id_owned = app_id.to_string();
         let user_id_owned = user_id.to_string();
         std::thread::spawn(move || {
-            let session = match JsSession::new(&package_dir, Arc::clone(&exec), &script) {
+            let session = match JsSession::new(Arc::clone(&package), Arc::clone(&exec), &script) {
                 Ok(session) => session,
                 Err(e) => {
                     let _ = ready_tx.send(Err(e));
@@ -1453,12 +1509,13 @@ impl AppHub {
             source: "lifecycle".to_string(),
             source_name: Some(which.to_string()),
             notify_allowed: record.manifest.permissions.notify,
+            udp_allowed: record.manifest.permissions.udp,
             sqlite: Mutex::new(HashMap::new()),
             dev: false,
             imports: record.manifest.imports.clone(),
         });
         let started = Instant::now();
-        let result = run_with_session(&record.dir, Arc::clone(&exec), &record.manifest.entry.script, method, json!({}), Duration::from_secs(15));
+        let result = run_with_session(Arc::clone(&record.package), Arc::clone(&exec), &record.manifest.entry.script, method, json!({}), Duration::from_secs(15));
         let duration = started.elapsed().as_millis() as i64;
         match result {
             Ok(_) => self.log(app_id, user_id, "lifecycle", Some(which), "debug", &format!("生命周期 {} 完成", which), Some(duration), None),
@@ -1583,8 +1640,9 @@ impl AppHub {
                     let script = timer.script.clone();
                     let method = timer.method.clone();
                     let timer_name = timer.name.clone();
-                    let dir = record.dir.clone();
+                    let package = Arc::clone(&record.package);
                     let notify_allowed = record.manifest.permissions.notify;
+                    let udp_allowed = record.manifest.permissions.udp;
                     let imports = record.manifest.imports.clone();
                     std::thread::spawn(move || {
                         let bindings = hub.binding_paths(&user, &app_id);
@@ -1596,12 +1654,13 @@ impl AppHub {
                             source: "timer".to_string(),
                             source_name: Some(timer_name.clone()),
                             notify_allowed,
+                            udp_allowed,
                             sqlite: Mutex::new(HashMap::new()),
                             dev: false,
                             imports: imports.clone(),
                         });
                         let started = Instant::now();
-                        let result = run_with_session(&dir, exec, &script, &method, json!({}), Duration::from_secs(60));
+                        let result = run_with_session(Arc::clone(&package), exec, &script, &method, json!({}), Duration::from_secs(60));
                         let duration = started.elapsed().as_millis() as i64;
                         match result {
                             Ok(_) => hub.log(&app_id, &user, "timer", Some(&timer_name), "debug", &format!("定时任务 {} 完成", timer_name), Some(duration), None),
@@ -1717,8 +1776,9 @@ impl AppHub {
                 let script = timer.script.clone();
                 let method = timer.method.clone();
                 let timer_name = timer.name.clone();
-                let dir = package.record.dir.clone();
+                let package_ref = Arc::clone(&package.record.package);
                 let notify_allowed = package.record.manifest.permissions.notify;
+                let udp_allowed = package.record.manifest.permissions.udp;
                 let imports = package.record.manifest.imports.clone();
                 let timer_bindings = bindings.clone();
                 std::thread::spawn(move || {
@@ -1730,12 +1790,13 @@ impl AppHub {
                         source: "timer".to_string(),
                         source_name: Some(timer_name.clone()),
                         notify_allowed,
+                        udp_allowed,
                         sqlite: Mutex::new(HashMap::new()),
                         dev: true,
                         imports,
                     });
                     let started = Instant::now();
-                    let result = run_with_session(&dir, exec, &script, &method, json!({}), Duration::from_secs(60));
+                    let result = run_with_session(Arc::clone(&package_ref), exec, &script, &method, json!({}), Duration::from_secs(60));
                     let duration = started.elapsed().as_millis() as i64;
                     match result {
                         Ok(_) => hub.log_with_dev(&app_id, &user, "timer", Some(&timer_name), "debug", &format!("定时任务 {} 完成", timer_name), Some(duration), None, true),

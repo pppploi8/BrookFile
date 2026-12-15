@@ -260,6 +260,7 @@
 
     <el-dialog
       v-model="exceptionVisible"
+      modal-class="exception-dialog-overlay"
       :title="exceptionState?.sourceStatus === 'content_changed' ? t('ebook.srcChangedTitle') : t('ebook.srcMissingTitle')"
       :width="exceptionDialogWidth"
     >
@@ -1271,7 +1272,7 @@ onUnmounted(() => {
 }
 
 .picker-icon.is-folder {
-  color: #e6a23c;
+  color: var(--el-color-warning);
 }
 
 .picker-name {
@@ -1429,7 +1430,8 @@ onUnmounted(() => {
   line-height: 1.7;
   color: var(--el-text-color-regular);
   margin: 0;
-  word-break: break-all;
+  word-break: normal;
+  overflow-wrap: anywhere;
 }
 
 /* ===== Mobile ===== */
@@ -1486,6 +1488,46 @@ onUnmounted(() => {
   .el-message-box {
     width: 92% !important;
     max-width: 92% !important;
+  }
+
+  /* 异常弹窗：三条处理动作在窄屏保持同一行，按文案长度分配宽度 */
+  .exception-dialog-overlay .el-dialog {
+    width: calc(100vw - 24px) !important;
+    max-width: calc(100vw - 24px) !important;
+    margin-left: auto;
+    margin-right: auto;
+  }
+
+  .exception-dialog-overlay .el-dialog__header {
+    padding: 16px 14px 10px;
+  }
+
+  .exception-dialog-overlay .el-dialog__body {
+    padding: 0 14px 4px;
+  }
+
+  .exception-dialog-overlay .el-dialog__footer {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 12px 14px 16px;
+  }
+
+  .exception-dialog-overlay .el-dialog__footer .el-button {
+    flex: 0.7 1 0;
+    min-width: 0;
+    margin: 0 !important;
+    padding: 0 4px;
+    font-size: clamp(12px, 3.6vw, 14px);
+    white-space: nowrap;
+  }
+
+  .exception-dialog-overlay .el-dialog__footer .el-button:nth-child(2) {
+    flex-grow: 1.15;
+  }
+
+  .exception-dialog-overlay .el-dialog__footer .el-button:nth-child(3) {
+    flex-grow: 1.35;
   }
 }
 </style>

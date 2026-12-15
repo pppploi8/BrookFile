@@ -1,15 +1,10 @@
 <template>
-  <div class="home-container" :class="{ dark: themeStore.isDark, 'mobile-layout': isMobileLayout }">
+  <div class="home-container" :class="{ dark: themeStore.isDark, ink: themeStore.isInk, 'mobile-layout': isMobileLayout }">
     <!-- PC端侧边栏 -->
     <aside class="sidebar" v-if="!isMobileLayout">
       <div class="sidebar-header">
         <div class="logo">
-          <div class="logo-icon" v-if="!userStore.systemLogoUrl">
-            <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
-              <path d="M3 7V17C3 18.1046 3.89543 19 5 19H19C20.1046 19 21 18.1046 21 17V9C21 7.89543 20.1046 7 19 7H13L11 5H5C3.89543 5 3 5.89543 3 7Z" fill="currentColor"/>
-            </svg>
-          </div>
-          <img v-else :src="userStore.systemLogoUrl" class="logo-image" alt="Logo" />
+          <BrandLogo :src="userStore.systemLogoUrl" :size="40" />
           <span class="logo-text">{{ userStore.systemName }}</span>
         </div>
       </div>
@@ -84,10 +79,24 @@
               </template>
             </el-dropdown>
 
-            <div class="action-btn theme-btn" @click="themeStore.toggleTheme">
-              <el-icon v-if="themeStore.isDark"><Sunny /></el-icon>
-              <el-icon v-else><Moon /></el-icon>
-            </div>
+            <el-dropdown trigger="click" @command="handleThemeCommand">
+              <div class="action-btn theme-btn" :title="t('home.theme')">
+                <el-icon><component :is="themeIcon" /></el-icon>
+              </div>
+              <template #dropdown>
+                <el-dropdown-menu class="theme-dropdown">
+                  <el-dropdown-item
+                    v-for="option in themeOptions"
+                    :key="option.value"
+                    :command="option.value"
+                    :class="{ active: themeStore.theme === option.value }"
+                  >
+                    <el-icon><component :is="option.icon" /></el-icon>
+                    <span>{{ option.label }}</span>
+                  </el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
           </div>
 
           <el-dropdown trigger="click" @command="handleCommand">
@@ -160,9 +169,24 @@
               </div>
             </template>
             <NotificationBell />
-            <div class="mobile-action-btn" @click="themeStore.toggleTheme">
-              <el-icon :size="20"><Sunny v-if="themeStore.isDark" /><Moon v-else /></el-icon>
-            </div>
+            <el-dropdown trigger="click" @command="handleThemeCommand">
+              <div class="mobile-action-btn" :title="t('home.theme')">
+                <el-icon :size="20"><component :is="themeIcon" /></el-icon>
+              </div>
+              <template #dropdown>
+                <el-dropdown-menu class="theme-dropdown">
+                  <el-dropdown-item
+                    v-for="option in themeOptions"
+                    :key="option.value"
+                    :command="option.value"
+                    :class="{ active: themeStore.theme === option.value }"
+                  >
+                    <el-icon><component :is="option.icon" /></el-icon>
+                    <span>{{ option.label }}</span>
+                  </el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
           </div>
         </div>
       </header>
@@ -307,6 +331,7 @@ import {
   Document,
   Sunny,
   Moon,
+  Reading,
   User,
   UserFilled,
   More,
@@ -319,7 +344,9 @@ import {
 import { logout, fetchAvatar } from '@/api'
 import { useUserStore } from '@/stores/user'
 import { useThemeStore } from '@/stores/theme'
+import type { Theme } from '@/stores/theme'
 import { useAppRunnerStore } from '@/stores/appRunner'
+import BrandLogo from '@/components/BrandLogo.vue'
 import NotificationBell from '@/components/ai/NotificationBell.vue'
 import AppIcon from '@/components/ai/AppIcon.vue'
 import AiAppRunner from '@/views/ai/AiAppRunner.vue'
@@ -334,6 +361,17 @@ const userStore = useUserStore()
 const themeStore = useThemeStore()
 const runnerStore = useAppRunnerStore()
 const actionIcon = getChromeActionIcon
+
+const themeOptions = computed(() => [
+  { value: 'light' as const, label: t('home.themeLight'), icon: Sunny },
+  { value: 'dark' as const, label: t('home.themeDark'), icon: Moon },
+  { value: 'ink' as const, label: t('home.themeInk'), icon: Reading },
+])
+const themeIcon = computed(() => {
+  if (themeStore.theme === 'dark') return Moon
+  if (themeStore.theme === 'ink') return Reading
+  return Sunny
+})
 
 const showUserMenu = ref(false)
 const showMoreMenu = ref(false)
@@ -504,6 +542,10 @@ const isActive = (path: string) => {
 const handleLangCommand = (command: string) => {
   locale.value = command
   localStorage.setItem('locale', command)
+}
+
+const handleThemeCommand = (command: string) => {
+  themeStore.setTheme(command as Theme)
 }
 
 const handleCommand = async (command: string) => {
@@ -679,30 +721,6 @@ onMounted(() => {
   display: flex;
   align-items: center;
   gap: 12px;
-}
-
-.logo-icon {
-  width: 40px;
-  height: 40px;
-  background: linear-gradient(135deg, #0284c7 0%, #0ea5e9 100%);
-  border-radius: 12px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  box-shadow: 0 4px 12px rgba(14, 165, 233, 0.3);
-}
-
-.logo-icon svg {
-  width: 24px;
-  height: 24px;
-  color: white;
-}
-
-.logo-image {
-  width: 40px;
-  height: 40px;
-  object-fit: contain;
-  border-radius: 12px;
 }
 
 .logo-text {
@@ -1304,6 +1322,20 @@ onMounted(() => {
 
 <style>
 .el-drawer__body:has(.mobile-user-drawer) { padding: 0 !important; }
+
+.theme-dropdown .el-dropdown-menu__item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.theme-dropdown {
+  min-width: 160px;
+}
+
+.theme-dropdown .el-dropdown-menu__item.active {
+  font-weight: 700;
+}
 
 .custom-dropdown {
   background: var(--el-bg-color);

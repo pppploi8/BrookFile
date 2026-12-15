@@ -288,9 +288,31 @@ def cmd_search(args):
 
 # ---------- memory ----------
 
+MEMORY_CONTENT_MAX_CHARS = 10000
+
+
+def read_memory_file(path):
+    source = Path(path)
+    try:
+        content = source.read_bytes().decode("utf-8-sig")
+    except FileNotFoundError:
+        raise SystemExit("记忆文件不存在：%s" % source)
+    except UnicodeDecodeError as exc:
+        raise SystemExit("记忆文件不是 UTF-8 文本：%s（%s）" % (source, exc))
+    except OSError as exc:
+        raise SystemExit("无法读取记忆文件 %s：%s" % (source, exc))
+    chars = len(content)
+    if chars > MEMORY_CONTENT_MAX_CHARS:
+        raise SystemExit(
+            "内容过长：当前 %d 字符，上限 %d 字符。未上传，请精简或拆分后重试。"
+            % (chars, MEMORY_CONTENT_MAX_CHARS)
+        )
+    return content, chars
+
+
 def cmd_memory(args):
     server = base_url()
-    title = (args.title or args.value or "").strip()
+    title = (args.title or "").strip()
     if args.action == "list":
         data = request(server, "/api/skill/memory/list", {})
         for item in data.get("items") or []:
@@ -300,20 +322,45 @@ def cmd_memory(args):
         if not title:
             raise SystemExit("memory read 需要 --title")
         data = request(server, "/api/skill/memory/read", {"title": title})
-        print(data.get("content") or "")
+        content = data.get("content") or ""
+        print(content)
+        chars = data.get("chars", len(content))
+        limit = data.get("limit", MEMORY_CONTENT_MAX_CHARS)
+        if chars > limit:
+            print(
+                "警告：这条记忆有 %d 字符，超过单条上限 %d 字符；内容已完整返回，请拆分后重新写入。"
+                % (chars, limit),
+                file=sys.stderr,
+            )
         return 0
     if args.action in ("write", "edit"):
         if not title:
             raise SystemExit("memory %s 需要 --title" % args.action)
-        payload = {"title": title}
-        if args.file:
-            payload["content"] = Path(args.file).read_text(encoding="utf-8")
-        else:
-            payload["content"] = args.content or ""
+        if args.content is not None:
+            raise SystemExit(
+                "memory %s 不再接受 --content。请先把内容写入本地 UTF-8 文件，再用 --file <文件> 上传，避免命令行转义导致内容被截断。"
+                % args.action
+            )
+        if not args.file:
+            raise SystemExit(
+                "memory %s 必须用 --file <本地 UTF-8 文件> 提供内容；不要用命令行拼接或转义正文。"
+                % args.action
+            )
+        content, chars = read_memory_file(args.file)
+        payload = {"title": title, "content": content}
         if args.tags:
             payload["tags"] = [tag.strip() for tag in args.tags.split(",") if tag.strip()]
-        request(server, "/api/skill/memory/%s" % args.action, payload)
-        print("记忆已%s %s" % ("写入" if args.action == "write" else "更新", title))
+        data = request(server, "/api/skill/memory/%s" % args.action, payload)
+        uploaded = data.get("chars")
+        if uploaded is not None and uploaded != chars:
+            raise SystemExit(
+                "上传校验失败：本地文件 %d 字符，服务端记录 %d 字符，本次内容可能不完整。"
+                % (chars, uploaded)
+            )
+        print(
+            "记忆已%s %s（%d 字符，来源：%s）"
+            % ("写入" if args.action == "write" else "更新", title, chars, Path(args.file))
+        )
         return 0
     if args.action == "delete":
         if not title:
@@ -322,7 +369,7 @@ def cmd_memory(args):
         print("记忆已删除 %s" % title)
         return 0
     if args.action == "search":
-        keyword = args.keyword or args.value or ""
+        keyword = args.keyword or ""
         data = request(server, "/api/skill/memory/search", {"keyword": keyword})
         for item in data.get("items") or []:
             print("%s  %s" % (item.get("title") or "", item.get("updated_at") or ""))
@@ -501,6 +548,28 @@ def cmd_app(args):
             except Exception:
                 print("--body/--body-file 必须是合法 JSON", file=sys.stderr)
                 return 2
+        if not isinstance(payload, dict):
+            print("调用参数必须是 JSON 对象", file=sys.stderr)
+            return 2
+        for item in getattr(args, "files", None) or []:
+            if "=" not in item:
+                print("--file 需要 字段=路径 格式，例如 --file torrent=./a.torrent", file=sys.stderr)
+                return 2
+            field, path_text = item.split("=", 1)
+            field = field.strip()
+            path_text = path_text.strip()
+            if not field or not path_text:
+                print("--file 需要 字段=路径 格式，例如 --file torrent=./a.torrent", file=sys.stderr)
+                return 2
+            try:
+                content = Path(path_text).read_bytes()
+            except Exception as exc:
+                print("读取文件失败：%s (%s)" % (path_text, exc), file=sys.stderr)
+                return 2
+            if len(content) > 32 * 1024 * 1024:
+                print("文件过大，--file 单文件上限 32 MB", file=sys.stderr)
+                return 2
+            payload[field] = base64.b64encode(content).decode("ascii")
         data = request(server, "/api/skill/app/call", {
             "app_id": app_id,
             "method": method,
@@ -862,10 +931,9 @@ def main():
 
     p = sub.add_parser("memory", help="记忆")
     p.add_argument("action", choices=["list", "read", "write", "edit", "delete", "search"])
-    p.add_argument("value", nargs="?")
     p.add_argument("--title")
     p.add_argument("--tags")
-    p.add_argument("--content")
+    p.add_argument("--content", help=argparse.SUPPRESS)
     p.add_argument("--file", "-f")
     p.add_argument("--keyword")
     p.set_defaults(func=cmd_memory)
@@ -893,6 +961,7 @@ def main():
     p.add_argument("--method", help="应用函数名")
     p.add_argument("--body", help="调用参数的 JSON")
     p.add_argument("--body-file", dest="body_file", help="从文件读取调用参数的 JSON")
+    p.add_argument("--file", dest="files", action="append", help="上传本地文件并以 base64 放入调用参数，格式 字段=路径，可重复")
     p.add_argument("--ttl", type=int, default=10, help="dev 会话无访问休眠时间（分钟）")
     p.set_defaults(func=cmd_app)
 
@@ -946,11 +1015,19 @@ def main():
                 print("用法：app call <app_id> <method> [--body '<json>'] 或 app call --app-id <app_id> --method <method>", file=sys.stderr)
                 return 2
     if args.command == "memory":
-        if args.action in ("read", "write", "edit", "delete") and not (args.title or args.value):
+        if args.action in ("read", "write", "edit", "delete") and not args.title:
             print("请用 --title 指定记忆标题", file=sys.stderr)
             return 2
+        if args.action in ("write", "edit"):
+            if args.content is not None:
+                print("memory %s 不再接受 --content；请先写入本地 UTF-8 文件，再用 --file 上传。" % args.action, file=sys.stderr)
+                return 2
+            if not args.file:
+                print("memory %s 必须用 --file <本地 UTF-8 文件> 提供内容。" % args.action, file=sys.stderr)
+                return 2
         if args.action == "search" and not args.keyword:
-            args.keyword = args.value
+            print("请用 --keyword 指定搜索关键词", file=sys.stderr)
+            return 2
 
     try:
         return args.func(args)

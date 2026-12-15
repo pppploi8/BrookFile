@@ -131,7 +131,7 @@ jobs:
           ZIG=$(python3 -c "import ziglang,os;print(os.path.join(os.path.dirname(ziglang.__file__),'zig'))")
           sudo ln -sf "$ZIG" /usr/local/bin/zig
           zig version
-          sudo apt-get update && sudo apt-get install -y libclang-dev libc6-dev-i386
+          sudo apt-get update && sudo apt-get install -y libclang-dev
           LIBCLANG=$(find /usr/lib -name 'libclang.so*' 2>/dev/null | head -n1)
           if [ -n "$LIBCLANG" ]; then echo "LIBCLANG_PATH=$(dirname "$LIBCLANG")" >> "$GITHUB_ENV"; fi
 
@@ -172,9 +172,11 @@ jobs:
       - name: Build backend
         run: |
           SYS=$(rustc --print sysroot)
+          ZIG_INC=$(python3 -c "import ziglang,os;print(os.path.join(os.path.dirname(ziglang.__file__),'lib','libc','include'))")
           export CC_armv7_unknown_linux_musleabihf=/usr/local/bin/zcc-armv7-musl
           export AR_armv7_unknown_linux_musleabihf=/usr/local/bin/zar-armv7-musl
           export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER="$SYS/lib/rustlib/x86_64-unknown-linux-gnu/bin/rust-lld"
+          export BINDGEN_EXTRA_CLANG_ARGS_armv7_unknown_linux_musleabihf="-nostdinc -isystem $ZIG_INC/generic-musl -isystem $ZIG_INC/arm-linux-musl -isystem $ZIG_INC/arm-linux-any -isystem $ZIG_INC/any-linux-any"
           cargo rustc --target armv7-unknown-linux-musleabihf --release --bin backend --features rquickjs/bindgen -- -C relocation-model=static
         working-directory: backend
 

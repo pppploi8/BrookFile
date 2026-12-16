@@ -79,6 +79,11 @@
             <MailServerSettings />
           </div>
         </el-tab-pane>
+        <el-tab-pane v-if="userStore.user?.is_admin" :label="t('settings.systemUpdate')" name="update">
+          <div class="tab-content">
+            <UpdateSettings />
+          </div>
+        </el-tab-pane>
       </el-tabs>
     </div>
   </div>
@@ -93,6 +98,7 @@ import { useUserStore } from '@/stores/user'
 import { aiSettings, getAiSettings, saveAiSettings } from '@/api/ai'
 import BrandLogo from '@/components/BrandLogo.vue'
 import MailServerSettings from '@/components/ai/MailServerSettings.vue'
+import UpdateSettings from '@/components/UpdateSettings.vue'
 import {
   getSystemSettings,
   updateSystemSettings,
@@ -105,7 +111,13 @@ import { createFaviconBlob } from '@/utils/favicon'
 const { t } = useI18n()
 const route = useRoute()
 const userStore = useUserStore()
-const activeTab = ref(route.query.tab === 'mailServer' ? 'mailServer' : 'settings')
+const activeTab = ref(
+  route.query.tab === 'mailServer'
+    ? 'mailServer'
+    : route.query.tab === 'update'
+      ? 'update'
+      : 'settings'
+)
 
 const form = ref({
   system_name: '',
@@ -204,6 +216,8 @@ async function handleSave() {
 
 <style scoped>
 .profile-container {
+  flex: 1;
+  min-width: 0;
   padding: 24px;
   height: 100%;
   overflow: hidden;

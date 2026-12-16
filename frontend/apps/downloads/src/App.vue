@@ -52,6 +52,7 @@
       <div class="task-list-head">
         <span>文件名</span>
         <span>进度</span>
+        <span>做种率</span>
         <span>状态</span>
         <span>操作</span>
       </div>
@@ -75,9 +76,6 @@
           </div>
           <div v-if="task.metadata && task.phase !== 'metadata'" class="task-sub task-tracker">
             连接 {{ task.connections }} · 种子 {{ task.numSeeders }} · Tracker {{ task.trackerCount || task.announceCount }}
-          </div>
-          <div v-if="task.seeding" class="task-note task-seeding">
-            做种中<template v-if="task.seedRatio > 0">，分享率 {{ formatRatio(task.shareRatio) }} / {{ formatRatio(task.seedRatio) }}</template>，做种结束后才会清理未选中的文件
           </div>
           <div v-if="task.warning" class="task-note task-warning" :title="task.warning">{{ task.warning }}</div>
           <div v-if="task.errorMessage" class="task-note task-error" :title="task.errorMessage">{{ task.errorMessage }}</div>
@@ -103,6 +101,13 @@
             <span v-else-if="task.fileCount > 1">已选 {{ task.selectedCount }}/{{ task.fileCount }}</span>
             <span v-else-if="task.status === 'complete'">已完成</span>
           </div>
+        </div>
+
+        <div class="task-ratio-cell">
+          <template v-if="isTorrentTask(task)">
+            {{ formatRatio(task.shareRatio) }}<template v-if="task.seedRatio > 0"> / {{ formatRatio(task.seedRatio) }}</template>
+          </template>
+          <span v-else>—</span>
         </div>
 
         <div class="task-status-cell">
@@ -1230,6 +1235,10 @@ function formatRatio(value: number): string {
   return Number.isFinite(num) ? num.toFixed(2) : '0.00'
 }
 
+function isTorrentTask(task: DownloadTask): boolean {
+  return Boolean(task.metadata || task.torrentName || task.seeding)
+}
+
 function formatRemaining(task: DownloadTask): string {
   const total = taskTotalBytes(task)
   if (!total || !task.downloadSpeed) return '—'
@@ -1367,7 +1376,7 @@ onUnmounted(() => {
 .task-list-head,
 .task-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 150px 68px 124px;
+  grid-template-columns: minmax(0, 1fr) 150px 92px 68px 124px;
   align-items: center;
   gap: 12px;
 }
@@ -1459,8 +1468,10 @@ onUnmounted(() => {
   color: var(--el-text-color-placeholder);
 }
 
-.task-seeding {
-  color: var(--el-text-color-placeholder);
+.task-ratio-cell {
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+  white-space: nowrap;
 }
 
 .task-status-cell {
@@ -1788,8 +1799,15 @@ onUnmounted(() => {
   }
 
   .task-progress-cell {
-    grid-column: 1 / 3;
+    grid-column: 1;
     grid-row: 2;
+  }
+
+  .task-ratio-cell {
+    grid-column: 2;
+    grid-row: 2;
+    align-self: center;
+    text-align: right;
   }
 
   .task-actions-cell {

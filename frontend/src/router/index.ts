@@ -1,6 +1,9 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import type { RouteRecordRaw } from 'vue-router'
 import { useUserStore } from '@/stores/user'
+import { builtinTabByPath, useAppTabsStore } from '@/stores/appTabs'
+import { isMobileClient } from '@/utils/viewport'
+import { navState } from '@/utils/navState'
 
 const routes: RouteRecordRaw[] = [
   {
@@ -18,10 +21,18 @@ const routes: RouteRecordRaw[] = [
   {
     path: '/',
     name: 'Home',
-    component: () => import('@/views/Home.vue'),
+    component: () => {
+      if (isMobileClient()) return import('@/views/home/HomeMobile.vue')
+      return import('@/views/home/HomeDesktop.vue')
+    },
     meta: { requiresAuth: true },
-    redirect: '/files',
+    redirect: '/home',
     children: [
+      {
+        path: 'home',
+        name: 'HomeLauncher',
+        component: () => import('@/views/Launcher.vue'),
+      },
       {
         path: 'files',
         name: 'Files',
@@ -29,6 +40,11 @@ const routes: RouteRecordRaw[] = [
       },
       {
         path: 'apps',
+        name: 'AppWorkspace',
+        component: () => import('@/views/ai/AppWorkspace.vue'),
+      },
+      {
+        path: 'apps/manage',
         name: 'Apps',
         component: () => import('@/views/ai/AiApps.vue'),
       },
@@ -45,8 +61,8 @@ const routes: RouteRecordRaw[] = [
       },
       {
         path: 'apps/:id',
-        name: 'AppRunnerEmbedded',
-        component: () => import('@/views/ai/AiAppRunner.vue'),
+        name: 'AppOpen',
+        component: () => import('@/views/ai/AppOpen.vue'),
       },
       {
         path: 'ai/dev/:id',
@@ -127,6 +143,23 @@ const router = createRouter({
   routes,
 })
 
+router.beforeEach((to, from) => {
+  if (to.fullPath !== from.fullPath) {
+    navState.pending = true
+    navState.target = to.fullPath
+  }
+})
+
+router.afterEach(() => {
+  navState.pending = false
+  navState.target = ''
+})
+
+router.onError(() => {
+  navState.pending = false
+  navState.target = ''
+})
+
 router.beforeEach((to) => {
   const userStore = useUserStore()
 
@@ -149,6 +182,16 @@ router.beforeEach((to) => {
   if (to.meta.requiresNoLogin && userStore.loggedIn) {
     return { path: '/', replace: true }
   }
+})
+
+router.beforeEach((to) => {
+  if (isMobileClient()) return
+  const userStore = useUserStore()
+  if (!userStore.loggedIn) return
+  const builtin = builtinTabByPath(to.path)
+  if (!builtin) return
+  useAppTabsStore().openBuiltin(builtin.key, builtin.titleKey)
+  return { path: '/apps' }
 })
 
 export default router

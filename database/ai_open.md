@@ -155,6 +155,16 @@ TTL 到期只把 `running` 置 0，不删除包、绑定、日志或用户数据
 
 索引：唯一 `(user_id, app_id)`、排序 `(user_id, sort_order)`。
 
+## 首页布局表 (app_launcher_layouts)
+
+| 字段名 | 数据类型 | 约束 | 描述 |
+| --- | --- | --- | --- |
+| user_id | TEXT | PRIMARY KEY REFERENCES users(id) | 用户 |
+| layout | TEXT | NOT NULL | 首页布局 JSON（条目顺序、文件夹与应用归属、文件夹名称） |
+| updated_at | TIMESTAMP | DEFAULT CURRENT_TIMESTAMP | 更新时间 |
+
+每位用户一条记录，按用户整体覆盖保存；应用清单变化时以应用列表为准，布局只决定顺序与分组。
+
 ## 应用执行日志表 (app_logs)
 
 | 字段名 | 数据类型 | 约束 | 描述 |

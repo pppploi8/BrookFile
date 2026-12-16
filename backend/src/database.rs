@@ -2,7 +2,7 @@ use r2d2_sqlite::SqliteConnectionManager;
 
 pub type Pool = r2d2::Pool<SqliteConnectionManager>;
 
-const SCHEMA_VERSION: i32 = 14;
+const SCHEMA_VERSION: i32 = 15;
 
 pub struct Database {
     pub pool: Pool,
@@ -407,6 +407,23 @@ impl Database {
             Self::create_open_api_tables(conn)?;
         }
 
+        if from < 15 {
+            Self::create_launcher_layout_table(conn)?;
+        }
+
+        Ok(())
+    }
+
+    /// 15：用户首页布局（图标顺序、文件夹与应用归属）。
+    fn create_launcher_layout_table(conn: &r2d2::PooledConnection<SqliteConnectionManager>) -> Result<(), Box<dyn std::error::Error>> {
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS app_launcher_layouts (
+                user_id TEXT PRIMARY KEY REFERENCES users(id),
+                layout TEXT NOT NULL,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )",
+            [],
+        )?;
         Ok(())
     }
 
@@ -753,6 +770,15 @@ impl Database {
         )?;
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_app_user_prefs_order ON app_user_prefs(user_id, sort_order)",
+            [],
+        )?;
+
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS app_launcher_layouts (
+                user_id TEXT PRIMARY KEY REFERENCES users(id),
+                layout TEXT NOT NULL,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )",
             [],
         )?;
 

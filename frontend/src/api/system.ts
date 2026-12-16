@@ -1002,6 +1002,82 @@ export async function deleteSystemLogo(): Promise<ApiResponse> {
   return requestWithSuccess({ method: 'POST', url: '/system/delete_logo', data: {} })
 }
 
+// ==================== 在线更新接口 ====================
+
+export interface UpdateChangelogEntry {
+  version: string
+  date?: string | null
+  changes: string[]
+}
+
+export interface UpdateCheckResponse extends ApiResponse {
+  current_version: string
+  platform: string
+  latest_version: string
+  has_update: boolean
+  published_at?: string | null
+  release_url?: string | null
+  changelog: UpdateChangelogEntry[]
+  asset_size: number
+}
+
+export interface UpdateLastResult {
+  version?: string | null
+  status: string
+  fail_code?: string | null
+  message?: string | null
+  time: string
+  log_file?: string | null
+}
+
+export interface UpdateStatusResponse extends ApiResponse {
+  current_version: string
+  platform: string
+  running: boolean
+  stage: string
+  target_version?: string | null
+  downloaded_bytes: number
+  total_bytes: number
+  cancelling: boolean
+  download_attempt: number
+  log_file?: string | null
+  last_result?: UpdateLastResult | null
+}
+
+export interface UpdateProxyResponse extends ApiResponse {
+  enabled: boolean
+  proxy_url: string
+}
+
+export interface SaveUpdateProxyRequest {
+  enabled: boolean
+  proxy_url: string
+}
+
+export async function checkSystemUpdate(): Promise<UpdateCheckResponse> {
+  return requestWithSuccess<UpdateCheckResponse>({ method: 'POST', url: '/system/update/check', data: {}, skipErrorMessage: true })
+}
+
+export async function startSystemUpdate(): Promise<ApiResponse> {
+  return requestWithSuccess<ApiResponse>({ method: 'POST', url: '/system/update/start', data: {}, skipErrorMessage: true })
+}
+
+export async function getUpdateStatus(): Promise<UpdateStatusResponse> {
+  return requestWithSuccess<UpdateStatusResponse>({ method: 'POST', url: '/system/update/status', data: {}, skipErrorMessage: true, timeout: 5000 })
+}
+
+export async function cancelSystemUpdate(): Promise<ApiResponse> {
+  return requestWithSuccess<ApiResponse>({ method: 'POST', url: '/system/update/cancel', data: {}, skipErrorMessage: true })
+}
+
+export async function getUpdateProxy(): Promise<UpdateProxyResponse> {
+  return requestWithSuccess<UpdateProxyResponse>({ method: 'POST', url: '/system/update/proxy/get', data: {}, skipErrorMessage: true })
+}
+
+export async function saveUpdateProxy(data: SaveUpdateProxyRequest): Promise<UpdateProxyResponse> {
+  return requestWithSuccess<UpdateProxyResponse>({ method: 'POST', url: '/system/update/proxy/save', data, skipErrorMessage: true })
+}
+
 // ==================== 登录设备接口 ====================
 
 export interface SessionInfo {

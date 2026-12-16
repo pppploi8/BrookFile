@@ -258,6 +258,19 @@ export async function saveAppOrder(items: string[]): Promise<void> {
   })
 }
 
+export async function getLauncherLayout(): Promise<string> {
+  const res = await request<{ success: boolean; data: { layout: string } }>({
+    url: '/ai/launcher/get',
+    method: 'POST',
+    data: {},
+  })
+  return res.data.layout || ''
+}
+
+export async function saveLauncherLayout(layout: string): Promise<void> {
+  await request({ url: '/ai/launcher/save', method: 'POST', data: { layout } })
+}
+
 export interface AppSettings {
   appId: string
   name: string

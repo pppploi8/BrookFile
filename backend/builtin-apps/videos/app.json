@@ -1,0 +1,19 @@
+{
+  "api": 1,
+  "name": "视频",
+  "version": "1.0.0",
+  "description": "按大图标方式浏览视频目录；浏览器原生播放，不支持的封装或编码由前端 ffmpeg wasm 流式转封装或转码；缩略图由 wasm 抽帧，进度与缩略图存放在配置目录",
+  "icon": "assets/videos.svg",
+  "form": "static",
+  "page": "site/index.html",
+  "render": "embedded",
+  "dirs": [
+    { "key": "videos", "name": "视频目录", "required": true },
+    { "key": "data", "name": "配置目录", "required": true }
+  ],
+  "entry": { "script": "scripts/main.js", "method": "listDir" },
+  "timers": [
+    { "name": "cleanup", "schedule": "0 30 4 * * *", "script": "scripts/main.js", "method": "cleanupThumbs" }
+  ],
+  "requires": ["fs", "sqlite"]
+}

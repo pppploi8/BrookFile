@@ -19,6 +19,7 @@ pub mod ai;
 pub mod skill;
 pub mod apps;
 pub mod open_api;
+pub mod update;
 
 pub use system::*;
 pub use init::*;

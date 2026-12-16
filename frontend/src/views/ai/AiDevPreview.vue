@@ -11,7 +11,7 @@
         :key="frameKey"
         :src="frameSrc"
         class="dev-iframe"
-        allow="clipboard-read; clipboard-write"
+        allow="clipboard-read; clipboard-write; fullscreen"
         @load="onFrameLoad"
       ></iframe>
     </div>

@@ -2,15 +2,15 @@
   <div ref="runnerEl" class="runner" :class="{ 'runner-full': fullscreen, 'runner-embedded': !fullscreen }">
     <div v-if="fullscreen && titleVisible" class="runner-toolbar">
       <div class="toolbar-left">
-        <el-button :icon="Close" text :title="t('aiOpen.runnerClose')" @click="requestClose">
-          <span v-if="!isMobile" class="toolbar-label">{{ t('aiOpen.runnerClose') }}</span>
+        <el-button :icon="HomeFilled" text :title="t('launcher.home')" @click="goHome">
+          <span v-if="!isMobile" class="toolbar-label">{{ t('launcher.home') }}</span>
         </el-button>
         <el-button :icon="Refresh" text :title="t('aiOpen.runnerRefresh')" @click="refresh">
           <span v-if="!isMobile" class="toolbar-label">{{ t('aiOpen.runnerRefresh') }}</span>
         </el-button>
-        <span class="toolbar-title" :title="displayTitle">{{ displayTitle }}</span>
+        <span v-if="titleVisible" class="toolbar-title" :title="displayTitle">{{ displayTitle }}</span>
       </div>
-      <div v-if="frameActions.length" class="toolbar-right">
+      <div v-if="titleVisible && frameActions.length" class="toolbar-right">
         <el-button
           v-for="action in frameActions"
           :key="action.id"
@@ -25,8 +25,16 @@
       </div>
     </div>
 
+    <button v-if="fullscreen && !titleVisible" class="runner-home-fab" :title="t('launcher.home')" @click="goHome">
+      <el-icon :size="18"><HomeFilled /></el-icon>
+    </button>
+
     <div class="runner-body">
-      <div v-if="!app" class="runner-state">{{ t('aiOpen.runnerRemoved') }}</div>
+      <div v-if="!resolved" class="runner-state runner-state-loading">
+        <el-icon class="is-loading" :size="26"><Loading /></el-icon>
+        <span>{{ t('aiOpen.runnerLoading') }}</span>
+      </div>
+      <div v-else-if="lookupFailed || !app" class="runner-state">{{ t('aiOpen.runnerRemoved') }}</div>
       <div v-else-if="!dirReady" class="runner-state">
         {{ t('aiOpen.runnerDirEmpty') }}
       </div>
@@ -40,7 +48,7 @@
           <span>{{ t('aiOpen.runnerLoading') }}</span>
           <span class="runner-loading-hint">{{ t('aiOpen.runnerLoadingHint') }}</span>
         </div>
-        <iframe ref="frameEl" :key="frameKey" :src="frameSrc" class="runner-iframe" allow="clipboard-read; clipboard-write" @load="onFrameLoad"></iframe>
+        <iframe ref="frameEl" :key="frameKey" :src="frameSrc" class="runner-iframe" allow="clipboard-read; clipboard-write; fullscreen" allowfullscreen @load="onFrameLoad"></iframe>
       </div>
     </div>
   </div>
@@ -51,8 +59,8 @@ import { computed, onMounted, onUnmounted, ref, watch, type Component } from 'vu
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import {
-  Close,
   Back,
+  HomeFilled,
   Refresh,
   FolderOpened,
   Star,
@@ -76,7 +84,7 @@ import { useThemeStore } from '@/stores/theme'
 import { useAppRunnerStore } from '@/stores/appRunner'
 import { appDisplayName } from '@/utils/appI18n'
 
-const props = defineProps<{ fullscreen?: boolean; appId?: string; overlay?: boolean }>()
+const props = defineProps<{ fullscreen?: boolean; appId?: string; overlay?: boolean; hidden?: boolean; tabMode?: boolean }>()
 const emit = defineEmits<{ close: [] }>()
 const route = useRoute()
 const router = useRouter()
@@ -85,6 +93,7 @@ const { t, locale } = useI18n()
 const fullscreen = computed(() => props.fullscreen === true)
 const currentAppId = computed(() => props.appId || String(route.params.id ?? ''))
 const info = ref<RunnerInfo | null>(null)
+const resolved = ref(false)
 const runnerEl = ref<HTMLElement>()
 const frameKey = ref(0)
 const frameEl = ref<HTMLIFrameElement>()
@@ -92,6 +101,7 @@ const frameLoading = ref(true)
 const frameTitle = ref('')
 const frameActions = ref<{ id: string; label: string; icon?: string }[]>([])
 const closeGuard = ref(false)
+const lookupFailed = ref(false)
 const titleVisible = ref(true)
 const isMobile = ref(window.innerWidth <= 768)
 let closeRequestId = ''
@@ -145,29 +155,49 @@ const dirReady = computed(() => {
 })
 
 watch(displayTitle, (title) => {
-  if (!fullscreen.value) runnerStore.setTitle(title)
+  if (!fullscreen.value && !props.hidden) runnerStore.setTitle(title)
 }, { immediate: true })
 
 watch(frameActions, (actions) => {
-  if (!fullscreen.value) runnerStore.setActions(actions)
+  if (!fullscreen.value && !props.hidden) runnerStore.setActions(actions)
 }, { deep: true, immediate: true })
+
+watch(() => props.hidden, (hidden) => {
+  if (fullscreen.value || hidden) return
+  runnerStore.activate({ close: requestClose, refresh, action: sendChromeAction })
+  runnerStore.setTitle(displayTitle.value)
+  runnerStore.setActions(frameActions.value)
+  runnerStore.setTitleVisible(titleVisible.value)
+})
 
 onMounted(async () => {
   checkMobile()
   window.addEventListener('resize', checkMobile)
   const id = currentAppId.value
-  if (!id) return
-  if (!fullscreen.value) {
+  if (!id) {
+    resolved.value = true
+    return
+  }
+  if (!fullscreen.value && !props.hidden) {
     runnerStore.activate({ close: requestClose, refresh, action: sendChromeAction })
   }
   try {
     await loadRunnerInfo()
     if (!fullscreen.value && app.value?.renderMode === 'fullscreen') {
+      if (props.tabMode) {
+        emit('close')
+        runnerStore.openFullscreen(id)
+        return
+      }
       runnerStore.openFullscreen(id)
       await router.replace('/apps')
       return
     }
-  } catch {}
+  } catch {
+    lookupFailed.value = true
+  } finally {
+    resolved.value = true
+  }
   window.addEventListener('message', onFrameMessage)
   document.addEventListener('fullscreenchange', onFullscreenChange)
   document.addEventListener('visibilitychange', onVisibilityChange)
@@ -183,7 +213,7 @@ onUnmounted(() => {
   document.removeEventListener('resume', onPageResume)
   window.removeEventListener('pageshow', onPageShow)
   clearCloseTimer()
-  if (!fullscreen.value) runnerStore.deactivate()
+  if (!fullscreen.value && !props.hidden) runnerStore.deactivate()
   if (document.fullscreenElement === runnerEl.value && document.exitFullscreen) {
     void document.exitFullscreen().catch(() => {})
   }
@@ -274,6 +304,7 @@ async function checkForAppUpdate(force = false): Promise<void> {
 }
 
 function onVisibilityChange(): void {
+  if (props.hidden) return
   if (document.visibilityState === 'hidden') {
     hiddenAt = Date.now()
     return
@@ -285,10 +316,12 @@ function onVisibilityChange(): void {
 }
 
 function onPageShow(event: PageTransitionEvent): void {
+  if (props.hidden) return
   if (event.persisted) void checkForAppUpdate(true)
 }
 
 function onPageResume(): void {
+  if (props.hidden) return
   void checkForAppUpdate(true)
 }
 
@@ -367,13 +400,22 @@ function clearCloseTimer(): void {
 }
 
 function exitToApps(): void {
-  if (props.overlay) {
+  if (props.overlay || props.tabMode) {
     emit('close')
     return
   }
   const back = (window.history.state as { back?: string } | null)?.back
   if (back) router.back()
   else router.push('/apps')
+}
+
+function goHome(): void {
+  if (fullscreen.value) {
+    emit('close')
+    if (router.currentRoute.value.path !== '/home') void router.push('/home')
+    return
+  }
+  exitToApps()
 }
 
 watch(() => themeStore.theme, (theme) => {
@@ -419,8 +461,11 @@ function resetFrameState(): void {
   z-index: 1000;
 }
 .runner-embedded {
+  width: 100%;
   height: 100%;
   min-height: 0;
+  flex: 1;
+  min-width: 0;
 }
 .runner-toolbar {
   display: flex;
@@ -430,6 +475,27 @@ function resetFrameState(): void {
   padding: 10px 16px;
   border-bottom: 1px solid var(--el-border-color-lighter);
   flex-shrink: 0;
+}
+.runner-home-fab {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  z-index: 5;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 10px;
+  background: var(--el-bg-color-overlay);
+  color: var(--el-text-color-regular);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.12);
+  cursor: pointer;
+}
+.runner-home-fab:hover {
+  color: var(--el-color-primary);
 }
 .toolbar-left {
   display: flex;
@@ -499,6 +565,12 @@ function resetFrameState(): void {
   color: var(--el-text-color-secondary);
   font-size: 14px;
   text-align: center;
+}
+.runner-state-loading {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
 }
 .runner-frame {
   width: 100%;

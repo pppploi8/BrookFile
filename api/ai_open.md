@@ -29,6 +29,8 @@
 | `/api/ai/apps/list` | `{}` | `{ items, prefs }`；只返回已上架应用，并带当前用户的绑定、启用状态、日志摘要以及 `exports` / `imports`、`programNeeds`、`dirReady`、`programReady`、`settingsReady` 声明 |
 | `/api/ai/apps/enable` | `{ id, enabled }` | 启用/停用；启用时触发 `onStart` 和后台脚本，停用时触发 `onStop`，并停止该用户在该应用下启动的常驻进程 |
 | `/api/ai/apps/order` | `{ items: [appId] }` | 保存应用排序 |
+| `/api/ai/launcher/get` | `{}` | `{ layout }`；首页布局 JSON 字符串，未保存过返回空串 |
+| `/api/ai/launcher/save` | `{ layout }` | 整份覆盖保存首页布局，`layout` 超过 64KB 返回 `LAYOUT_TOO_LARGE` |
 | `/api/ai/apps/bindings/get` | `{ id }` | `{ dirs, programs, bindings, root }`；`dirs` 来自清单（`required` 默认 `true`）；`programs` 每项含 `{ key, purpose, command, required, path, detected }`，`path` 是用户手选路径，`detected` 是自动查找结果 |
 | `/api/ai/apps/bindings/save` | `{ id, bindings: [{ dir_key, path }], programs: [{ program_key, path }] }` | 保存目录和程序路径；目录必须在用户根目录内，`/` 表示用户根目录；`programs[].path` 置空表示恢复自动查找，非空必须是绝对路径、真实文件且可执行 |
 | `/api/ai/apps/runner_info` | `{ id }` | 运行器信息：`pageUrl`、`entryUrl`、`tunnelReady`、`enabled` 等 |

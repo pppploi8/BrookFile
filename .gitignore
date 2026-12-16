@@ -1,6 +1,7 @@
 frontend/dist
 frontend/node_modules
 backend/target
+updater/target
 backend/apps
 backend/ai-agents
 backend/.builtin-apps

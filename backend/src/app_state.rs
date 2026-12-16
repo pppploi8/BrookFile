@@ -8,6 +8,7 @@ use crate::models::{
 };
 use crate::restore::RestoreManager;
 use crate::session_manager::SessionManager;
+use crate::update::UpdateManager;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -36,6 +37,7 @@ pub struct AppState {
     pub restore_manager: Arc<RestoreManager>,
     pub ai: Arc<AiHub>,
     pub apps: Arc<AppHub>,
+    pub update: Arc<UpdateManager>,
 }
 
 impl AppState {
@@ -50,6 +52,7 @@ impl AppState {
         let cors_origins = Arc::new(RwLock::new(webdav_cors_model.all_origins().unwrap_or_default()));
         let ai = Arc::new(AiHub::new(&pool));
         let apps = Arc::new(AppHub::new(Arc::clone(&ai.models), Arc::clone(&ai.notify)));
+        let update = Arc::new(UpdateManager::new());
         AppState {
             user_model: UserModel::new(&pool),
             system_config_model: SystemConfigModel::new(&pool),
@@ -67,6 +70,7 @@ impl AppState {
             restore_manager,
             ai,
             apps,
+            update,
         }
     }
 

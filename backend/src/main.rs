@@ -13,6 +13,7 @@ mod storage;
 mod backup;
 mod restore;
 mod static_files;
+mod update;
 
 use actix_web::{web, App, HttpServer};
 use std::collections::HashMap;
@@ -80,6 +81,9 @@ async fn main() -> std::io::Result<()> {
 
     let config = config::Config::init();
     println!("Configuration loaded: port = {}", config.port);
+
+    update::cleanup_on_startup();
+    println!("Startup cleanup checked");
 
     let database = database::Database::new().expect("Failed to initialize database");
     println!("Database initialized");

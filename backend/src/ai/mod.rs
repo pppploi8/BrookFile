@@ -6,7 +6,7 @@ pub mod notify;
 use crate::database::Pool;
 use crate::models::{
     AiActivityModel, AiConnection, AiConnectionModel, AiUserConfigModel, AiUserDirModel, AppBindingModel,
-    AppDevBindingModel, AppDevSessionModel, AppLogModel, AppProgramBindingModel, AppStateModel, AppUserPrefModel, NotificationModel, SystemConfigModel, UserModel,
+    AppDevBindingModel, AppDevSessionModel, AppLauncherModel, AppLogModel, AppProgramBindingModel, AppStateModel, AppUserPrefModel, NotificationModel, SystemConfigModel, UserModel,
 };
 use std::sync::Arc;
 
@@ -25,6 +25,7 @@ pub struct AiModels {
     pub dev_session_model: AppDevSessionModel,
     pub dev_binding_model: AppDevBindingModel,
     pub pref_model: AppUserPrefModel,
+    pub launcher_model: AppLauncherModel,
     pub app_log_model: AppLogModel,
     pub sys_config: SystemConfigModel,
 }
@@ -46,6 +47,7 @@ impl AiModels {
             dev_session_model: AppDevSessionModel::new(pool),
             dev_binding_model: AppDevBindingModel::new(pool),
             pref_model: AppUserPrefModel::new(pool),
+            launcher_model: AppLauncherModel::new(pool),
             app_log_model: AppLogModel::new(pool),
             sys_config: SystemConfigModel::new(pool),
         }

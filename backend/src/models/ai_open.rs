@@ -980,6 +980,41 @@ impl AppUserPrefModel {
     }
 }
 
+pub struct AppLauncherModel {
+    pool: Pool,
+}
+
+impl AppLauncherModel {
+    pub fn new(pool: &Pool) -> Self {
+        AppLauncherModel { pool: pool.clone() }
+    }
+
+    pub fn get(&self, user_id: &str) -> Result<Option<String>, String> {
+        let conn = self.pool.get().map_err(|e| e.to_string())?;
+        let result = conn.query_row(
+            "SELECT layout FROM app_launcher_layouts WHERE user_id = ?1",
+            params![user_id],
+            |row| row.get::<_, String>(0),
+        );
+        match result {
+            Ok(layout) => Ok(Some(layout)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    pub fn save(&self, user_id: &str, layout: &str) -> Result<(), String> {
+        let conn = self.pool.get().map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO app_launcher_layouts (user_id, layout, updated_at) VALUES (?1, ?2, CURRENT_TIMESTAMP)
+             ON CONFLICT(user_id) DO UPDATE SET layout = excluded.layout, updated_at = CURRENT_TIMESTAMP",
+            params![user_id, layout],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+}
+
 pub struct AppLog {
     pub id: String,
     pub source: String,

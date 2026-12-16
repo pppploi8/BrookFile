@@ -190,6 +190,8 @@ curl -X POST https://<BrookFile 地址>/api/open/v1/apps/<app_id>/<method> \
 | `GET /_appkit/{version}/ui.css` | Element Plus 主样式与暗色变量 |
 | `GET /_appkit/{version}/tokens.css` | `--bf-*` 设计令牌与通用页面壳样式 |
 
+`GET /api/apps/{app_id}/media/{method}` 是 `POST /api/apps/{app_id}/{method}` 的 GET 形态：查询串按键值转成字符串 payload 后调用同一方法，脚本返回 `fileRef` 时直接输出文件流，支持 `Range`。用于 `<video src>`、`<img src>` 这类只能发 GET 的场景，认证走同源 Cookie。
+
 `/_appkit` 资产不校验登录，版本必须等于宿主当前版本，不匹配返回 `404`；命中后带 `Cache-Control: public,max-age=31536000,immutable`。内置应用只从该路径引用 UI 资产，不自带 Element Plus、不写死颜色。
 
 ### 静态资源缓存
@@ -215,6 +217,7 @@ curl -X POST https://<BrookFile 地址>/api/open/v1/apps/<app_id>/<method> \
 | --- | --- |
 | `GET /api/dev-apps/{app_id}/site`、`GET /api/dev-apps/{app_id}/site/{tail:.*}` | dev 静态页面；必须属于该 dev 会话创建者，休眠返回 `DEV_SLEEPING` |
 | `POST /api/dev-apps/{app_id}/{method}` | dev 方法调用；支持浏览器会话或 CLI Bearer |
+| `GET /api/dev-apps/{app_id}/media/{method}` | dev 方法调用的 GET 形态，查询串转 payload，脚本返回 `fileRef` 时输出文件流并支持 `Range` |
 | `POST /api/dev-apps/{app_id}/upload?ticket={token}` | dev 文件上传，票据与正式上传相同 |
 | `GET /api/dev-apps/{app_id}/ws`、`GET /api/dev-apps/{app_id}/ws/{channel}` | dev 推送流与频道 WS，房间为 `dev:<app_id>` 前缀 |
 | `ANY /api/dev-apps/{app_id}/tunnel/{name}[/{tail:.*}]` | dev HTTP/WS 隧道，走 dev 会话与 dev 包，未连接返回 503 |
@@ -240,6 +243,7 @@ dev 页面注入的 `BF_APP.api` 为 `/api/dev-apps`，因此 `bf.call`、`bf.fi
 | `ebooks` | 电子书 | `library`（元数据目录）、`books`（电子书文件夹） |
 | `schedule` | 日程 | `data` |
 | `downloads` | 离线下载 | `data`（元数据）、`download`（下载保存） |
+| `videos` | 视频 | `videos`（视频目录）、`data`（配置目录：`videos.db` 观看进度、缩略图与失败记录，`thumbs/` 缩略图） |
 
 内置应用没有 `enabled` 偏好时，`/api/ai/apps/list` 会写入并返回停用状态，用户完成设置后手动启用；启动时已有的上架逻辑会把它们置为 `active`。管理员可下架、重新上架内置应用，但删除返回 `BUILTIN_APP_PROTECTED`。
 
@@ -279,7 +283,7 @@ dev 页面注入的 `BF_APP.api` 为 `/api/dev-apps`，因此 `bf.call`、`bf.fi
 import { fs, sqlite, text, http, notify, push, log, channel, background, config, ws, udp, dirs, process, fileRef, uploadRef } from 'bf';
 ```
 
-- `fs(key)`：返回绑定目录句柄，方法 `list(path)`、`stat`、`read(path, encoding)`、`write`、`mkdir`、`remove`、`delete`、`rename`；也支持 `fs.list(key, path)` 静态写法。`remove`/`delete` 没有永久删除参数：用户开启回收站时移入回收站，关闭时彻底删除，应用不需要也不能选择删除方式。大文件不要用 `read` 返回给页面。
+- `fs(key)`：返回绑定目录句柄，方法 `list(path)`、`stat`、`read(path, encoding)`、`write`、`mkdir`、`remove`、`delete`、`purge`、`rename`；也支持 `fs.list(key, path)` 静态写法。`remove`/`delete` 没有永久删除参数：用户开启回收站时移入回收站，关闭时彻底删除，应用不需要也不能选择删除方式。`purge` 是应用数据缓存的永删除入口，只对 `data` 目录内的单个文件生效（`E_DENY` 拒绝其他 key 和目录），删除后不进回收站、不可恢复，文件已不存在时返回 `missing: true`。大文件不要用 `read` 返回给页面。
 - `dirs.path(key, relative?)`：把绑定目录 key 和相对路径解析成真实操作系统绝对路径，返回字符串。`relative` 不能是绝对路径、不能包含 `..` 或 NUL；不存在的输出文件按已存在的父目录解析。用于给命令行程序传路径参数。
 - `process.run(key, args?, options?)`：按 `app.json.programs` 声明的 key 启动程序并等待退出，返回 `{ exitCode, stdout, stderr, timedOut, durationMs }`。需要 `permissions.process`。`options.timeoutMs` 默认 10000，最大 60000；`options.maxOutputBytes` 默认 256 KB，最大 1 MB；`options.cwd` 可以是绑定目录绝对路径或 `{ key, path }`，必须落在应用绑定目录内，不传时默认第一个已绑定目录。
 - `process.start(key, args?, options?)`：按声明的 key 启动常驻进程，返回 `{ id, pid }`。`options.capture` 默认 `false`，为 `true` 时缓冲 stdout/stderr；`options.stdin` 默认 `false`，为 `true` 时才可写入；`options.maxBufferBytes` 默认 256 KB，最大 4 MB；`options.cwd` 规则同 `process.run`。
@@ -288,7 +292,7 @@ import { fs, sqlite, text, http, notify, push, log, channel, background, config,
 - `process.stop(id)`：停止常驻进程。应用停用或用户关闭应用时，宿主会停止该用户在该应用下启动的进程。
 - `fileRef(key, path, { name, mime })`：返回下载文件描述，由 Rust 直接流式输出。
 - `uploadRef(key, path, { name, create })`：返回上传目标描述，由 Rust 签发票据并流式落盘。
-- `sqlite.open(key, path)`：在绑定目录打开 SQLite，返回 `Database`（`exec`、`query`、`run`、`close`）。
+- `sqlite.open(key, path)`：在绑定目录打开 SQLite，返回 `Database`（`exec`、`query`、`transaction`、`close`）。
 - `text.encode/decode/tokenize`：文本编码与分词。
 - `http.request(options)`：受限 HTTP 请求。`url` 只支持 `http/https`；`method` 默认 `GET`；`headers` 为对象；`body` 为字符串或 JSON；`retries` 为网络错误重试次数（0–20，默认 0），`retryDelayMs` 为每次重试间隔（默认 150ms，最大 5000ms）；返回 `{ status, headers, body }`。
 - `notify.send({ title, body, level })`：发通知给当前用户，需 `permissions.notify`。

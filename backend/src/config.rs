@@ -37,6 +37,8 @@ pub struct Config {
     pub trusted_proxy: bool,
     #[serde(default)]
     pub argon2: Argon2Config,
+    #[serde(default)]
+    pub update_manifest_url: Option<String>,
 }
 
 impl Default for Config {
@@ -45,6 +47,7 @@ impl Default for Config {
             port: Self::default_port(),
             trusted_proxy: false,
             argon2: Argon2Config::default(),
+            update_manifest_url: None,
         }
     }
 }

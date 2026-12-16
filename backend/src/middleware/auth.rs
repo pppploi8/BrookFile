@@ -70,7 +70,7 @@ where
             .unwrap_or(false);
 
         match path {
-            "/api/system/info" => {
+            "/api/system/info" | "/api/system/health" => {
                 let service = self.service.clone();
                 return Box::pin(async move {
                     service.call(req).await.map(|res| res.map_into_left_body())

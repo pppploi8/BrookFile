@@ -253,6 +253,25 @@ pub async fn app_method(
     .await
 }
 
+/// `GET /api/apps/{appId}/media/{method}`：GET 形态的文件输出，供 `<img>` / `<video>` 直接引用。
+pub async fn app_media(
+    req: HttpRequest,
+    state: web::Data<AppState>,
+    path: web::Path<(String, String)>,
+    query: web::Query<HashMap<String, String>>,
+) -> HttpResponse {
+    let body = web::Bytes::from(query_payload(&query).to_string());
+    app_method(req, state, path, body).await
+}
+
+fn query_payload(query: &HashMap<String, String>) -> Value {
+    let mut map = serde_json::Map::new();
+    for (key, value) in query {
+        map.insert(key.clone(), Value::String(value.clone()));
+    }
+    Value::Object(map)
+}
+
 pub(crate) async fn execute_app_method(
     state: &AppState,
     app_id: &str,
@@ -888,6 +907,17 @@ pub async fn dev_method(
         range,
     )
     .await
+}
+
+/// `GET /api/dev-apps/{appId}/media/{method}`：dev 会话下的 GET 文件输出。
+pub async fn dev_media(
+    req: HttpRequest,
+    state: web::Data<AppState>,
+    path: web::Path<(String, String)>,
+    query: web::Query<HashMap<String, String>>,
+) -> HttpResponse {
+    let body = web::Bytes::from(query_payload(&query).to_string());
+    dev_method(req, state, path, body).await
 }
 
 fn skill_connection(req: &HttpRequest, state: &AppState) -> Option<crate::models::AiConnection> {
@@ -2102,6 +2132,7 @@ pub fn register(cfg: &mut web::ServiceConfig) {
         .route("/api/apps/{app_id}/site", web::get().to(app_site_root))
         .route("/api/apps/{app_id}/site/{tail:.*}", web::get().to(app_site_file))
         .route("/api/apps/{app_id}/upload", web::post().to(app_upload))
+        .route("/api/apps/{app_id}/media/{method}", web::get().to(app_media))
         .route("/api/apps/{app_id}/ws", web::get().to(app_push_ws))
         .route("/api/apps/{app_id}/ws/{channel}", web::get().to(app_channel_ws))
         .route("/api/apps/{app_id}/tunnel/{name}", web::route().to(tunnel_entry))
@@ -2113,6 +2144,7 @@ pub fn register(cfg: &mut web::ServiceConfig) {
         .route("/api/dev-apps/{app_id}/ws", web::get().to(dev_push_ws))
         .route("/api/dev-apps/{app_id}/ws/{channel}", web::get().to(dev_channel_ws))
         .route("/api/dev-apps/{app_id}/upload", web::post().to(dev_upload))
+        .route("/api/dev-apps/{app_id}/media/{method}", web::get().to(dev_media))
         .route("/api/dev-apps/{app_id}/tunnel/{name}", web::route().to(dev_tunnel_entry))
         .route("/api/dev-apps/{app_id}/tunnel/{name}/{tail:.*}", web::route().to(dev_tunnel_http))
         .route("/api/skill/app/dev/bind", web::post().to(dev_bind))

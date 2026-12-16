@@ -386,3 +386,209 @@
   "fail_code": "LOGO_NOT_FOUND"
 }
 ```
+
+## 9. 健康检查接口
+
+**路径**：POST /api/system/health
+
+**功能**：返回当前运行的主程序版本和平台标识，无需登录。供更新辅助程序确认新版本已成功启动。
+
+**请求参数**：无
+
+**返回值**：
+```json
+{
+  "success": true,
+  "version": "0.2.5",
+  "platform": "windows-x86-64"
+}
+```
+
+## 10. 在线更新接口
+
+更新检查通过 `update_manifest_url`（`config.json` 配置，环境变量 `BROOKFILE_UPDATE_MANIFEST_URL` 优先）读取版本清单，默认地址为 `https://brookfile.pppploi8.top/latest.json`。下载与检查共用独立 HTTP Client，不受其他业务代理影响；仅当启用更新代理时使用配置的 HTTP/HTTPS/SOCKS5/SOCKS5H 代理。以下更新管理接口仅管理员可调用。
+
+**平台标识**：`linux-x86-64`、`linux-aarch64`、`linux-armv7-a5`、`windows-x86-64`、`macos-aarch64`、`macos-x86-64`。本地版本来自编译环境变量 `BROOKFILE_VERSION`，未设置时取 Cargo 包版本。
+
+### 10.1 检查更新
+
+**路径**：POST /api/system/update/check
+
+**功能**：拉取最新版本清单并与当前版本比较，返回更新日志和当前平台更新包信息，不下载文件。`changelog` 只返回版本号大于当前版本且不大于最新版本的日志，按版本从新到旧排列。
+
+**请求参数**：无
+
+**返回值**：
+```json
+{
+  "success": true,
+  "current_version": "0.2.4",
+  "platform": "windows-x86-64",
+  "latest_version": "0.2.5",
+  "has_update": true,
+  "published_at": "2026-12-16T10:00:00Z",
+  "release_url": "https://github.com/owner/repo/releases/tag/v0.2.5",
+  "changelog": [
+    { "version": "0.2.5", "date": "2026-12-16", "changes": ["新增在线更新"] }
+  ],
+  "asset_size": 12345678
+}
+```
+
+### 10.2 开始更新
+
+**路径**：POST /api/system/update/start
+
+**功能**：重新检查清单，同步执行安装目录写权限预检查，然后启动后台更新任务。任务依次下载更新包、校验大小与 SHA-256、安全解压、同卷重命名替换主程序/`update`/`builtin-apps`/`builtin-apps.json`，启动独立更新辅助程序后主程序以退出码 75 退出。更新过程中状态通过 `update/status` 查询。下载写入 `.update/staging/<version>/archive.bin`，网络中断、超时或服务端 5xx 时后台静默重试并通过 HTTP `Range` 从已下载位置续传，重试间隔最长 3 秒且不设次数上限，直到成功或用户取消；不可重试的请求错误直接失败。下载、校验、解压阶段可取消，进入替换或重启阶段后不可取消。
+
+**请求参数**：无
+
+**返回值**：
+```json
+{
+  "success": true
+}
+```
+
+**失败响应 fail_code**：
+
+| 错误编码 | 说明 |
+|---------|------|
+| `UPDATE_IN_PROGRESS` | 已有更新任务进行中 |
+| `UPDATE_CHECK_FAILED` | 拉取版本清单失败 |
+| `UPDATE_MANIFEST_INVALID` | 版本清单格式或字段无效 |
+| `UPDATE_PLATFORM_UNSUPPORTED` | 清单中没有当前平台 |
+| `UPDATE_NOT_AVAILABLE` | 当前版本已是最新 |
+| `UPDATE_PERMISSION_DENIED` | 安装目录或主程序权限不足，页面提示手动下载更新 |
+| `UPDATE_DOWNLOAD_FAILED` | 下载更新包失败 |
+| `UPDATE_HASH_MISMATCH` | 更新包大小或 SHA-256 校验失败 |
+| `UPDATE_INSTALL_FAILED` | 解压、替换或启动辅助程序失败 |
+| `UPDATE_CANCELLED` | 更新任务已被用户取消 |
+
+### 10.3 获取更新状态
+
+**路径**：POST /api/system/update/status
+
+**功能**：返回当前版本、平台、后台任务运行状态、阶段、下载进度、下载重试次数、取消中标记、失败编码、日志路径以及 `.update/result.json` 中记录的上次更新结果。服务重启期间请求会失败，前端需轮询重连。
+
+**阶段 stage**：`idle`、`checking`、`downloading`、`verifying`、`extracting`、`replacing`、`restarting`、`failed`、`cancelled`。
+
+**返回值**：
+```json
+{
+  "success": true,
+  "current_version": "0.2.5",
+  "platform": "windows-x86-64",
+  "running": false,
+  "stage": "idle",
+  "target_version": "0.2.5",
+  "downloaded_bytes": 0,
+  "total_bytes": 0,
+  "download_attempt": 0,
+  "cancelling": false,
+  "fail_code": null,
+  "log_file": "/path/to/.update/logs/update-20261216-100000.log",
+  "last_result": {
+    "version": "0.2.5",
+    "status": "success",
+    "fail_code": null,
+    "message": null,
+    "time": "2026-12-16T10:00:05Z",
+    "log_file": "/path/to/.update/logs/update-20261216-100000.log"
+  }
+}
+```
+
+`last_result.status` 取值：`success`、`cancelled`、`permission_denied`、`failed`。新版本主程序启动最早期会读取 `.update/job.json`，强制结束仍存活的旧辅助程序，清理 `.old` 备份文件、`.update/staging` 和过期日志，写入 `result.json` 后删除 job 文件。更新辅助程序 `update`/`update.exe` 独立运行，不删除自身，等待旧进程退出后 5 秒内轮询健康接口确认目标版本已启动则静默退出，否则按 job 的 `working_dir` 启动新主程序。
+
+### 10.4 取消更新
+
+**路径**：POST /api/system/update/cancel
+
+**功能**：请求取消当前更新任务。下载、校验、解压阶段会中止任务、删除 `.update/staging/<version>` 已下载缓存并放弃本次更新，进度与重试计数归零；状态中 `cancelling` 会在取消完成后随阶段变为 `cancelled` 清除，再次开始更新将从零下载。替换或重启阶段返回 `UPDATE_CANCEL_TOO_LATE`。
+
+**请求参数**：无
+
+**返回值**：
+```json
+{
+  "success": true
+}
+```
+
+**失败响应 fail_code**：
+
+| 错误编码 | 说明 |
+|---------|------|
+| `UPDATE_NOT_RUNNING` | 当前没有进行中的更新任务 |
+| `UPDATE_CANCEL_TOO_LATE` | 更新已进入替换或重启阶段，无法取消 |
+
+### 10.5 获取更新代理设置
+
+**路径**：POST /api/system/update/proxy/get
+
+**功能**：读取系统配置键 `update_proxy_enabled`、`update_proxy_url`。返回的代理地址中密码会被掩码为 `***`。
+
+**返回值**：
+```json
+{
+  "success": true,
+  "enabled": false,
+  "proxy_url": ""
+}
+```
+
+### 10.6 保存更新代理设置
+
+**路径**：POST /api/system/update/proxy/save
+
+**功能**：保存更新代理设置。代理地址支持 `http://`、`https://`、`socks5://`、`socks5h://`，可包含 `user:pass@`。提交地址中的密码为 `***` 时，若协议/主机/端口/用户名与已保存地址一致，则保留原密码。
+
+**请求参数**：
+```json
+{
+  "enabled": true,
+  "proxy_url": "socks5://user:***@127.0.0.1:1080"
+}
+```
+
+**返回值**：
+```json
+{
+  "success": true,
+  "enabled": true,
+  "proxy_url": "socks5://user:***@127.0.0.1:1080"
+}
+```
+
+**失败响应 fail_code**：`UPDATE_PROXY_INVALID`（启用时代理为空、地址格式无效或掩码密码缺少可匹配原配置）。
+
+### 10.7 版本清单格式
+
+`changelog` 由仓库根目录 `CHANGELOG.md` 人工维护（每版使用 `## 版本号 - 发布日期` 标题和列表项），发布 CI 读取完整列表生成并同步到 GitHub Pages，不依赖 GitHub Release 正文或历史清单。清单保留全部日志条目，客户端检查更新时只返回当前版本之后到最新版本的条目。
+
+`latest.json` 示例：
+
+```json
+{
+  "schema": 1,
+  "version": "0.2.5",
+  "published_at": "2026-12-16T10:00:00Z",
+  "release_url": "https://github.com/owner/repo/releases/tag/v0.2.5",
+  "changelog": [
+    { "version": "0.2.5", "date": "2026-12-16", "changes": ["新增在线更新"] }
+  ],
+  "platforms": {
+    "windows-x86-64": {
+      "asset": "brookfile_windows_x86-64.zip",
+      "url": "https://github.com/owner/repo/releases/download/v0.2.5/brookfile_windows_x86-64.zip",
+      "binary": "brookfile_windows_x86-64.exe",
+      "updater": "update.exe",
+      "size": 12345678,
+      "sha256": "64位小写十六进制sha256"
+    }
+  }
+}
+```
+
+更新包需包含清单 `binary` 指定的主程序、`updater` 指定的辅助程序、`builtin-apps/` 目录与 `builtin-apps.json`；解压仅允许普通文件和目录，拒绝绝对路径、`..`、反斜杠与符号链接。

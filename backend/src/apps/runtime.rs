@@ -46,6 +46,7 @@ function fsHandle(key) {
     mkdir: (path) => call('fs.mkdir', { key, path }),
     remove: (path) => call('fs.remove', { key, path }),
     delete: (path) => call('fs.remove', { key, path }),
+    purge: (path) => call('fs.purge', { key, path }),
     rename: (path, name) => call('fs.rename', { key, path, name })
   };
 }
@@ -57,6 +58,7 @@ fs.write = (key, path, data, encoding) => fsHandle(key).write(path, data, encodi
 fs.mkdir = (key, path) => fsHandle(key).mkdir(path);
 fs.remove = (key, path) => fsHandle(key).remove(path);
 fs.delete = (key, path) => fsHandle(key).delete(path);
+fs.purge = (key, path) => fsHandle(key).purge(path);
 fs.rename = (key, path, name) => fsHandle(key).rename(path, name);
 export { fs };
 export const sqlite = {
@@ -388,6 +390,7 @@ impl ExecCtx {
             "fs.write" => self.op_fs_write(payload),
             "fs.mkdir" => self.op_fs_mkdir(payload),
             "fs.remove" => self.op_fs_remove(payload),
+            "fs.purge" => self.op_fs_purge(payload),
             "fs.rename" => self.op_fs_rename(payload),
             "sqlite.open" => self.op_sqlite_open(payload),
             "sqlite.exec" => self.op_sqlite_exec(payload),
@@ -605,6 +608,28 @@ impl ExecCtx {
         } else {
             std::fs::remove_file(&abs).map_err(|e| HostError::new("E_IO", e.to_string()))?;
         }
+        self.record_activity("delete", Some(rel));
+        Ok(json!({ "ok": true }))
+    }
+
+    fn op_fs_purge(&self, payload: &Json) -> Result<Json, HostError> {
+        let key = Self::key_of(payload)?;
+        if key != "data" {
+            return Err(HostError::new("E_DENY", "只允许永久删除应用数据目录内的文件"));
+        }
+        let rel = payload.get("path").and_then(|v| v.as_str()).unwrap_or("");
+        let normalized = normalize_relative(rel)?;
+        if normalized.is_empty() {
+            return Err(HostError::new("E_PATH", "不能删除数据目录根"));
+        }
+        let (_, abs) = self.resolve(key, rel)?;
+        if abs.is_dir() {
+            return Err(HostError::new("E_PATH", "只能删除文件"));
+        }
+        if !abs.exists() {
+            return Ok(json!({ "ok": true, "missing": true }));
+        }
+        std::fs::remove_file(&abs).map_err(|e| HostError::new("E_IO", e.to_string()))?;
         self.record_activity("delete", Some(rel));
         Ok(json!({ "ok": true }))
     }

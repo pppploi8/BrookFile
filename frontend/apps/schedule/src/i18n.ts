@@ -46,7 +46,7 @@ const messages: Record<Lang, Dict> = {
     saveFailed: '保存失败',
     deleteFailed: '删除失败',
     titleRequired: '请输入日程主题',
-    bindData: '请先在轻应用页面绑定日程数据目录',
+    bindData: '请先在应用页面绑定日程数据目录',
     endsAt: '结束 {time}',
     seriesHint: '修改重复日程会影响整个系列',
     reminderNone: '不提醒',

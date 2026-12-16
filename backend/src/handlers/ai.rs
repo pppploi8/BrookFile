@@ -608,6 +608,40 @@ pub async fn apps_order(
 }
 
 #[derive(Deserialize)]
+pub struct LauncherLayoutRequest {
+    layout: String,
+}
+
+pub async fn launcher_get(http_req: HttpRequest, state: web::Data<AppState>) -> HttpResponse {
+    let user_id = match get_current_user_id(&http_req, &state) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    match state.ai.models.launcher_model.get(&user_id) {
+        Ok(layout) => ok(json!({ "layout": layout.unwrap_or_default() })),
+        Err(e) => crate::handlers::response::internal_error_response("/api/ai/launcher/get", &e),
+    }
+}
+
+pub async fn launcher_save(
+    http_req: HttpRequest,
+    state: web::Data<AppState>,
+    body: web::Json<LauncherLayoutRequest>,
+) -> HttpResponse {
+    let user_id = match get_current_user_id(&http_req, &state) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    if body.layout.len() > 65536 {
+        return fail_response("LAYOUT_TOO_LARGE");
+    }
+    match state.ai.models.launcher_model.save(&user_id, &body.layout) {
+        Ok(_) => ok(json!({ "ok": true })),
+        Err(e) => crate::handlers::response::internal_error_response("/api/ai/launcher/save", &e),
+    }
+}
+
+#[derive(Deserialize)]
 pub struct AppIdRequest {
     #[serde(alias = "appId")]
     id: String,

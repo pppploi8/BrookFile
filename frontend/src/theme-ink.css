@@ -1029,3 +1029,18 @@ html.ink .event-dialog {
   box-shadow: none;
 }
 
+html.ink .launcher .tile,
+html.ink .folder-dialog .tile,
+html.ink .drag-ghost .tile {
+  border: 1px solid #000 !important;
+  border-radius: 16px !important;
+}
+
+@media (max-width: 768px) {
+  html.ink .launcher .tile,
+  html.ink .folder-dialog .tile,
+  html.ink .drag-ghost .tile {
+    border-radius: 14px !important;
+  }
+}
+

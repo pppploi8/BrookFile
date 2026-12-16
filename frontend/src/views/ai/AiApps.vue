@@ -341,6 +341,8 @@ function onBindingsSaved(bindings: AiApp['bindings'], programs: ProgramBinding[]
 <style scoped>
 .apps-page {
   height: 100%;
+  flex: 1;
+  min-width: 0;
   padding: 20px 24px;
   box-sizing: border-box;
   overflow-y: auto;

@@ -38,7 +38,10 @@ jobs:
         working-directory: frontend
 
       - name: Build
-        run: python build.py
+        shell: bash
+        run: |
+          export BROOKFILE_VERSION="${GITHUB_REF_NAME#v_}"
+          python build.py
 
       - uses: actions/upload-artifact@v4
         with:
@@ -101,14 +104,25 @@ jobs:
           export CC_aarch64_unknown_linux_musl=/usr/local/bin/zcc-aarch64-musl
           export AR_aarch64_unknown_linux_musl=/usr/local/bin/zar-aarch64-musl
           export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER="$SYS/lib/rustlib/x86_64-unknown-linux-gnu/bin/rust-lld"
+          export BROOKFILE_VERSION="${GITHUB_REF_NAME#v_}"
           cargo rustc --target aarch64-unknown-linux-musl --release --bin backend -- -C relocation-model=static
         working-directory: backend
+
+      - name: Build updater
+        run: |
+          SYS=$(rustc --print sysroot)
+          export CC_aarch64_unknown_linux_musl=/usr/local/bin/zcc-aarch64-musl
+          export AR_aarch64_unknown_linux_musl=/usr/local/bin/zar-aarch64-musl
+          export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER="$SYS/lib/rustlib/x86_64-unknown-linux-gnu/bin/rust-lld"
+          cargo rustc --target aarch64-unknown-linux-musl --release --bin update -- -C relocation-model=static
+        working-directory: updater
 
       - name: Package release
         run: |
           mkdir -p output
           cp backend/target/aarch64-unknown-linux-musl/release/backend output/brookfile_linux_aarch64
-          python3 release_package.py --binary output/brookfile_linux_aarch64 --name brookfile_linux_aarch64 --format tar.gz --output-dir output
+          cp updater/target/aarch64-unknown-linux-musl/release/update output/update
+          python3 release_package.py --binary output/brookfile_linux_aarch64 --updater output/update --name brookfile_linux_aarch64 --format tar.gz --output-dir output
 
       - uses: actions/upload-artifact@v4
         with:
@@ -177,14 +191,25 @@ jobs:
           export AR_armv7_unknown_linux_musleabihf=/usr/local/bin/zar-armv7-musl
           export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER="$SYS/lib/rustlib/x86_64-unknown-linux-gnu/bin/rust-lld"
           export BINDGEN_EXTRA_CLANG_ARGS_armv7_unknown_linux_musleabihf="-nostdinc -isystem $ZIG_INC/generic-musl -isystem $ZIG_INC/arm-linux-musl -isystem $ZIG_INC/arm-linux-any -isystem $ZIG_INC/any-linux-any"
+          export BROOKFILE_VERSION="${GITHUB_REF_NAME#v_}"
           cargo rustc --target armv7-unknown-linux-musleabihf --release --bin backend --features rquickjs/bindgen -- -C relocation-model=static
         working-directory: backend
+
+      - name: Build updater
+        run: |
+          SYS=$(rustc --print sysroot)
+          export CC_armv7_unknown_linux_musleabihf=/usr/local/bin/zcc-armv7-musl
+          export AR_armv7_unknown_linux_musleabihf=/usr/local/bin/zar-armv7-musl
+          export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER="$SYS/lib/rustlib/x86_64-unknown-linux-gnu/bin/rust-lld"
+          cargo rustc --target armv7-unknown-linux-musleabihf --release --bin update -- -C relocation-model=static
+        working-directory: updater
 
       - name: Package release
         run: |
           mkdir -p output
           cp backend/target/armv7-unknown-linux-musleabihf/release/backend output/brookfile_linux_armv7_a5
-          python3 release_package.py --binary output/brookfile_linux_armv7_a5 --name brookfile_linux_armv7_a5 --format tar.gz --output-dir output
+          cp updater/target/armv7-unknown-linux-musleabihf/release/update output/update
+          python3 release_package.py --binary output/brookfile_linux_armv7_a5 --updater output/update --name brookfile_linux_armv7_a5 --format tar.gz --output-dir output
 
       - uses: actions/upload-artifact@v4
         with:
@@ -195,14 +220,30 @@ jobs:
     needs: [build, build-aarch64, build-armv7]
     runs-on: ubuntu-latest
     steps:
-      - name: Compute tag name
+      - uses: actions/checkout@v4
+
+      - name: Compute tag and version
         id: tag
-        run: echo "tag=${GITHUB_REF_NAME/v_/v}" >> "$GITHUB_OUTPUT"
+        run: |
+          echo "tag=${GITHUB_REF_NAME/v_/v}" >> "$GITHUB_OUTPUT"
+          echo "version=${GITHUB_REF_NAME#v_}" >> "$GITHUB_OUTPUT"
 
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
           merge-multiple: true
+
+      - name: Generate update manifest
+        run: |
+          TAG="${{ steps.tag.outputs.tag }}"
+          VERSION="${{ steps.tag.outputs.version }}"
+          python3 update_manifest.py \
+            --version "$VERSION" \
+            --tag "$TAG" \
+            --repository "$GITHUB_REPOSITORY" \
+            --artifacts-dir artifacts \
+            --changelog-file CHANGELOG.md \
+            --output pages/latest.json
 
       - uses: softprops/action-gh-release@v2
         with:
@@ -210,3 +251,11 @@ jobs:
           name: ${{ steps.tag.outputs.tag }}
           files: artifacts/*
           generate_release_notes: true
+
+      - name: Deploy update manifest to GitHub Pages
+        uses: peaceiris/actions-gh-pages@v3
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: ./pages
+          keep_files: true
+          cname: brookfile.pppploi8.top

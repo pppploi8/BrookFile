@@ -41,6 +41,34 @@ pub fn configure(app: &mut web::ServiceConfig, app_state: web::Data<AppState>) {
             "/api/system/info",
             web::post().to(handlers::get_system_info),
         )
+        .route(
+            "/api/system/health",
+            web::post().to(handlers::update::health),
+        )
+        .route(
+            "/api/system/update/check",
+            web::post().to(handlers::update::check_update),
+        )
+        .route(
+            "/api/system/update/start",
+            web::post().to(handlers::update::start_update),
+        )
+        .route(
+            "/api/system/update/status",
+            web::post().to(handlers::update::update_status),
+        )
+        .route(
+            "/api/system/update/cancel",
+            web::post().to(handlers::update::cancel_update),
+        )
+        .route(
+            "/api/system/update/proxy/get",
+            web::post().to(handlers::update::proxy_get),
+        )
+        .route(
+            "/api/system/update/proxy/save",
+            web::post().to(handlers::update::proxy_save),
+        )
         .route("/api/system/init", web::post().to(handlers::init_system))
         .route(
             "/api/system/browse",
@@ -272,6 +300,8 @@ pub fn configure(app: &mut web::ServiceConfig, app_state: web::Data<AppState>) {
         .route("/api/ai/apps/list", web::post().to(handlers::ai::apps_list))
         .route("/api/ai/apps/enable", web::post().to(handlers::ai::apps_enable))
         .route("/api/ai/apps/order", web::post().to(handlers::ai::apps_order))
+        .route("/api/ai/launcher/get", web::post().to(handlers::ai::launcher_get))
+        .route("/api/ai/launcher/save", web::post().to(handlers::ai::launcher_save))
         .route("/api/ai/apps/bindings/get", web::post().to(handlers::ai::app_bindings_get))
         .route("/api/ai/apps/bindings/save", web::post().to(handlers::ai::app_bindings_save))
         .route("/api/ai/apps/runner_info", web::post().to(handlers::ai::runner_info))

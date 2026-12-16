@@ -76,12 +76,16 @@ def package_release(
     fmt: str,
     output_dir: Path,
     builtin_dir: Path,
+    updater: Path,
     archive_name: str | None = None,
 ) -> Path:
     if fmt not in ("tar.gz", "zip"):
         raise ValueError(f"unsupported format: {fmt}")
     if not binary.is_file():
         raise FileNotFoundError(binary)
+    if not updater.is_file():
+        raise FileNotFoundError(updater)
+    updater_name = "update.exe" if name.lower().endswith(".exe") else "update"
 
     output_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="brookfile-release-") as temp:
@@ -89,19 +93,22 @@ def package_release(
         apps_dir = stage / "builtin-apps"
         names = build_app_tars(builtin_dir, apps_dir)
         shutil.copy2(binary, stage / name)
+        shutil.copy2(updater, stage / updater_name)
 
         archive_path = output_dir / f"{archive_name or name}.{fmt}"
         if fmt == "tar.gz":
             with tarfile.open(archive_path, "w:gz") as archive:
-                info = archive.gettarinfo(str(stage / name), arcname=name)
-                info.mode = 0o755
-                with open(stage / name, "rb") as binary_file:
-                    archive.addfile(info, binary_file)
+                for file_name, file_path in ((name, stage / name), (updater_name, stage / updater_name)):
+                    info = archive.gettarinfo(str(file_path), arcname=file_name)
+                    info.mode = 0o755
+                    with open(file_path, "rb") as file_handle:
+                        archive.addfile(info, file_handle)
                 archive.add(apps_dir, arcname="builtin-apps")
                 archive.add(stage / MANIFEST_NAME, arcname=MANIFEST_NAME)
         else:
             with zipfile.ZipFile(archive_path, "w", zipfile.ZIP_DEFLATED) as archive:
                 archive.write(stage / name, arcname=name)
+                archive.write(stage / updater_name, arcname=updater_name)
                 for app_tar in sorted(apps_dir.iterdir()):
                     archive.write(app_tar, arcname=f"builtin-apps/{app_tar.name}")
                 archive.write(stage / MANIFEST_NAME, arcname=MANIFEST_NAME)
@@ -114,6 +121,7 @@ def package_release(
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--binary", required=True)
+    parser.add_argument("--updater", required=True)
     parser.add_argument("--name", required=True)
     parser.add_argument("--archive-name")
     parser.add_argument("--format", choices=("tar.gz", "zip"), required=True)
@@ -126,6 +134,7 @@ def main():
         args.format,
         Path(args.output_dir),
         Path(args.builtin_dir),
+        Path(args.updater),
         args.archive_name,
     )
 

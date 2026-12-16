@@ -12,7 +12,8 @@
     "build:apps:passwords": "vite build --config apps/passwords/vite.config.ts",
     "build:apps:schedule": "vite build --config apps/schedule/vite.config.ts",
     "build:apps:downloads": "vite build --config apps/downloads/vite.config.ts",
-    "build:apps": "npm run build:apps:ebooks && npm run build:apps:notes && npm run build:apps:passwords && npm run build:apps:schedule && npm run build:apps:downloads",
+    "build:apps:videos": "vite build --config apps/videos/vite.config.ts",
+    "build:apps": "npm run build:apps:ebooks && npm run build:apps:notes && npm run build:apps:passwords && npm run build:apps:schedule && npm run build:apps:downloads && npm run build:apps:videos",
     "preview": "vite preview"
   },
   "dependencies": {
@@ -25,6 +26,7 @@
     "@codemirror/theme-one-dark": "^6.1.3",
     "@codemirror/view": "^6.41.1",
     "@element-plus/icons-vue": "^2.3.2",
+    "@ffmpeg/core": "^0.12.10",
     "@tiptap/extension-image": "^3.29.0",
     "@tiptap/pm": "^3.29.0",
     "@tiptap/starter-kit": "^3.29.0",

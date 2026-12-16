@@ -939,7 +939,7 @@ export default
     reconnectHint: '服务正在重启，正在重新连接...',
     proxy: '更新代理',
     proxyEnabled: '启用更新代理',
-    proxyPlaceholder: '例如 socks5://127.0.0.1:1080 或 http://user:pass@127.0.0.1:7890',
+    proxyPlaceholder: '例如 socks5://127.0.0.1:1080 或 http://user:pass{\'@\'}127.0.0.1:7890',
     proxyTip: '支持 HTTP / HTTPS / SOCKS5 / SOCKS5H，仅用于更新检测和下载',
     saveProxy: '保存代理设置',
     proxySaved: '代理设置已保存',

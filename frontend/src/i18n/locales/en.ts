@@ -939,7 +939,7 @@ export default
     reconnectHint: 'The service is restarting, reconnecting...',
     proxy: 'Update Proxy',
     proxyEnabled: 'Enable Update Proxy',
-    proxyPlaceholder: 'e.g. socks5://127.0.0.1:1080 or http://user:pass@127.0.0.1:7890',
+    proxyPlaceholder: 'e.g. socks5://127.0.0.1:1080 or http://user:pass{\'@\'}127.0.0.1:7890',
     proxyTip: 'Supports HTTP / HTTPS / SOCKS5 / SOCKS5H, used only for update checks and downloads',
     saveProxy: 'Save Proxy Settings',
     proxySaved: 'Proxy settings saved',

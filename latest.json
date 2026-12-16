@@ -1,0 +1,52 @@
+{
+  "schema": 1,
+  "version": "0.2.5",
+  "published_at": "2026-12-16T05:37:57Z",
+  "release_url": "https://github.com/pppploi8/BrookFile/releases/tag/v0.2.5",
+  "changelog": [
+    {
+      "version": "0.2.5",
+      "date": "2026-12-16",
+      "changes": [
+        "新增系统在线更新功能",
+        "全新首页启动器与应用多标签页工作区",
+        "新增内置「视频」应用",
+        "优化界面布局与应用运行能力"
+      ]
+    }
+  ],
+  "platforms": {
+    "linux-x86-64": {
+      "asset": "brookfile_linux_x86-64.tar.gz",
+      "url": "https://github.com/pppploi8/BrookFile/releases/download/v0.2.5/brookfile_linux_x86-64.tar.gz",
+      "binary": "brookfile_linux_x86-64",
+      "updater": "update",
+      "size": 29437611,
+      "sha256": "79743deb55d89215d49bbe2775328fe87aaa816386f7ea10806654bf51eb2aa5"
+    },
+    "linux-aarch64": {
+      "asset": "brookfile_linux_aarch64.tar.gz",
+      "url": "https://github.com/pppploi8/BrookFile/releases/download/v0.2.5/brookfile_linux_aarch64.tar.gz",
+      "binary": "brookfile_linux_aarch64",
+      "updater": "update",
+      "size": 28561959,
+      "sha256": "b8525e8992e67f083e88a22b96828ffa3c20c2f70de58183a0adf9f00769dcc2"
+    },
+    "linux-armv7-a5": {
+      "asset": "brookfile_linux_armv7_a5.tar.gz",
+      "url": "https://github.com/pppploi8/BrookFile/releases/download/v0.2.5/brookfile_linux_armv7_a5.tar.gz",
+      "binary": "brookfile_linux_armv7_a5",
+      "updater": "update",
+      "size": 28189393,
+      "sha256": "2c5fdd2e422854ec23796a1be22482ed8d9b0fd18bf2b74edf9a9076b8bc07ed"
+    },
+    "windows-x86-64": {
+      "asset": "brookfile_windows_x86-64.zip",
+      "url": "https://github.com/pppploi8/BrookFile/releases/download/v0.2.5/brookfile_windows_x86-64.zip",
+      "binary": "brookfile_windows_x86-64.exe",
+      "updater": "update.exe",
+      "size": 28316283,
+      "sha256": "6739cf80be3e30d493bb31795b656324b926efd3297963d83bb5bb5e01506cfa"
+    }
+  }
+}

@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "version": "0.2.5",
-  "published_at": "2026-12-16T05:37:57Z",
+  "published_at": "2026-12-16T06:04:43Z",
   "release_url": "https://github.com/pppploi8/BrookFile/releases/tag/v0.2.5",
   "changelog": [
     {
@@ -21,32 +21,32 @@
       "url": "https://github.com/pppploi8/BrookFile/releases/download/v0.2.5/brookfile_linux_x86-64.tar.gz",
       "binary": "brookfile_linux_x86-64",
       "updater": "update",
-      "size": 29437611,
-      "sha256": "79743deb55d89215d49bbe2775328fe87aaa816386f7ea10806654bf51eb2aa5"
+      "size": 29437086,
+      "sha256": "5859cbf6179264a28511dbbd20175011487139930c182ff7163bf2e74b8c6f02"
     },
     "linux-aarch64": {
       "asset": "brookfile_linux_aarch64.tar.gz",
       "url": "https://github.com/pppploi8/BrookFile/releases/download/v0.2.5/brookfile_linux_aarch64.tar.gz",
       "binary": "brookfile_linux_aarch64",
       "updater": "update",
-      "size": 28561959,
-      "sha256": "b8525e8992e67f083e88a22b96828ffa3c20c2f70de58183a0adf9f00769dcc2"
+      "size": 28560648,
+      "sha256": "7054f2a0bf33a63b4a9a16ead650e02bc9bc74884b95f56d1c8516656bde8697"
     },
     "linux-armv7-a5": {
       "asset": "brookfile_linux_armv7_a5.tar.gz",
       "url": "https://github.com/pppploi8/BrookFile/releases/download/v0.2.5/brookfile_linux_armv7_a5.tar.gz",
       "binary": "brookfile_linux_armv7_a5",
       "updater": "update",
-      "size": 28189393,
-      "sha256": "2c5fdd2e422854ec23796a1be22482ed8d9b0fd18bf2b74edf9a9076b8bc07ed"
+      "size": 28190208,
+      "sha256": "cee827dd9531c4347134e9cf5ab7b0ef653f32603334f23fa6fe0b555245dc09"
     },
     "windows-x86-64": {
       "asset": "brookfile_windows_x86-64.zip",
       "url": "https://github.com/pppploi8/BrookFile/releases/download/v0.2.5/brookfile_windows_x86-64.zip",
       "binary": "brookfile_windows_x86-64.exe",
       "updater": "update.exe",
-      "size": 28316283,
-      "sha256": "6739cf80be3e30d493bb31795b656324b926efd3297963d83bb5bb5e01506cfa"
+      "size": 28316192,
+      "sha256": "38c9c215be80b7dc30e9277aa943b19718eac60caa186afdd025b857dfd6ef88"
     }
   }
 }

@@ -1,6 +1,6 @@
 # BrookFile
 
-[English](./README_EN.md) | 中文
+[English](./README_EN.md) | 中文 | [官网](https://brookfile.pppploi8.top/)
 
 **一个把 AI 客户端变成应用开发者的个人云盘。**
 

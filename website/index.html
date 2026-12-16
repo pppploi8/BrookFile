@@ -1,0 +1,2026 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>BrookFile — 个人云盘与 AI 应用平台</title>
+  <meta name="description" content="BrookFile 是一个把 AI 客户端变成应用开发者的个人云盘。内置文件管理、WebDAV、加密备份、在线更新与 6 个实用应用，支持通过 AI 提交、调试和更新应用。">
+  <meta name="theme-color" content="#3b65f5">
+  <meta property="og:title" content="BrookFile — 个人云盘与 AI 应用平台">
+  <meta property="og:description" content="文件底座、AI 应用运行环境与多端在线更新，装进同一个轻量程序。">
+  <meta property="og:type" content="website">
+  <link rel="icon" type="image/png" href="assets/logo.png">
+  <style>
+    :root {
+      --blue: #3b65f5;
+      --blue-dark: #2548c9;
+      --blue-soft: #edf2ff;
+      --cyan: #17b9cf;
+      --ink: #101828;
+      --muted: #5e6d86;
+      --line: #e5ebf5;
+      --bg: #f7f9fd;
+      --surface: #ffffff;
+      --hero-from: #f0f5ff;
+      --hero-to: #f8fbff;
+      --dark: #0b1327;
+      --radius: 18px;
+      --shadow: 0 18px 50px rgba(27, 45, 94, 0.09);
+      --shadow-sm: 0 8px 24px rgba(27, 45, 94, 0.07);
+      --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      color: var(--ink);
+      background: var(--bg);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      line-height: 1.65;
+      -webkit-font-smoothing: antialiased;
+    }
+    a { color: inherit; text-decoration: none; }
+    button { font: inherit; }
+    img, svg { display: block; }
+    section { scroll-margin-top: 76px; }
+    [hidden] { display: none !important; }
+
+    .container {
+      width: min(1120px, calc(100% - 40px));
+      margin: 0 auto;
+    }
+
+    .site-header {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      background: rgba(255, 255, 255, 0.86);
+      border-bottom: 1px solid rgba(220, 229, 243, 0.86);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+    }
+    .header-inner {
+      height: 68px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 20px;
+    }
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      flex: 0 0 auto;
+      font-weight: 800;
+      font-size: 19px;
+      letter-spacing: -0.02em;
+    }
+    .logo-mark {
+      width: 32px;
+      height: 32px;
+      flex: 0 0 auto;
+      object-fit: contain;
+    }
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 26px;
+      margin-left: auto;
+    }
+    .nav-links a {
+      font-size: 14px;
+      font-weight: 500;
+      color: #46546c;
+      transition: color 0.18s ease;
+    }
+    .nav-links a:hover { color: var(--blue); }
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex: 0 0 auto;
+    }
+    .nav-toggle {
+      display: none;
+      width: 40px;
+      height: 40px;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      background: #fff;
+      color: var(--ink);
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      min-height: 42px;
+      padding: 0 18px;
+      border-radius: 11px;
+      border: 1px solid transparent;
+      font-size: 14px;
+      font-weight: 600;
+      transition: transform 0.18s ease, box-shadow 0.18s ease, background 0.18s ease, border-color 0.18s ease;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .btn:hover { transform: translateY(-1px); }
+    .btn-primary {
+      color: #fff;
+      background: linear-gradient(135deg, #4771ff, #2e55de);
+      box-shadow: 0 10px 22px rgba(59, 101, 245, 0.28);
+    }
+    .btn-primary:hover { box-shadow: 0 14px 28px rgba(59, 101, 245, 0.34); }
+    .btn-outline {
+      color: var(--ink);
+      background: #fff;
+      border-color: #d8e1f0;
+    }
+    .btn-outline:hover { border-color: #afc0df; background: #f9fbff; }
+    .btn-ghost {
+      color: #35435b;
+      background: transparent;
+      border-color: transparent;
+    }
+    .btn-ghost:hover { background: #eef3fc; }
+    .btn-sm { min-height: 36px; padding: 0 14px; font-size: 13px; border-radius: 9px; }
+    .lang-btn {
+      min-height: 36px;
+      padding: 0 11px;
+      border: 1px solid #d8e1f0;
+      border-radius: 9px;
+      background: #fff;
+      color: #46546c;
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+      transition: border-color 0.18s ease, color 0.18s ease, background 0.18s ease;
+    }
+    .lang-btn:hover { border-color: #afc0df; color: var(--blue-dark); background: #f9fbff; }
+
+    .hero {
+      position: relative;
+      overflow: hidden;
+      padding: 76px 0 82px;
+      background:
+        radial-gradient(circle at 12% 8%, rgba(59, 101, 245, 0.12), transparent 34%),
+        radial-gradient(circle at 88% 14%, rgba(23, 185, 207, 0.11), transparent 30%),
+        linear-gradient(180deg, var(--hero-from), var(--hero-to) 72%, var(--bg));
+    }
+    .hero-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.02fr) minmax(0, 0.98fr);
+      align-items: center;
+      gap: 56px;
+    }
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 7px 12px;
+      border-radius: 999px;
+      border: 1px solid #d5e1ff;
+      background: rgba(255, 255, 255, 0.72);
+      color: var(--blue-dark);
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+    }
+    .eyebrow-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--cyan);
+      box-shadow: 0 0 0 4px rgba(23, 185, 207, 0.14);
+    }
+    .hero h1 {
+      margin: 20px 0 18px;
+      font-size: clamp(34px, 4.5vw, 56px);
+      line-height: 1.12;
+      letter-spacing: -0.045em;
+      font-weight: 800;
+    }
+    .hero h1 .accent {
+      background: linear-gradient(110deg, #315ce9, #1d8ec8);
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+    }
+    .hero-desc {
+      margin: 0 0 28px;
+      max-width: 560px;
+      color: var(--muted);
+      font-size: 17px;
+      line-height: 1.8;
+    }
+    .hero-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px;
+    }
+    .hero-points {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px 18px;
+      margin: 28px 0 0;
+      padding: 0;
+      list-style: none;
+      color: #4b5a73;
+      font-size: 13px;
+    }
+    .hero-points li {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+    }
+    .point-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--blue);
+    }
+
+    .hero-visual { position: relative; }
+    .hero-shot {
+      position: relative;
+      margin: 0;
+      border: 1px solid #d7e2f5;
+      border-radius: 20px;
+      overflow: hidden;
+      background: #0b1327;
+      box-shadow: 0 30px 70px rgba(27, 48, 105, 0.18);
+      transform: rotate(0.5deg);
+    }
+    .hero-shot img { display: block; width: 100%; height: auto; }
+    .hero-shot figcaption {
+      position: absolute;
+      left: 14px;
+      bottom: 14px;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 7px 11px;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      border-radius: 999px;
+      background: rgba(8, 15, 31, 0.8);
+      color: #e7efff;
+      font-size: 11px;
+      font-weight: 600;
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+    }
+    .shot-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #2ed08a;
+      box-shadow: 0 0 0 4px rgba(46, 208, 138, 0.16);
+    }
+    .float-chip {
+      position: absolute;
+      top: 24px;
+      left: -22px;
+      z-index: 2;
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 9px 12px;
+      border: 1px solid #dfe8f6;
+      border-radius: 12px;
+      background: rgba(255, 255, 255, 0.95);
+      box-shadow: var(--shadow-sm);
+      color: #40506a;
+      font-size: 11px;
+      font-weight: 700;
+    }
+    .float-chip .chip-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--cyan); }
+
+    .showcase { background: var(--surface); }
+    .shots-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 18px;
+      align-items: stretch;
+    }
+    .shot-card {
+      display: flex;
+      flex-direction: column;
+      margin: 0;
+      border: 1px solid var(--line);
+      border-radius: 18px;
+      overflow: hidden;
+      background: #fff;
+      box-shadow: var(--shadow-sm);
+    }
+    .shot-card .shot-media {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+      background: #0b1327;
+    }
+    .shot-card .shot-media img { display: block; width: 100%; height: auto; }
+    .shot-card.phone .shot-media {
+      flex: 1;
+      min-height: 250px;
+      padding: 18px;
+      background: linear-gradient(180deg, #eef3ff, #f7f9fd);
+    }
+    .shot-card.phone .shot-media img {
+      width: auto;
+      max-height: 260px;
+      border: 4px solid #17213a;
+      border-radius: 18px;
+      box-shadow: 0 16px 34px rgba(19, 35, 78, 0.22);
+    }
+    .shot-card figcaption { padding: 16px 18px 18px; border-top: 1px solid var(--line); }
+    .shot-card figcaption strong { display: block; margin-bottom: 4px; font-size: 14px; }
+    .shot-card figcaption span { display: block; color: var(--muted); font-size: 12.5px; line-height: 1.7; }
+
+    .section { padding: 88px 0; }
+    .section-head { max-width: 720px; margin-bottom: 42px; }
+    .section-head.center { margin-left: auto; margin-right: auto; text-align: center; }
+    .section-kicker {
+      margin-bottom: 10px;
+      color: var(--blue);
+      font-size: 12px;
+      font-weight: 800;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+    }
+    .section-head h2 {
+      margin: 0 0 12px;
+      font-size: clamp(27px, 3.2vw, 38px);
+      line-height: 1.24;
+      letter-spacing: -0.035em;
+    }
+    .section-head p {
+      margin: 0;
+      color: var(--muted);
+      font-size: 15.5px;
+      line-height: 1.8;
+    }
+
+    .features { background: var(--surface); }
+    .tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 28px;
+      padding: 6px;
+      width: fit-content;
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      background: #f7f9fd;
+    }
+    .tab-btn {
+      border: 0;
+      border-radius: 9px;
+      padding: 9px 16px;
+      background: transparent;
+      color: #64738b;
+      font-size: 13.5px;
+      font-weight: 700;
+      cursor: pointer;
+      transition: background 0.18s ease, color 0.18s ease, box-shadow 0.18s ease;
+    }
+    .tab-btn.active {
+      background: #fff;
+      color: var(--blue-dark);
+      box-shadow: 0 4px 12px rgba(30, 50, 100, 0.08);
+    }
+    .feature-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 18px;
+    }
+    .feature-card {
+      padding: 24px 22px;
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      background: linear-gradient(180deg, #fff, #fbfcff);
+      box-shadow: 0 4px 14px rgba(27, 45, 94, 0.03);
+      transition: transform 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease;
+    }
+    .feature-card:hover {
+      transform: translateY(-3px);
+      border-color: #cfdcf8;
+      box-shadow: var(--shadow-sm);
+    }
+    .icon-box {
+      width: 42px;
+      height: 42px;
+      display: grid;
+      place-items: center;
+      margin-bottom: 16px;
+      border-radius: 12px;
+      background: var(--blue-soft);
+      color: var(--blue);
+    }
+    .icon-box svg { width: 22px; height: 22px; }
+    .feature-card h3 { margin: 0 0 8px; font-size: 16px; letter-spacing: -0.01em; }
+    .feature-card p { margin: 0; color: var(--muted); font-size: 13.5px; line-height: 1.75; }
+
+    .workflow-section {
+      position: relative;
+      overflow: hidden;
+      padding: 92px 0;
+      background:
+        radial-gradient(circle at 82% 18%, rgba(59, 101, 245, 0.28), transparent 32%),
+        radial-gradient(circle at 12% 84%, rgba(23, 185, 207, 0.16), transparent 30%),
+        var(--dark);
+      color: #f4f7ff;
+    }
+    .workflow-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.04fr) minmax(0, 0.96fr);
+      gap: 56px;
+      align-items: start;
+    }
+    .workflow-section .section-kicker { color: #78c8ff; }
+    .workflow-section .section-head { margin-bottom: 28px; }
+    .workflow-section .section-head h2 { color: #fff; }
+    .workflow-section .section-head p { color: #aebbd4; }
+    .steps { display: grid; gap: 14px; }
+    .step {
+      display: grid;
+      grid-template-columns: 46px minmax(0, 1fr);
+      gap: 16px;
+      padding: 18px 20px;
+      border: 1px solid rgba(154, 178, 224, 0.16);
+      border-radius: 15px;
+      background: rgba(255, 255, 255, 0.045);
+    }
+    .step-num {
+      width: 38px;
+      height: 38px;
+      display: grid;
+      place-items: center;
+      border-radius: 11px;
+      background: rgba(86, 132, 255, 0.2);
+      border: 1px solid rgba(118, 158, 255, 0.35);
+      color: #a9c2ff;
+      font-family: var(--mono);
+      font-size: 12px;
+      font-weight: 700;
+    }
+    .step h3 { margin: 1px 0 5px; font-size: 15px; color: #fff; }
+    .step p { margin: 0; color: #a8b6cf; font-size: 13px; line-height: 1.75; }
+    .flow-card {
+      position: sticky;
+      top: 92px;
+      padding: 26px;
+      border: 1px solid rgba(162, 187, 235, 0.18);
+      border-radius: 20px;
+      background: rgba(14, 26, 54, 0.76);
+      box-shadow: 0 26px 60px rgba(0, 0, 0, 0.24);
+      backdrop-filter: blur(12px);
+    }
+    .flow-card-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 20px;
+      color: #8fb1ff;
+      font-size: 11px;
+      font-weight: 800;
+      letter-spacing: 0.1em;
+    }
+    .flow-diagram { display: grid; gap: 10px; }
+    .flow-node {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 13px 14px;
+      border: 1px solid rgba(156, 182, 231, 0.16);
+      border-radius: 12px;
+      background: rgba(255, 255, 255, 0.04);
+    }
+    .flow-node-left { display: flex; align-items: center; gap: 10px; }
+    .flow-node-icon {
+      width: 28px;
+      height: 28px;
+      display: grid;
+      place-items: center;
+      border-radius: 8px;
+      background: rgba(86, 132, 255, 0.18);
+      color: #9ab7ff;
+    }
+    .flow-node-icon svg { width: 15px; height: 15px; }
+    .flow-node strong { display: block; color: #eef4ff; font-size: 12.5px; }
+    .flow-node span { display: block; color: #92a3c1; font-size: 10.5px; }
+    .flow-tag {
+      flex: 0 0 auto;
+      padding: 3px 8px;
+      border-radius: 999px;
+      background: rgba(43, 182, 115, 0.14);
+      color: #6fdaa3;
+      font-size: 10px;
+      font-weight: 700;
+    }
+    .flow-arrow {
+      display: flex;
+      justify-content: center;
+      color: #526b9f;
+      font-size: 14px;
+      line-height: 1;
+    }
+    .flow-note {
+      margin: 20px 0 0;
+      padding-top: 18px;
+      border-top: 1px solid rgba(156, 182, 231, 0.14);
+      color: #99aac7;
+      font-size: 12px;
+      line-height: 1.75;
+    }
+
+    .apps { background: var(--bg); }
+    .app-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 18px;
+    }
+    .app-card {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      padding: 24px;
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      background: #fff;
+      box-shadow: 0 4px 14px rgba(27, 45, 94, 0.03);
+    }
+    .app-card-head { display: flex; align-items: center; gap: 12px; }
+    .app-card-icon {
+      width: 42px;
+      height: 42px;
+      display: grid;
+      place-items: center;
+      border-radius: 12px;
+      background: var(--blue-soft);
+      color: var(--blue);
+    }
+    .app-card-icon svg { width: 22px; height: 22px; }
+    .app-card-icon.cyan { background: #e8f9fc; color: #0c9cb0; }
+    .app-card-icon.violet { background: #f1edff; color: #7458da; }
+    .app-card-icon.green { background: #eaf9f0; color: #1b9b5f; }
+    .app-card-icon.orange { background: #fff4e8; color: #d4771b; }
+    .app-card-icon.pink { background: #fff0f5; color: #cc4e83; }
+    .app-card h3 { margin: 0; font-size: 16px; }
+    .app-card p { margin: 0; color: var(--muted); font-size: 13.5px; line-height: 1.75; }
+    .app-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: auto; }
+    .app-tag {
+      padding: 4px 8px;
+      border-radius: 999px;
+      background: #f2f5fb;
+      color: #64738b;
+      font-size: 10.5px;
+      font-weight: 600;
+    }
+
+    .security { background: #fff; }
+    .security-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 0.92fr);
+      gap: 52px;
+      align-items: center;
+    }
+    .security-list { display: grid; gap: 18px; margin: 0; padding: 0; list-style: none; }
+    .security-item { display: grid; grid-template-columns: 34px minmax(0, 1fr); gap: 14px; }
+    .check-icon {
+      width: 30px;
+      height: 30px;
+      display: grid;
+      place-items: center;
+      border-radius: 9px;
+      background: #eaf9f0;
+      color: #1b9b5f;
+    }
+    .check-icon svg { width: 16px; height: 16px; }
+    .security-item h3 { margin: 2px 0 4px; font-size: 15px; }
+    .security-item p { margin: 0; color: var(--muted); font-size: 13.5px; line-height: 1.75; }
+    .security-panel {
+      padding: 26px;
+      border: 1px solid var(--line);
+      border-radius: 20px;
+      background: linear-gradient(180deg, #fbfdff, #f4f8ff);
+      box-shadow: var(--shadow);
+    }
+    .security-panel h3 { margin: 0 0 18px; font-size: 15px; }
+    .perm-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      padding: 12px 0;
+      border-top: 1px solid #e8eef8;
+      font-size: 13px;
+    }
+    .perm-row:first-of-type { border-top: 0; padding-top: 0; }
+    .perm-row span:first-child { color: #3f4e66; font-weight: 600; }
+    .perm-pill {
+      padding: 4px 9px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+    }
+    .perm-pill.read { background: #eef3fb; color: #52627c; }
+    .perm-pill.write { background: #eaf4ff; color: #2868c7; }
+    .perm-pill.delete { background: #fff1e9; color: #bf5b22; }
+    .perm-pill.admin { background: #eaf9f0; color: #1b8f57; }
+    .panel-note {
+      margin: 18px 0 0;
+      padding: 12px 13px;
+      border-radius: 11px;
+      background: #eef3ff;
+      color: #4e6190;
+      font-size: 12px;
+      line-height: 1.7;
+    }
+
+    .download { background: var(--bg); }
+    .download-top {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 24px;
+      margin-bottom: 34px;
+    }
+    .download-top .section-head { margin-bottom: 0; }
+    .version-box {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 12px 15px;
+      border: 1px solid #d9e4f7;
+      border-radius: 14px;
+      background: #fff;
+      box-shadow: 0 6px 18px rgba(27, 45, 94, 0.05);
+    }
+    .version-dot { width: 9px; height: 9px; border-radius: 50%; background: #2bb673; }
+    .version-box strong { display: block; font-size: 13px; }
+    .version-box span { display: block; color: var(--muted); font-size: 11px; }
+    .release-card {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 22px;
+      padding: 26px 28px;
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      background: #fff;
+      box-shadow: 0 4px 14px rgba(27, 45, 94, 0.03);
+    }
+    .release-main { display: flex; align-items: center; gap: 16px; min-width: 0; }
+    .release-icon {
+      width: 48px;
+      height: 48px;
+      display: grid;
+      place-items: center;
+      border-radius: 13px;
+      background: #f1f5fd;
+      color: #3b65f5;
+      flex: 0 0 auto;
+    }
+    .release-icon svg { width: 24px; height: 24px; }
+    .release-card h3 { margin: 0 0 4px; font-size: 17px; }
+    .release-card p { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.75; max-width: 620px; }
+    .release-actions { flex: 0 0 auto; }
+    .release-link { min-width: 210px; }
+    .download-foot {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-top: 20px;
+      color: var(--muted);
+      font-size: 12.5px;
+    }
+    .download-foot a { color: var(--blue-dark); font-weight: 600; }
+    .download-foot a:hover { text-decoration: underline; }
+
+    .docs { background: #fff; }
+    .docs-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.08fr);
+      gap: 44px;
+      align-items: start;
+    }
+    .quick-steps { display: grid; gap: 16px; margin: 0; padding: 0; list-style: none; }
+    .quick-step {
+      display: grid;
+      grid-template-columns: 32px minmax(0, 1fr);
+      gap: 13px;
+      align-items: start;
+    }
+    .quick-step-num {
+      width: 28px;
+      height: 28px;
+      display: grid;
+      place-items: center;
+      border-radius: 9px;
+      background: var(--blue-soft);
+      color: var(--blue-dark);
+      font-size: 12px;
+      font-weight: 800;
+    }
+    .quick-step h3 { margin: 2px 0 3px; font-size: 14px; }
+    .quick-step p { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.75; }
+    .code-panels { display: grid; gap: 14px; }
+    .code-card {
+      border: 1px solid #dfe7f4;
+      border-radius: 15px;
+      overflow: hidden;
+      background: #0e1730;
+      color: #dbe6ff;
+      box-shadow: var(--shadow-sm);
+    }
+    .code-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 14px;
+      border-bottom: 1px solid rgba(160, 184, 230, 0.14);
+      background: rgba(255, 255, 255, 0.035);
+      color: #91a7d4;
+      font-size: 11px;
+      font-weight: 700;
+    }
+    .copy-btn {
+      border: 1px solid rgba(156, 182, 231, 0.25);
+      border-radius: 7px;
+      padding: 4px 9px;
+      background: rgba(255, 255, 255, 0.04);
+      color: #b8c9ef;
+      font-size: 10.5px;
+      cursor: pointer;
+    }
+    .copy-btn:hover { background: rgba(255, 255, 255, 0.1); }
+    .code-card pre {
+      margin: 0;
+      padding: 15px 16px;
+      overflow-x: auto;
+      color: #dfe9ff;
+      font-family: var(--mono);
+      font-size: 12px;
+      line-height: 1.8;
+    }
+    .code-card .comment { color: #738ab8; }
+    .docs-tip {
+      margin-top: 22px;
+      padding: 14px 16px;
+      border-left: 3px solid var(--blue);
+      border-radius: 0 11px 11px 0;
+      background: #f5f8ff;
+      color: #53658a;
+      font-size: 12.5px;
+      line-height: 1.75;
+    }
+    .docs-tip a { color: var(--blue-dark); font-weight: 700; }
+
+    .changelog { background: var(--bg); }
+    .changelog-list { display: grid; gap: 14px; }
+    .change-item {
+      border: 1px solid var(--line);
+      border-radius: 15px;
+      background: #fff;
+      box-shadow: 0 4px 12px rgba(27, 45, 94, 0.03);
+    }
+    .change-item summary {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      padding: 18px 22px;
+      cursor: pointer;
+      list-style: none;
+    }
+    .change-item summary::-webkit-details-marker { display: none; }
+    .change-head-left { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+    .version-badge {
+      padding: 4px 9px;
+      border-radius: 8px;
+      background: var(--blue-soft);
+      color: var(--blue-dark);
+      font-family: var(--mono);
+      font-size: 12px;
+      font-weight: 800;
+    }
+    .change-date { color: #8290a6; font-size: 12px; }
+    .change-toggle {
+      width: 24px;
+      height: 24px;
+      display: grid;
+      place-items: center;
+      border-radius: 7px;
+      background: #f3f6fb;
+      color: #6e7f9b;
+      transition: transform 0.18s ease;
+      flex: 0 0 auto;
+    }
+    .change-item[open] .change-toggle { transform: rotate(180deg); }
+    .change-body { padding: 0 22px 20px; border-top: 1px solid #f0f3f9; }
+    .change-body ul {
+      margin: 15px 0 0;
+      padding-left: 19px;
+      color: #53627a;
+      font-size: 13.5px;
+      line-height: 1.9;
+    }
+    .change-body li::marker { color: var(--blue); }
+    .changelog-empty {
+      padding: 24px;
+      border: 1px dashed #cfdaeb;
+      border-radius: 15px;
+      background: rgba(255, 255, 255, 0.7);
+      color: var(--muted);
+      font-size: 13.5px;
+      text-align: center;
+    }
+    .changelog-empty a { color: var(--blue-dark); font-weight: 700; }
+
+    .faq { background: #fff; }
+    .faq-list { display: grid; gap: 12px; max-width: 840px; margin: 0 auto; }
+    .faq-item {
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      background: #fbfcff;
+      overflow: hidden;
+    }
+    .faq-item summary {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 17px 20px;
+      cursor: pointer;
+      list-style: none;
+      font-size: 14.5px;
+      font-weight: 700;
+    }
+    .faq-item summary::-webkit-details-marker { display: none; }
+    .faq-chevron { color: #8090a9; transition: transform 0.18s ease; flex: 0 0 auto; }
+    .faq-item[open] .faq-chevron { transform: rotate(180deg); }
+    .faq-item p { margin: 0; padding: 0 20px 18px; color: var(--muted); font-size: 13.5px; line-height: 1.8; }
+
+    .site-footer {
+      padding: 50px 0 30px;
+      background: #0c1428;
+      color: #a9b8d2;
+    }
+    .footer-main {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 30px;
+      padding-bottom: 32px;
+      border-bottom: 1px solid rgba(161, 184, 224, 0.15);
+    }
+    .footer-brand .brand { color: #fff; margin-bottom: 12px; }
+    .footer-brand p { margin: 0; max-width: 360px; color: #8e9fbc; font-size: 13px; line-height: 1.8; }
+    .footer-links { display: flex; flex-wrap: wrap; gap: 40px; }
+    .footer-col h4 { margin: 0 0 10px; color: #dfe8fa; font-size: 12px; letter-spacing: 0.06em; }
+    .footer-col a { display: block; margin: 7px 0; color: #91a2bf; font-size: 12.5px; }
+    .footer-col a:hover { color: #fff; }
+    .footer-bottom {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 12px;
+      padding-top: 22px;
+      color: #72829f;
+      font-size: 12px;
+    }
+
+    @media (max-width: 1020px) {
+      .hero-grid { grid-template-columns: 1fr; gap: 52px; }
+      .hero-desc { max-width: 660px; }
+      .hero-visual { max-width: 720px; }
+      .feature-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .workflow-grid { grid-template-columns: 1fr; gap: 32px; }
+      .flow-card { position: static; max-width: 620px; }
+      .app-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .security-grid { grid-template-columns: 1fr; gap: 34px; }
+      .docs-grid { grid-template-columns: 1fr; gap: 30px; }
+      .shots-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .shot-card.phone { grid-column: 1 / -1; }
+      .shot-card.phone .shot-media { padding: 22px; }
+      .shot-card.phone .shot-media img { max-height: 340px; }
+    }
+    @media (max-width: 820px) {
+      .nav-links {
+        position: absolute;
+        top: 68px;
+        left: 0;
+        right: 0;
+        display: none;
+        flex-direction: column;
+        align-items: stretch;
+        gap: 0;
+        padding: 10px 20px 16px;
+        background: rgba(255, 255, 255, 0.97);
+        border-bottom: 1px solid var(--line);
+        box-shadow: 0 16px 30px rgba(27, 45, 94, 0.08);
+      }
+      .site-header.nav-open .nav-links { display: flex; }
+      .nav-links a { padding: 11px 4px; border-bottom: 1px solid #eef2f8; }
+      .nav-links a:last-child { border-bottom: 0; }
+      .nav-toggle { display: inline-flex; }
+      .header-actions .btn-ghost { display: none; }
+    }
+    @media (max-width: 660px) {
+      .container { width: min(100% - 32px, 1120px); }
+      .hero { padding: 52px 0 64px; }
+      .hero h1 { font-size: clamp(32px, 10vw, 44px); }
+      .section { padding: 64px 0; }
+      .workflow-section { padding: 66px 0; }
+      .hero-shot { transform: none; }
+      .float-chip { left: 10px; top: 12px; }
+      .hero-shot figcaption { left: 10px; bottom: 10px; }
+      .shots-grid { grid-template-columns: 1fr; }
+      .shot-card.phone { grid-column: auto; }
+      .feature-grid, .app-grid { grid-template-columns: 1fr; }
+      .tabs { width: 100%; }
+      .tab-btn { flex: 1; padding: 9px 10px; }
+      .release-card { flex-direction: column; align-items: flex-start; padding: 22px; }
+      .release-actions { width: 100%; }
+      .release-link { width: 100%; }
+      .footer-links { gap: 26px; }
+      .footer-main { padding-bottom: 24px; }
+    }
+    @media (max-width: 430px) {
+      .header-actions .btn-primary { display: none; }
+      .brand { font-size: 17px; }
+      .hero-actions .btn { flex: 1; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto; }
+      *, *::before, *::after { transition: none !important; animation: none !important; }
+    }
+  </style>
+</head>
+<body>
+  <header class="site-header" id="top">
+    <div class="container header-inner">
+      <a class="brand" href="#top" aria-label="BrookFile 首页">
+        <img class="logo-mark" src="assets/logo.png" width="32" height="32" alt="" aria-hidden="true">
+        <span>BrookFile</span>
+      </a>
+      <nav class="nav-links" id="nav-links" aria-label="主导航">
+        <a href="#features">功能</a>
+        <a href="#screenshots">界面</a>
+        <a href="#workflow">AI 应用</a>
+        <a href="#apps">内置应用</a>
+        <a href="#download">下载</a>
+        <a href="#docs">快速开始</a>
+        <a href="#changelog">更新日志</a>
+      </nav>
+      <div class="header-actions">
+        <button class="lang-btn" id="lang-toggle" type="button" aria-label="Switch to English">EN</button>
+        <a class="btn btn-ghost btn-sm" href="https://github.com/pppploi8/BrookFile" target="_blank" rel="noopener">GitHub</a>
+        <a class="btn btn-primary btn-sm" href="#download">立即下载</a>
+        <button class="nav-toggle" id="nav-toggle" type="button" aria-label="展开导航" aria-expanded="false" aria-controls="nav-links">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <path d="M4 7h16M4 12h16M4 17h16"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="container hero-grid">
+        <div>
+          <span class="eyebrow"><span class="eyebrow-dot"></span>个人云盘 × AI 应用平台</span>
+          <h1>把你的个人云盘，变成 <span class="accent">AI 的应用工坊</span></h1>
+          <p class="hero-desc">BrookFile 把文件管理、分享、回收站、加密备份和 WebDAV 做进一个轻量程序。外部 AI 客户端接入后，可以在授权目录里读写数据，提交、调试并持续更新真正能运行的应用。</p>
+          <div class="hero-actions">
+            <a class="btn btn-primary" href="#download">下载 BrookFile</a>
+            <a class="btn btn-outline" href="#workflow">了解 AI 应用流程</a>
+          </div>
+          <ul class="hero-points">
+            <li><span class="point-dot"></span><span>Windows / Linux 多端</span></li>
+            <li><span class="point-dot"></span><span>6 个内置应用</span></li>
+            <li><span class="point-dot"></span><span>WebDAV 与加密备份</span></li>
+            <li><span class="point-dot"></span><span>在线更新</span></li>
+          </ul>
+        </div>
+
+        <div class="hero-visual">
+          <div class="float-chip"><span class="chip-dot"></span><span id="hero-version">版本检测就绪</span></div>
+          <figure class="hero-shot">
+            <img src="assets/screenshot-files.jpg" data-en-src="assets/screenshot-files-en.jpg" width="1440" height="900" alt="BrookFile 桌面端文件管理界面" data-en-alt="BrookFile desktop file manager">
+            <figcaption><span class="shot-dot"></span><span>BrookFile 桌面端 · 文件管理</span></figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <section class="section showcase" id="screenshots">
+      <div class="container">
+        <div class="section-head center">
+          <div class="section-kicker">Real Interface</div>
+          <h2>真实软件界面</h2>
+          <p>以下截图均来自 BrookFile 实际运行界面，桌面端与移动端使用同一套数据与账号体系。</p>
+        </div>
+        <div class="shots-grid">
+          <figure class="shot-card">
+            <div class="shot-media">
+              <img src="assets/screenshot-launcher.jpg" data-en-src="assets/screenshot-launcher-en.jpg" width="1440" height="900" alt="BrookFile 桌面端启动器界面" data-en-alt="BrookFile desktop launcher">
+            </div>
+            <figcaption>
+              <strong>桌面启动器</strong>
+              <span>从统一入口打开文件、回收站、应用管理与内置应用。</span>
+            </figcaption>
+          </figure>
+          <figure class="shot-card">
+            <div class="shot-media">
+              <img src="assets/screenshot-apps.jpg" data-en-src="assets/screenshot-apps-en.jpg" width="1440" height="900" alt="BrookFile 桌面端应用管理界面" data-en-alt="BrookFile app management">
+            </div>
+            <figcaption>
+              <strong>应用管理</strong>
+              <span>启用、排序和配置应用，查看权限声明、运行日志与数据目录绑定。</span>
+            </figcaption>
+          </figure>
+          <figure class="shot-card phone">
+            <div class="shot-media">
+              <img src="assets/screenshot-mobile.jpg" data-en-src="assets/screenshot-mobile-en.jpg" width="390" height="844" alt="BrookFile 移动端首页界面" data-en-alt="BrookFile mobile home">
+            </div>
+            <figcaption>
+              <strong>移动端首页</strong>
+              <span>自适应手机屏幕，应用入口与桌面端保持一致。</span>
+            </figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <section class="section features" id="features">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker">Core Platform</div>
+          <h2>不只是网盘，更是一整套应用运行环境</h2>
+          <p>从文件底座到 AI 应用沙箱，再到备份与在线更新，BrookFile 把日常需要的功能装进一个可部署、可升级的程序里。</p>
+        </div>
+
+        <div class="tabs" role="tablist" aria-label="功能分类">
+          <button class="tab-btn active" type="button" role="tab" aria-selected="true" data-tab="files">文件底座</button>
+          <button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="ai">AI 应用</button>
+          <button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="ops">安全与运维</button>
+        </div>
+
+        <div class="feature-grid">
+          <article class="feature-card" data-group="files">
+            <div class="icon-box"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M8 13h8M12 9v8"/></svg></div>
+            <h3>完整文件管理</h3>
+            <p>上传、下载、浏览、重命名、移动、复制、搜索与压缩下载，日常网盘操作一次配齐。</p>
+          </article>
+          <article class="feature-card" data-group="files">
+            <div class="icon-box"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.6 10.5 6.8-4M8.6 13.5l6.8 4"/></svg></div>
+            <h3>分享与回收站</h3>
+            <p>创建可设密码和有效期的分享链接；误删文件进入回收站，可恢复或彻底删除。</p>
+          </article>
+          <article class="feature-card" data-group="files">
+            <div class="icon-box"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.6 2.5 4 5.5 4 9s-1.4 6.5-4 9c-2.6-2.5-4-5.5-4-9s1.4-6.5 4-9z"/></svg></div>
+            <h3>标准 WebDAV</h3>
+            <p>兼容常见 WebDAV 客户端，方便把本地文件夹、移动设备和第三方工具接进来。</p>
+          </article>
+          <article class="feature-card" data-group="files">
+            <div class="icon-box"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></svg></div>
+            <h3>多用户与隔离</h3>
+            <p>多用户拥有各自独立的数据目录，管理员可以集中管理账号、权限和系统配置。</p>
+          </article>
+
+          <article class="feature-card" data-group="ai" hidden>
+            <div class="icon-box"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.7 4.3L18 9l-4.3 1.7L12 15l-1.7-4.3L6 9l4.3-1.7z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/></svg></div>
+            <h3>AI 原生开发链路</h3>
+            <p>AI 客户端通过 Skill 和 CLI 接入，在授权目录读写数据，提交应用、创建调试会话并读取日志迭代。</p>
+          </article>
+          <article class="feature-card" data-group="ai" hidden>
+            <div class="icon-box"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M8 9h8M8 13h5M8 17h3"/></svg></div>
+            <h3>页面 + 后台能力</h3>
+            <p>应用可以拥有独立页面、后台常驻脚本、定时任务、通知推送、实时频道，还能通过隧道接入本机服务。</p>
+          </article>
+          <article class="feature-card" data-group="ai" hidden>
+            <div class="icon-box"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v5c0 4.4-2.8 8.4-7 10-4.2-1.6-7-5.6-7-10V6z"/><path d="m9 12 2 2 4-4"/></svg></div>
+            <h3>发布权在人手里</h3>
+            <p>新应用和更新包先进入待确认状态，必须由管理员确认后才能替换线上版本，AI 不能绕过。</p>
+          </article>
+          <article class="feature-card" data-group="ai" hidden>
+            <div class="icon-box"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12l8-4.5M12 12v9M12 12 4 7.5"/></svg></div>
+            <h3>应用即文件</h3>
+            <p>应用包独立于宿主代码，可导出、备份、恢复或停用；应用数据是网盘里的普通文件，沿用现有权限体系。</p>
+          </article>
+
+          <article class="feature-card" data-group="ops" hidden>
+            <div class="icon-box"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7c0-1.7 3.6-3 8-3s8 1.3 8 3-3.6 3-8 3-8-1.3-8-3z"/><path d="M4 7v5c0 1.7 3.6 3 8 3s8-1.3 8-3V7M4 12v5c0 1.7 3.6 3 8 3s8-1.3 8-3v-5"/></svg></div>
+            <h3>加密云备份</h3>
+            <p>按规则创建加密备份并支持恢复，文件、配置和应用数据都能纳入备份体系。</p>
+          </article>
+          <article class="feature-card" data-group="ops" hidden>
+            <div class="icon-box"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12a8 8 0 1 1-2.3-5.7"/><path d="M20 4v5h-5"/></svg></div>
+            <h3>在线更新</h3>
+            <p>系统设置内检查版本并一键更新，支持 HTTP / SOCKS 代理、断点续传、中断自动重试与手动取消。</p>
+          </article>
+          <article class="feature-card" data-group="ops" hidden>
+            <div class="icon-box"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg></div>
+            <h3>跨平台发布</h3>
+            <p>提供 Windows x64、Linux x64、Linux ARM64 与 ARMv7 发布包，主程序和更新辅助程序配套发布。</p>
+          </article>
+          <article class="feature-card" data-group="ops" hidden>
+            <div class="icon-box"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg></div>
+            <h3>多端与主题</h3>
+            <p>PC 与移动端自适应，支持明暗主题切换与墨水屏主题，桌面工作区和移动端各有顺手布局。</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="workflow-section" id="workflow">
+      <div class="container">
+        <div class="workflow-grid">
+          <div>
+            <div class="section-head">
+              <div class="section-kicker">AI App Workflow</div>
+              <h2>AI 开发的不只是页面，而是能运行的应用</h2>
+              <p>从安装 Skill 到管理员确认上架，整条链路都在 BrookFile 内完成，不需要为每个应用单独改后端、建表或部署服务。</p>
+            </div>
+            <div class="steps">
+              <div class="step">
+                <span class="step-num">01</span>
+                <div><h3>安装 Skill</h3><p>在 AI 接入指南中获取 Skill 安装说明或离线包，交给你的 AI 客户端。</p></div>
+              </div>
+              <div class="step">
+                <span class="step-num">02</span>
+                <div><h3>授权连接</h3><p>AI 客户端打开授权页，确认客户端名称、有效期和可访问目录，按只读、可写、可删除分级授权。</p></div>
+              </div>
+              <div class="step">
+                <span class="step-num">03</span>
+                <div><h3>提交应用</h3><p>AI 上传应用包，创建调试会话，并把页面和数据目录关联起来。</p></div>
+              </div>
+              <div class="step">
+                <span class="step-num">04</span>
+                <div><h3>调试迭代</h3><p>启动预览、读取日志、修改脚本和页面，直到应用在真实数据上运行通过。</p></div>
+              </div>
+              <div class="step">
+                <span class="step-num">05</span>
+                <div><h3>确认上架</h3><p>管理员在应用管理中确认上架或接受更新，更新包不会绕过人工直接替换线上版本。</p></div>
+              </div>
+            </div>
+          </div>
+
+          <aside class="flow-card" aria-label="AI 应用权限与确认流程">
+            <div class="flow-card-label"><span>HUMAN IN THE LOOP</span></div>
+            <div class="flow-diagram">
+              <div class="flow-node">
+                <div class="flow-node-left">
+                  <span class="flow-node-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.7 4.3L18 9l-4.3 1.7L12 15l-1.7-4.3L6 9l4.3-1.7z"/></svg></span>
+                  <span><strong>AI 客户端</strong><span>读取资料 · 编写应用 · 提交更新</span></span>
+                </div>
+                <span class="flow-tag">Skill CLI</span>
+              </div>
+              <div class="flow-arrow">↓</div>
+              <div class="flow-node">
+                <div class="flow-node-left">
+                  <span class="flow-node-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></span>
+                  <span><strong>BrookFile 授权目录</strong><span>目录级权限 · 不自动放行目录</span></span>
+                </div>
+                <span class="flow-tag">读写受控</span>
+              </div>
+              <div class="flow-arrow">↓</div>
+              <div class="flow-node">
+                <div class="flow-node-left">
+                  <span class="flow-node-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 9h8M8 13h8M8 17h5"/></svg></span>
+                  <span><strong>应用运行时</strong><span>QuickJS 沙箱 · 页面 · 后台任务</span></span>
+                </div>
+                <span class="flow-tag">隔离运行</span>
+              </div>
+              <div class="flow-arrow">↓</div>
+              <div class="flow-node">
+                <div class="flow-node-left">
+                  <span class="flow-node-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v5c0 4.4-2.8 8.4-7 10-4.2-1.6-7-5.6-7-10V6z"/><path d="m9 12 2 2 4-4"/></svg></span>
+                  <span><strong>管理员确认</strong><span>确认后替换线上版本</span></span>
+                </div>
+                <span class="flow-tag">人工批准</span>
+              </div>
+            </div>
+            <p class="flow-note">应用只能使用宿主开放的能力，无法直接访问数据库或操作系统；文件上传下载走流式通道，大文件内容不会进入应用内存。</p>
+          </aside>
+        </div>
+      </div>
+    </section>
+
+    <section class="section apps" id="apps">
+      <div class="container">
+        <div class="section-head center">
+          <div class="section-kicker">Built-in Apps</div>
+          <h2>随发布包提供的 6 个内置应用</h2>
+          <p>它们不是写死的后端模块，而是和自定义应用使用同一套运行时的应用包：可备份、可恢复、可升级。</p>
+        </div>
+        <div class="app-grid">
+          <article class="app-card">
+            <div class="app-card-head">
+              <span class="app-card-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h14v16H5z"/><path d="M8 8h8M8 12h8M8 16h5"/></svg></span>
+              <h3>云笔记</h3>
+            </div>
+            <p>Markdown 编辑、目录树、附件、端到端加密、全文搜索与多人协同。</p>
+            <div class="app-tags"><span class="app-tag">Markdown</span><span class="app-tag">端到端加密</span><span class="app-tag">全文搜索</span></div>
+          </article>
+          <article class="app-card">
+            <div class="app-card-head">
+              <span class="app-card-icon violet"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/><circle cx="12" cy="15" r="1.2" fill="currentColor" stroke="none"/></svg></span>
+              <h3>密码库</h3>
+            </div>
+            <p>多密码库管理、端到端加密存储，以及加密数据的导入与导出。</p>
+            <div class="app-tags"><span class="app-tag">多密码库</span><span class="app-tag">端到端加密</span><span class="app-tag">导入导出</span></div>
+          </article>
+          <article class="app-card">
+            <div class="app-card-head">
+              <span class="app-card-icon cyan"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h7v14H4zM13 5h7v14h-7z"/><path d="M7 9h1M7 13h1M16 9h1"/></svg></span>
+              <h3>电子书</h3>
+            </div>
+            <p>支持 TXT、EPUB 与 PDF 阅读，带书架、书签和阅读笔记。</p>
+            <div class="app-tags"><span class="app-tag">EPUB / PDF</span><span class="app-tag">书架</span><span class="app-tag">阅读笔记</span></div>
+          </article>
+          <article class="app-card">
+            <div class="app-card-head">
+              <span class="app-card-icon green"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="5" width="16" height="15" rx="2"/><path d="M8 3v4M16 3v4M4 10h16M8 14h2M14 14h2"/></svg></span>
+              <h3>日程</h3>
+            </div>
+            <p>月历视图与日程列表，支持重复事件、通知提醒和对外接口调用。</p>
+            <div class="app-tags"><span class="app-tag">月历</span><span class="app-tag">重复事件</span><span class="app-tag">提醒</span></div>
+          </article>
+          <article class="app-card">
+            <div class="app-card-head">
+              <span class="app-card-icon orange"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M7 11l5 5 5-5M5 20h14"/></svg></span>
+              <h3>离线下载</h3>
+            </div>
+            <p>支持 HTTP、FTP、BitTorrent、磁力链接与种子文件下载。</p>
+            <div class="app-tags"><span class="app-tag">HTTP / FTP</span><span class="app-tag">BT / 磁力</span><span class="app-tag">种子</span></div>
+          </article>
+          <article class="app-card">
+            <div class="app-card-head">
+              <span class="app-card-icon pink"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="5" width="16" height="14" rx="2"/><path d="m10 9 5 3-5 3z"/></svg></span>
+              <h3>视频</h3>
+            </div>
+            <p>按大图标浏览视频目录，浏览器原生播放；不支持的封装或编码通过前端 FFmpeg WASM 处理，缩略图自动抽取。</p>
+            <div class="app-tags"><span class="app-tag">大图标浏览</span><span class="app-tag">WASM 转码</span><span class="app-tag">缩略图</span></div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section security" id="security">
+      <div class="container security-grid">
+        <div>
+          <div class="section-head">
+            <div class="section-kicker">Security & Data</div>
+            <h2>数据始终属于你</h2>
+            <p>AI 可以帮忙读写和开发应用，但能访问什么、能改什么，始终由你的授权和管理员确认决定。</p>
+          </div>
+          <ul class="security-list">
+            <li class="security-item">
+              <span class="check-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 4 4L19 6"/></svg></span>
+              <div><h3>目录权限分三档</h3><p>只读、可写、可删除按目录授权，不存在的目录不会自动放行。</p></div>
+            </li>
+            <li class="security-item">
+              <span class="check-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 4 4L19 6"/></svg></span>
+              <div><h3>根目录边界校验</h3><p>目录绑定限制在用户根目录内，任何越界访问都会被拒绝。</p></div>
+            </li>
+            <li class="security-item">
+              <span class="check-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 4 4L19 6"/></svg></span>
+              <div><h3>应用与宿主隔离</h3><p>应用在 QuickJS 沙箱内运行，只能调用宿主开放能力，不能直接碰数据库或系统。</p></div>
+            </li>
+            <li class="security-item">
+              <span class="check-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 4 4L19 6"/></svg></span>
+              <div><h3>流式处理大文件</h3><p>上传下载通过流式通道完成，文件内容不会进入应用脚本内存。</p></div>
+            </li>
+            <li class="security-item">
+              <span class="check-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 4 4L19 6"/></svg></span>
+              <div><h3>更新必须确认</h3><p>应用更新包先进入待确认状态，由管理员决定是否替换线上版本。</p></div>
+            </li>
+          </ul>
+        </div>
+        <div class="security-panel">
+          <h3>授权与隔离一览</h3>
+          <div class="perm-row"><span>AI 目录授权</span><span class="perm-pill read">只读</span></div>
+          <div class="perm-row"><span>AI 目录授权</span><span class="perm-pill write">可写</span></div>
+          <div class="perm-row"><span>AI 目录授权</span><span class="perm-pill delete">可删除</span></div>
+          <div class="perm-row"><span>应用更新 / 上架</span><span class="perm-pill admin">管理员确认</span></div>
+          <div class="perm-row"><span>笔记 / 密码库</span><span class="perm-pill admin">端到端加密</span></div>
+          <div class="perm-row"><span>云备份</span><span class="perm-pill write">加密备份与恢复</span></div>
+          <p class="panel-note">正式使用时建议启用 HTTPS，尤其是需要端到端加密的笔记和密码库。</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="section download" id="download">
+      <div class="container">
+        <div class="download-top">
+          <div class="section-head">
+            <div class="section-kicker">Download</div>
+            <h2>下载 BrookFile</h2>
+            <p>解压到有写权限的工作目录，直接运行主程序。发布包内同时包含更新辅助程序与内置应用包。</p>
+          </div>
+          <div class="version-box" aria-live="polite">
+            <span class="version-dot"></span>
+            <div>
+              <strong id="download-version">正在获取最新版本…</strong>
+              <span id="download-date">版本信息来自 GitHub Pages</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="release-card">
+          <div class="release-main">
+            <span class="release-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg></span>
+            <div>
+              <h3>GitHub Releases</h3>
+              <p data-en='Windows and Linux release packages are published on GitHub Releases. Open the latest release to choose the package for your platform.'>Windows 与 Linux 发布包统一发布在 GitHub Releases，前往最新版本选择对应安装包下载。</p>
+            </div>
+          </div>
+          <div class="release-actions">
+            <a class="btn btn-primary release-link" id="latest-release-link" href="https://github.com/pppploi8/BrookFile/releases" target="_blank" rel="noopener" data-en="Open GitHub Releases">前往 GitHub Releases 下载</a>
+          </div>
+        </div>
+
+        <div class="download-foot">
+          <span>支持系统设置内一键更新：自动断点续传、网络中断自动重试、可配置 HTTP / SOCKS 代理，更新日志随版本发布。</span>
+        </div>
+      </div>
+    </section>
+
+    <section class="section docs" id="docs">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker">Quick Start</div>
+          <h2>三步开始使用</h2>
+          <p>BrookFile 不依赖外部数据库，按提示完成初始化即可开始使用。</p>
+        </div>
+        <div class="docs-grid">
+          <ol class="quick-steps">
+            <li class="quick-step">
+              <span class="quick-step-num">1</span>
+              <div><h3>下载并解压</h3><p>从上方选择对应平台，或前往 GitHub Releases 下载压缩包。</p></div>
+            </li>
+            <li class="quick-step">
+              <span class="quick-step-num">2</span>
+              <div><h3>启动主程序</h3><p>放到有写权限的工作目录并运行主程序，保持终端或进程管理器运行。</p></div>
+            </li>
+            <li class="quick-step">
+              <span class="quick-step-num">3</span>
+              <div><h3>打开浏览器初始化</h3><p data-en='Visit <code>http://&amp;lt;device-IP&amp;gt;:3000</code> and follow the prompts to create an admin account and initialize the system.'>访问 <code>http://&lt;设备IP&gt;:3000</code>，按提示创建管理员账号并完成系统初始化。</p></div>
+            </li>
+          </ol>
+          <div>
+            <div class="code-panels">
+              <div class="code-card">
+                <div class="code-head">
+                  <span>Linux 启动示例</span>
+                  <button class="copy-btn" type="button" data-copy-target="code-linux">复制</button>
+                </div>
+                <pre id="code-linux"><span class="comment" data-en="# Extract and enter the directory"># 解压并进入目录</span>
+tar -xzf brookfile_linux_x86-64.tar.gz
+chmod +x brookfile_linux_x86-64 update
+<span class="comment" data-en="# Start the main program"># 启动主程序</span>
+./brookfile_linux_x86-64</pre>
+              </div>
+              <div class="code-card">
+                <div class="code-head">
+                  <span>Windows PowerShell 启动示例</span>
+                  <button class="copy-btn" type="button" data-copy-target="code-windows">复制</button>
+                </div>
+                <pre id="code-windows"><span class="comment" data-en="# Extract the zip and enter the directory"># 解压压缩包后进入目录</span>
+Expand-Archive .\brookfile_windows_x86-64.zip -DestinationPath .\brookfile
+cd .\brookfile
+.\brookfile_windows_x86-64.exe</pre>
+              </div>
+            </div>
+            <p class="docs-tip" data-en='Each release root contains the main program, <code>update</code> / <code>update.exe</code>, <code>builtin-apps.json</code>, and <code>builtin-apps/</code>. See the <a href="https://github.com/pppploi8/BrookFile#readme" target="_blank" rel="noopener">GitHub repository</a> for AI integration guides and full documentation.'>发布包根目录包含主程序、<code>update</code> / <code>update.exe</code>、<code>builtin-apps.json</code> 和 <code>builtin-apps/</code>。AI 接入说明和完整文档见 <a href="https://github.com/pppploi8/BrookFile#readme" target="_blank" rel="noopener">GitHub 仓库</a>。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section changelog" id="changelog">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker">Changelog</div>
+          <h2>更新日志</h2>
+          <p>日志在仓库中人工维护，随发布同步到 GitHub Pages；这里展示已发布的全部版本说明。</p>
+        </div>
+        <div class="changelog-list" id="changelog-list">
+          <div class="changelog-empty">正在加载更新日志…</div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section faq" id="faq">
+      <div class="container">
+        <div class="section-head center">
+          <div class="section-kicker">FAQ</div>
+          <h2>常见问题</h2>
+        </div>
+        <div class="faq-list">
+          <details class="faq-item">
+            <summary><span>BrookFile 和普通网盘有什么不同？</span><svg class="faq-chevron" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary>
+            <p>除了文件管理、分享、回收站、备份和 WebDAV，BrookFile 还是一个应用运行环境。外部 AI 客户端可以通过 Skill 接入，在授权目录内读写数据，提交、调试和更新应用；内置应用也使用同一套运行时。</p>
+          </details>
+          <details class="faq-item">
+            <summary><span>AI 能直接改我的文件或替换线上应用吗？</span><svg class="faq-chevron" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary>
+            <p>不能。AI 只能访问你按目录授权的范围，不存在的目录不会被自动放行；新应用和更新包都必须进入待确认状态，由管理员确认后才会替换线上版本。</p>
+          </details>
+          <details class="faq-item">
+            <summary><span>支持哪些平台？如何更新？</span><svg class="faq-chevron" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary>
+            <p>当前发布 Windows x64、Linux x64、Linux ARM64 与 Linux ARMv7 版本。安装后可在系统设置中检查更新并一键升级，支持代理、断点续传和失败自动重试；权限不足时会提示手动下载。</p>
+          </details>
+          <details class="faq-item">
+            <summary><span>需要单独部署数据库或为每个应用开服务吗？</span><svg class="faq-chevron" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary>
+            <p>不需要。BrookFile 使用内嵌 SQLite 存储数据，应用运行在宿主的 QuickJS 运行时中；开发新应用不需要修改后端、增加路由或单独部署服务。</p>
+          </details>
+          <details class="faq-item">
+            <summary><span>数据可以备份和迁移吗？</span><svg class="faq-chevron" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary>
+            <p>可以。BrookFile 提供加密云备份与恢复；应用包可导出、备份、恢复或停用，应用数据是网盘目录里的普通文件，沿用现有备份与权限体系。</p>
+          </details>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-main">
+        <div class="footer-brand">
+          <a class="brand" href="#top">
+            <img class="logo-mark" src="assets/logo.png" width="32" height="32" alt="" aria-hidden="true">
+            <span>BrookFile</span>
+          </a>
+          <p>一个把 AI 客户端变成应用开发者的个人云盘。文件、数据和应用都留在你自己的设备与目录里。</p>
+        </div>
+        <div class="footer-links">
+          <div class="footer-col">
+            <h4>产品</h4>
+            <a href="#features">功能特性</a>
+            <a href="#apps">内置应用</a>
+            <a href="#security">安全与权限</a>
+            <a href="#download">下载</a>
+          </div>
+          <div class="footer-col">
+            <h4>文档</h4>
+            <a href="#docs">快速开始</a>
+            <a href="#changelog">更新日志</a>
+            <a href="#faq">常见问题</a>
+          </div>
+          <div class="footer-col">
+            <h4>社区</h4>
+            <a href="https://github.com/pppploi8/BrookFile" target="_blank" rel="noopener">GitHub 仓库</a>
+            <a href="https://github.com/pppploi8/BrookFile/releases" target="_blank" rel="noopener">GitHub Releases</a>
+            <a href="https://github.com/pppploi8/BrookFile/issues" target="_blank" rel="noopener">问题反馈</a>
+          </div>
+        </div>
+      </div>
+      <div class="footer-bottom">
+        <span>© <span id="copyright-year">2026</span> BrookFile</span>
+        <span>基于 GitHub Pages 发布</span>
+      </div>
+    </div>
+  </footer>
+
+  <!-- MANIFEST_FALLBACK_START -->
+  <script id="manifest-fallback" type="application/json">
+{
+  "schema": 1,
+  "version": "0.2.5",
+  "published_at": "2026-12-16",
+  "release_url": "https://github.com/pppploi8/BrookFile/releases/tag/v0.2.5",
+  "changelog": [
+    {
+      "version": "0.2.5",
+      "date": "2026-12-16",
+      "changes": [
+        "新增系统设置中的在线更新功能",
+        "支持 HTTP/SOCKS 代理更新",
+        "更新完成后自动重启并清理旧文件"
+      ]
+    }
+  ],
+  "platforms": {
+    "linux-x86-64": {
+      "asset": "brookfile_linux_x86-64.tar.gz",
+      "url": "https://github.com/pppploi8/BrookFile/releases/download/v0.2.5/brookfile_linux_x86-64.tar.gz",
+      "binary": "brookfile_linux_x86-64",
+      "updater": "update"
+    },
+    "linux-aarch64": {
+      "asset": "brookfile_linux_aarch64.tar.gz",
+      "url": "https://github.com/pppploi8/BrookFile/releases/download/v0.2.5/brookfile_linux_aarch64.tar.gz",
+      "binary": "brookfile_linux_aarch64",
+      "updater": "update"
+    },
+    "linux-armv7-a5": {
+      "asset": "brookfile_linux_armv7_a5.tar.gz",
+      "url": "https://github.com/pppploi8/BrookFile/releases/download/v0.2.5/brookfile_linux_armv7_a5.tar.gz",
+      "binary": "brookfile_linux_armv7_a5",
+      "updater": "update"
+    },
+    "windows-x86-64": {
+      "asset": "brookfile_windows_x86-64.zip",
+      "url": "https://github.com/pppploi8/BrookFile/releases/download/v0.2.5/brookfile_windows_x86-64.zip",
+      "binary": "brookfile_windows_x86-64.exe",
+      "updater": "update.exe"
+    }
+  }
+}
+</script>
+  <!-- MANIFEST_FALLBACK_END -->
+
+  <script>
+(function () {
+      'use strict';
+
+      var RELEASES_URL = 'https://github.com/pppploi8/BrookFile/releases';
+      var currentManifest = null;
+
+      var TEXT_EN = {
+        '功能': 'Features',
+        '界面': 'Screens',
+        'AI 应用': 'AI Apps',
+        '内置应用': 'Built-in Apps',
+        '下载': 'Download',
+        '快速开始': 'Quick Start',
+        '更新日志': 'Changelog',
+        '立即下载': 'Download now',
+        '个人云盘 × AI 应用平台': 'Personal cloud × AI app platform',
+        '把你的个人云盘，变成': 'Turn your personal cloud into',
+        'AI 的应用工坊': 'an AI app workshop',
+        'BrookFile 把文件管理、分享、回收站、加密备份和 WebDAV 做进一个轻量程序。外部 AI 客户端接入后，可以在授权目录里读写数据，提交、调试并持续更新真正能运行的应用。': 'BrookFile packs file management, sharing, a recycle bin, encrypted backup, and WebDAV into one lightweight program. Connect an external AI client to read and write inside authorized folders, then submit, debug, and continuously update apps that actually run.',
+        '下载 BrookFile': 'Download BrookFile',
+        '了解 AI 应用流程': 'Explore the AI app workflow',
+        'Windows / Linux 多端': 'Windows & Linux',
+        '6 个内置应用': '6 built-in apps',
+        'WebDAV 与加密备份': 'WebDAV & encrypted backup',
+        '在线更新': 'Online updates',
+        '版本检测就绪': 'Version check ready',
+        'BrookFile 桌面端 · 文件管理': 'BrookFile desktop · File manager',
+        '真实软件界面': 'See the real software',
+        '以下截图均来自 BrookFile 实际运行界面，桌面端与移动端使用同一套数据与账号体系。': 'Every screenshot below comes from the real running BrookFile interface. Desktop and mobile share the same data and account system.',
+        '桌面启动器': 'Desktop launcher',
+        '从统一入口打开文件、回收站、应用管理与内置应用。': 'Open files, the recycle bin, app management, and built-in apps from one place.',
+        '应用管理': 'App management',
+        '启用、排序和配置应用，查看权限声明、运行日志与数据目录绑定。': 'Enable, sort, and configure apps; review permissions, run logs, and data folder bindings.',
+        '移动端首页': 'Mobile home',
+        '自适应手机屏幕，应用入口与桌面端保持一致。': 'Adapts to phone screens with the same app entries as the desktop version.',
+        '不只是网盘，更是一整套应用运行环境': 'More than a cloud drive — a complete app runtime',
+        '从文件底座到 AI 应用沙箱，再到备份与在线更新，BrookFile 把日常需要的功能装进一个可部署、可升级的程序里。': 'From the file foundation and AI app sandbox to backups and online updates, BrookFile puts everyday essentials into one deployable, upgradable program.',
+        '文件底座': 'File foundation',
+        '安全与运维': 'Security & operations',
+        '完整文件管理': 'Complete file management',
+        '上传、下载、浏览、重命名、移动、复制、搜索与压缩下载，日常网盘操作一次配齐。': 'Upload, download, browse, rename, move, copy, search, and download folders as archives — all the everyday cloud drive actions in one place.',
+        '分享与回收站': 'Sharing & recycle bin',
+        '创建可设密码和有效期的分享链接；误删文件进入回收站，可恢复或彻底删除。': 'Create share links with optional passwords and expiry dates. Deleted files go to the recycle bin and can be restored or permanently removed.',
+        '标准 WebDAV': 'Standard WebDAV',
+        '兼容常见 WebDAV 客户端，方便把本地文件夹、移动设备和第三方工具接进来。': 'Works with common WebDAV clients so local folders, mobile devices, and third-party tools can connect easily.',
+        '多用户与隔离': 'Multi-user isolation',
+        '多用户拥有各自独立的数据目录，管理员可以集中管理账号、权限和系统配置。': 'Each user gets an independent data folder, while admins manage accounts, permissions, and system settings in one place.',
+        'AI 原生开发链路': 'AI-native development',
+        'AI 客户端通过 Skill 和 CLI 接入，在授权目录读写数据，提交应用、创建调试会话并读取日志迭代。': 'AI clients connect through a Skill and CLI, read and write in authorized folders, submit apps, open debug sessions, and read logs to iterate.',
+        '页面 + 后台能力': 'Pages + background capabilities',
+        '应用可以拥有独立页面、后台常驻脚本、定时任务、通知推送、实时频道，还能通过隧道接入本机服务。': 'Apps can have dedicated pages, persistent background scripts, scheduled jobs, notifications, real-time channels, and tunnel access to local services.',
+        '发布权在人手里': 'Human approval stays in control',
+        '新应用和更新包先进入待确认状态，必须由管理员确认后才能替换线上版本，AI 不能绕过。': 'New apps and updates enter a pending state first. An admin must approve before the live version changes — AI cannot bypass this.',
+        '应用即文件': 'Apps as files',
+        '应用包独立于宿主代码，可导出、备份、恢复或停用；应用数据是网盘里的普通文件，沿用现有权限体系。': 'App packages are independent of host code and can be exported, backed up, restored, or disabled. App data is ordinary files in the drive and follows existing permissions.',
+        '加密云备份': 'Encrypted cloud backup',
+        '按规则创建加密备份并支持恢复，文件、配置和应用数据都能纳入备份体系。': 'Create encrypted backups on a schedule and restore them later; files, settings, and app data can all be covered.',
+        '系统设置内检查版本并一键更新，支持 HTTP / SOCKS 代理、断点续传、中断自动重试与手动取消。': 'Check versions and update in one click from system settings, with HTTP / SOCKS proxies, resumable downloads, automatic retries, and manual cancellation.',
+        '跨平台发布': 'Cross-platform releases',
+        '提供 Windows x64、Linux x64、Linux ARM64 与 ARMv7 发布包，主程序和更新辅助程序配套发布。': 'Release packages cover Windows x64, Linux x64, Linux ARM64, and ARMv7, with the main program and update helper shipped together.',
+        '多端与主题': 'Responsive UI & themes',
+        'PC 与移动端自适应，支持明暗主题切换与墨水屏主题，桌面工作区和移动端各有顺手布局。': 'Desktop and mobile layouts adapt to each screen, with light, dark, and e-ink themes suited to both workspaces.',
+        'AI 开发的不只是页面，而是能运行的应用': 'AI builds runnable apps, not just pages',
+        '从安装 Skill 到管理员确认上架，整条链路都在 BrookFile 内完成，不需要为每个应用单独改后端、建表或部署服务。': 'From installing the Skill to admin approval, the whole workflow runs inside BrookFile. No per-app backend changes, tables, or separate services are needed.',
+        '安装 Skill': 'Install the Skill',
+        '在 AI 接入指南中获取 Skill 安装说明或离线包，交给你的 AI 客户端。': 'Get the Skill installation guide or offline package from the AI integration guide and hand it to your AI client.',
+        '授权连接': 'Authorize connection',
+        'AI 客户端打开授权页，确认客户端名称、有效期和可访问目录，按只读、可写、可删除分级授权。': 'The AI client opens the authorization page. Confirm its name, expiry, and accessible folders, with read-only, write, and delete permissions granted per folder.',
+        '提交应用': 'Submit an app',
+        'AI 上传应用包，创建调试会话，并把页面和数据目录关联起来。': 'The AI uploads an app package, opens a debug session, and links its pages to data folders.',
+        '调试迭代': 'Debug & iterate',
+        '启动预览、读取日志、修改脚本和页面，直到应用在真实数据上运行通过。': 'Launch previews, read logs, and refine scripts and pages until the app runs correctly on real data.',
+        '确认上架': 'Approve & publish',
+        '管理员在应用管理中确认上架或接受更新，更新包不会绕过人工直接替换线上版本。': 'An admin approves publishing or updates in app management; update packages never replace the live version without human confirmation.',
+        'AI 客户端': 'AI client',
+        '读取资料 · 编写应用 · 提交更新': 'Read files · Build apps · Submit updates',
+        'BrookFile 授权目录': 'Authorized BrookFile folders',
+        '目录级权限 · 不自动放行目录': 'Folder-level permissions · No implicit access',
+        '读写受控': 'Controlled access',
+        '应用运行时': 'App runtime',
+        'QuickJS 沙箱 · 页面 · 后台任务': 'QuickJS sandbox · Pages · Background jobs',
+        '隔离运行': 'Sandboxed',
+        '管理员确认': 'Admin approval',
+        '确认后替换线上版本': 'Replaces the live version after approval',
+        '人工批准': 'Human approved',
+        '应用只能使用宿主开放的能力，无法直接访问数据库或操作系统；文件上传下载走流式通道，大文件内容不会进入应用内存。': 'Apps can only use capabilities exposed by the host and cannot access the database or operating system directly. File transfers use streaming channels, so large files never enter app memory.',
+        '随发布包提供的 6 个内置应用': '6 built-in apps included in every release',
+        '它们不是写死的后端模块，而是和自定义应用使用同一套运行时的应用包：可备份、可恢复、可升级。': 'These are not hard-coded backend modules. They are app packages running on the same runtime as custom apps — easy to back up, restore, and upgrade.',
+        '云笔记': 'Cloud Notes',
+        'Markdown 编辑、目录树、附件、端到端加密、全文搜索与多人协同。': 'Markdown editing, folder trees, attachments, end-to-end encryption, full-text search, and multi-user collaboration.',
+        '端到端加密': 'End-to-end encryption',
+        '全文搜索': 'Full-text search',
+        '密码库': 'Password Vault',
+        '多密码库管理、端到端加密存储，以及加密数据的导入与导出。': 'Manage multiple vaults with end-to-end encrypted storage, plus encrypted import and export.',
+        '多密码库': 'Multiple vaults',
+        '导入导出': 'Import / export',
+        '电子书': 'E-books',
+        '支持 TXT、EPUB 与 PDF 阅读，带书架、书签和阅读笔记。': 'Read TXT, EPUB, and PDF files with a bookshelf, bookmarks, and reading notes.',
+        '书架': 'Bookshelf',
+        '阅读笔记': 'Reading notes',
+        '日程': 'Schedule',
+        '月历视图与日程列表，支持重复事件、通知提醒和对外接口调用。': 'Month calendar and event list with recurring events, reminders, and external API access.',
+        '月历': 'Month view',
+        '重复事件': 'Recurring events',
+        '提醒': 'Reminders',
+        '离线下载': 'Offline Downloads',
+        '支持 HTTP、FTP、BitTorrent、磁力链接与种子文件下载。': 'Download from HTTP, FTP, BitTorrent, magnet links, and torrent files.',
+        'BT / 磁力': 'BT / Magnet',
+        '种子': 'Torrents',
+        '视频': 'Videos',
+        '按大图标浏览视频目录，浏览器原生播放；不支持的封装或编码通过前端 FFmpeg WASM 处理，缩略图自动抽取。': 'Browse video folders with large icons and native browser playback. Unsupported containers or codecs are handled by front-end FFmpeg WASM, with automatic thumbnails.',
+        '大图标浏览': 'Large icon view',
+        'WASM 转码': 'WASM transcoding',
+        '缩略图': 'Thumbnails',
+        '数据始终属于你': 'Your data stays yours',
+        'AI 可以帮忙读写和开发应用，但能访问什么、能改什么，始终由你的授权和管理员确认决定。': 'AI can help read, write, and build apps, but what it can access and change is always controlled by your permissions and admin approval.',
+        '目录权限分三档': 'Three folder permission levels',
+        '只读、可写、可删除按目录授权，不存在的目录不会自动放行。': 'Read-only, write, and delete permissions are granted per folder. Folders that do not exist are never implicitly allowed.',
+        '根目录边界校验': 'Root boundary checks',
+        '目录绑定限制在用户根目录内，任何越界访问都会被拒绝。': 'Folder bindings are limited to the user root directory; any access outside is rejected.',
+        '应用与宿主隔离': 'Apps isolated from the host',
+        '应用在 QuickJS 沙箱内运行，只能调用宿主开放能力，不能直接碰数据库或系统。': 'Apps run in a QuickJS sandbox and can only call capabilities exposed by the host — never the database or system directly.',
+        '流式处理大文件': 'Streaming large files',
+        '上传下载通过流式通道完成，文件内容不会进入应用脚本内存。': 'Uploads and downloads use streaming channels, so file contents never enter app script memory.',
+        '更新必须确认': 'Updates require approval',
+        '应用更新包先进入待确认状态，由管理员决定是否替换线上版本。': 'App update packages enter a pending state first; an admin decides whether to replace the live version.',
+        '授权与隔离一览': 'Permissions & isolation overview',
+        'AI 目录授权': 'AI folder access',
+        '只读': 'Read only',
+        '可写': 'Write',
+        '可删除': 'Delete',
+        '应用更新 / 上架': 'App updates / publishing',
+        '笔记 / 密码库': 'Notes / password vault',
+        '云备份': 'Cloud backup',
+        '加密备份与恢复': 'Encrypted backup & restore',
+        '正式使用时建议启用 HTTPS，尤其是需要端到端加密的笔记和密码库。': 'Enable HTTPS in production, especially when using end-to-end encrypted notes and password vaults.',
+        '解压到有写权限的工作目录，直接运行主程序。发布包内同时包含更新辅助程序与内置应用包。': 'Extract to a writable working directory and run the main program. Each release bundle also includes the update helper and built-in app packages.',
+        '正在获取最新版本…': 'Fetching latest version…',
+        '版本信息来自 GitHub Pages': 'Version info from GitHub Pages',
+        '读取版本中…': 'Reading version…',
+        '前往 Releases': 'View Releases',
+        '支持系统设置内一键更新：自动断点续传、网络中断自动重试、可配置 HTTP / SOCKS 代理，更新日志随版本发布。': 'One-click updates in system settings: resumable downloads, automatic retry after network drops, configurable HTTP / SOCKS proxies, and release notes with every version.',
+        '查看全部历史版本 →': 'View all releases →',
+        '三步开始使用': 'Get started in three steps',
+        'BrookFile 不依赖外部数据库，按提示完成初始化即可开始使用。': 'BrookFile needs no external database. Complete the initialization prompts and start using it.',
+        '下载并解压': 'Download & extract',
+        '从上方选择对应平台，或前往 GitHub Releases 下载压缩包。': 'Pick your platform above, or download an archive from GitHub Releases.',
+        '启动主程序': 'Start the main program',
+        '放到有写权限的工作目录并运行主程序，保持终端或进程管理器运行。': 'Place it in a writable working directory and run the main program. Keep it running under a terminal or process manager.',
+        '打开浏览器初始化': 'Open the browser to initialize',
+        'Linux 启动示例': 'Linux startup example',
+        'Windows PowerShell 启动示例': 'Windows PowerShell example',
+        '复制': 'Copy',
+        '日志在仓库中人工维护，随发布同步到 GitHub Pages；这里展示已发布的全部版本说明。': 'Release notes are maintained manually in the repository and synced to GitHub Pages with each release. All published versions appear here.',
+        '正在加载更新日志…': 'Loading changelog…',
+        '常见问题': 'FAQ',
+        'BrookFile 和普通网盘有什么不同？': 'How is BrookFile different from a regular cloud drive?',
+        '除了文件管理、分享、回收站、备份和 WebDAV，BrookFile 还是一个应用运行环境。外部 AI 客户端可以通过 Skill 接入，在授权目录内读写数据，提交、调试和更新应用；内置应用也使用同一套运行时。': 'Beyond file management, sharing, a recycle bin, backups, and WebDAV, BrookFile is an app runtime. External AI clients can connect through a Skill to read and write in authorized folders and submit, debug, and update apps. Built-in apps use the same runtime.',
+        'AI 能直接改我的文件或替换线上应用吗？': 'Can AI directly change my files or replace live apps?',
+        '不能。AI 只能访问你按目录授权的范围，不存在的目录不会被自动放行；新应用和更新包都必须进入待确认状态，由管理员确认后才会替换线上版本。': 'No. AI can only access folders you explicitly authorize, and missing folders are never implicitly allowed. New apps and updates must enter a pending state and be approved by an admin before replacing the live version.',
+        '支持哪些平台？如何更新？': 'Which platforms are supported, and how do updates work?',
+        '当前发布 Windows x64、Linux x64、Linux ARM64 与 Linux ARMv7 版本。安装后可在系统设置中检查更新并一键升级，支持代理、断点续传和失败自动重试；权限不足时会提示手动下载。': 'Current releases cover Windows x64, Linux x64, Linux ARM64, and Linux ARMv7. Check and install updates from system settings with proxy support, resumable downloads, and automatic retries; if permission is insufficient, the page tells you to update manually.',
+        '需要单独部署数据库或为每个应用开服务吗？': 'Do I need a separate database or service for each app?',
+        '不需要。BrookFile 使用内嵌 SQLite 存储数据，应用运行在宿主的 QuickJS 运行时中；开发新应用不需要修改后端、增加路由或单独部署服务。': 'No. BrookFile uses embedded SQLite for storage, and apps run in the host QuickJS runtime. Building a new app requires no backend changes, new routes, or separate service deployment.',
+        '数据可以备份和迁移吗？': 'Can data be backed up and migrated?',
+        '可以。BrookFile 提供加密云备份与恢复；应用包可导出、备份、恢复或停用，应用数据是网盘目录里的普通文件，沿用现有备份与权限体系。': 'Yes. BrookFile offers encrypted cloud backup and restore. App packages can be exported, backed up, restored, or disabled, and app data is ordinary files in the drive that follow the existing backup and permission systems.',
+        '一个把 AI 客户端变成应用开发者的个人云盘。文件、数据和应用都留在你自己的设备与目录里。': 'A personal cloud drive that turns AI clients into app developers. Your files, data, and apps stay on your own device and folders.',
+        '产品': 'Products',
+        '功能特性': 'Features',
+        '安全与权限': 'Security & permissions',
+        '文档': 'Docs',
+        '社区': 'Community',
+        'GitHub 仓库': 'GitHub repository',
+        '问题反馈': 'Issues',
+        '基于 GitHub Pages 发布': 'Published with GitHub Pages'
+      };
+
+      var UI = {
+        zh: {
+          title: 'BrookFile — 个人云盘与 AI 应用平台',
+          description: 'BrookFile 是一个把 AI 客户端变成应用开发者的个人云盘。内置文件管理、WebDAV、加密备份、在线更新与 6 个实用应用，支持通过 AI 提交、调试和更新应用。',
+          navLabel: '主导航',
+          brandLabel: 'BrookFile 首页',
+          navToggle: '展开导航',
+          latestPrefix: '最新版本 v',
+          versionsOnReleases: '前往 Releases 查看版本',
+          publishedAt: '发布于 ',
+          versionFromPages: '版本信息来自 GitHub Pages',
+          reading: '读取版本中…',
+          changelogEmptyPrefix: '暂未获取到更新日志，请前往 ',
+          changelogEmptySuffix: ' 查看。',
+          copy: '复制',
+          copied: '已复制'
+        },
+        en: {
+          title: 'BrookFile — Personal Cloud & AI App Platform',
+          description: 'BrookFile is a personal cloud drive that turns AI clients into app developers. It includes file management, WebDAV, encrypted backup, online updates, and 6 practical apps, with AI-driven app submission, debugging, and updates.',
+          navLabel: 'Primary navigation',
+          brandLabel: 'BrookFile home',
+          navToggle: 'Toggle navigation',
+          latestPrefix: 'Latest v',
+          versionsOnReleases: 'View versions on Releases',
+          publishedAt: 'Published ',
+          versionFromPages: 'Version info from GitHub Pages',
+          reading: 'Reading version…',
+          changelogEmptyPrefix: 'No changelog available yet. Visit ',
+          changelogEmptySuffix: ' to view releases.',
+          copy: 'Copy',
+          copied: 'Copied'
+        }
+      };
+
+      var params = new URLSearchParams(window.location.search);
+      var stored = '';
+      try { stored = window.localStorage.getItem('brookfile_lang') || ''; } catch (error) {}
+      var lang = params.get('lang') === 'en' ? 'en' : (params.get('lang') === 'zh' ? 'zh' : (stored === 'en' ? 'en' : 'zh'));
+
+      function t(key) {
+        return (UI[lang] || UI.zh)[key];
+      }
+
+      function setMeta(selector, value) {
+        var meta = document.querySelector(selector);
+        if (meta) meta.setAttribute('content', value);
+      }
+
+      function applyLanguage() {
+        var ui = UI[lang];
+        document.documentElement.lang = lang === 'en' ? 'en' : 'zh-CN';
+        document.title = ui.title;
+        setMeta('meta[name="description"]', ui.description);
+        setMeta('meta[property="og:title"]', ui.title);
+        setMeta('meta[property="og:description"]', ui.description);
+
+        var nav = document.getElementById('nav-links');
+        if (nav) nav.setAttribute('aria-label', ui.navLabel);
+        var brand = document.querySelector('.brand');
+        if (brand) brand.setAttribute('aria-label', ui.brandLabel);
+        var navToggle = document.getElementById('nav-toggle');
+        if (navToggle) navToggle.setAttribute('aria-label', ui.navToggle);
+
+        if (lang !== 'en') return;
+
+        document.querySelectorAll('[data-en]').forEach(function (element) {
+          var value = element.getAttribute('data-en') || '';
+          if (element.classList.contains('comment')) {
+            element.textContent = value;
+          } else {
+            element.innerHTML = value;
+          }
+        });
+        document.querySelectorAll('[data-en-src]').forEach(function (element) {
+          element.setAttribute('src', element.getAttribute('data-en-src') || '');
+        });
+        document.querySelectorAll('[data-en-alt]').forEach(function (element) {
+          element.setAttribute('alt', element.getAttribute('data-en-alt') || '');
+        });
+
+        var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
+          acceptNode: function (node) {
+            var parent = node.parentElement;
+            if (!parent) return NodeFilter.FILTER_REJECT;
+            if (!node.nodeValue.trim()) return NodeFilter.FILTER_REJECT;
+            if (parent.closest('script, style, pre, code, [data-en]')) return NodeFilter.FILTER_REJECT;
+            return NodeFilter.FILTER_ACCEPT;
+          }
+        });
+        var nodes = [];
+        while (walker.nextNode()) nodes.push(walker.currentNode);
+        nodes.forEach(function (node) {
+          var raw = node.nodeValue;
+          var trimmed = raw.trim();
+          var translated = TEXT_EN[trimmed];
+          if (translated !== undefined) {
+            node.nodeValue = raw.replace(trimmed, translated);
+          }
+        });
+      }
+
+      applyLanguage();
+
+      var langToggle = document.getElementById('lang-toggle');
+      if (langToggle) {
+        langToggle.textContent = lang === 'en' ? '中文' : 'EN';
+        langToggle.setAttribute('aria-label', lang === 'en' ? '切换到中文' : 'Switch to English');
+        langToggle.addEventListener('click', function () {
+          var next = lang === 'en' ? 'zh' : 'en';
+          try { window.localStorage.setItem('brookfile_lang', next); } catch (error) {}
+          var url = new URL(window.location.href);
+          url.searchParams.set('lang', next);
+          window.location.href = url.toString();
+        });
+      }
+
+      document.getElementById('copyright-year').textContent = String(new Date().getFullYear());
+
+      var header = document.querySelector('.site-header');
+      var navToggle = document.getElementById('nav-toggle');
+      var navLinks = document.getElementById('nav-links');
+      if (navToggle && header && navLinks) {
+        navToggle.addEventListener('click', function () {
+          var open = header.classList.toggle('nav-open');
+          navToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+        });
+        navLinks.querySelectorAll('a').forEach(function (link) {
+          link.addEventListener('click', function () {
+            header.classList.remove('nav-open');
+            navToggle.setAttribute('aria-expanded', 'false');
+          });
+        });
+      }
+
+      var tabButtons = document.querySelectorAll('.tab-btn');
+      var featureCards = document.querySelectorAll('.feature-card');
+      tabButtons.forEach(function (button) {
+        button.addEventListener('click', function () {
+          var group = button.getAttribute('data-tab');
+          tabButtons.forEach(function (item) {
+            var isActive = item === button;
+            item.classList.toggle('active', isActive);
+            item.setAttribute('aria-selected', isActive ? 'true' : 'false');
+          });
+          featureCards.forEach(function (card) {
+            card.hidden = card.getAttribute('data-group') !== group;
+          });
+        });
+      });
+
+      document.querySelectorAll('.copy-btn').forEach(function (button) {
+        button.addEventListener('click', function () {
+          var targetId = button.getAttribute('data-copy-target');
+          var target = document.getElementById(targetId);
+          if (!target) return;
+          var text = target.innerText;
+          var done = function () {
+            button.textContent = t('copied');
+            window.setTimeout(function () { button.textContent = t('copy'); }, 1500);
+          };
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(text).then(done).catch(function () { fallbackCopy(text, done); });
+          } else {
+            fallbackCopy(text, done);
+          }
+        });
+      });
+
+      function fallbackCopy(text, done) {
+        var textarea = document.createElement('textarea');
+        textarea.value = text;
+        textarea.style.position = 'fixed';
+        textarea.style.opacity = '0';
+        document.body.appendChild(textarea);
+        textarea.select();
+        try { document.execCommand('copy'); done(); } catch (error) {}
+        document.body.removeChild(textarea);
+      }
+
+      function formatDate(value) {
+        if (!value) return '';
+        var text = String(value);
+        if (/^\d{4}-\d{2}-\d{2}$/.test(text)) return text;
+        var date = new Date(text);
+        if (Number.isNaN(date.getTime())) return text;
+        var month = String(date.getMonth() + 1).padStart(2, '0');
+        var day = String(date.getDate()).padStart(2, '0');
+        return date.getFullYear() + '-' + month + '-' + day;
+      }
+
+      function safeHttpUrl(raw) {
+        if (typeof raw !== 'string' || !raw.trim()) return '';
+        try {
+          var parsed = new URL(raw, window.location.href);
+          if (parsed.protocol === 'http:' || parsed.protocol === 'https:') return parsed.href;
+        } catch (error) {}
+        return '';
+      }
+
+      function createElement(tag, className, text) {
+        var element = document.createElement(tag);
+        if (className) element.className = className;
+        if (text !== undefined) element.textContent = text;
+        return element;
+      }
+
+      function applyManifest(manifest) {
+        currentManifest = manifest;
+        var version = manifest && manifest.version ? String(manifest.version) : '';
+        var dateText = manifest && manifest.published_at ? formatDate(manifest.published_at) : '';
+
+        var heroVersion = document.getElementById('hero-version');
+        if (heroVersion && version) heroVersion.textContent = t('latestPrefix') + version;
+
+        var downloadVersion = document.getElementById('download-version');
+        if (downloadVersion) downloadVersion.textContent = version ? t('latestPrefix') + version : t('versionsOnReleases');
+        var downloadDate = document.getElementById('download-date');
+        if (downloadDate) downloadDate.textContent = dateText ? t('publishedAt') + dateText : t('versionFromPages');
+
+        var releaseLink = document.getElementById('latest-release-link');
+        var releaseUrl = manifest && manifest.release_url ? safeHttpUrl(manifest.release_url) : '';
+        if (releaseLink && releaseUrl) releaseLink.href = releaseUrl;
+
+        renderChangelog(manifest);
+      }
+
+      function renderChangelog(manifest) {
+        var list = document.getElementById('changelog-list');
+        if (!list) return;
+        list.innerHTML = '';
+        var entries = manifest && Array.isArray(manifest.changelog) ? manifest.changelog : [];
+        if (!entries.length) {
+          var empty = createElement('div', 'changelog-empty');
+          empty.appendChild(document.createTextNode(t('changelogEmptyPrefix')));
+          var link = createElement('a', '', 'GitHub Releases');
+          link.href = RELEASES_URL;
+          link.target = '_blank';
+          link.rel = 'noopener';
+          empty.appendChild(link);
+          empty.appendChild(document.createTextNode(t('changelogEmptySuffix')));
+          list.appendChild(empty);
+          return;
+        }
+        entries.forEach(function (entry, index) {
+          var details = createElement('details', 'change-item');
+          if (index === 0) details.open = true;
+          var summary = createElement('summary');
+          var left = createElement('span', 'change-head-left');
+          left.appendChild(createElement('span', 'version-badge', 'v' + String(entry.version || '')));
+          if (entry.date) left.appendChild(createElement('span', 'change-date', String(entry.date)));
+          summary.appendChild(left);
+          var toggle = createElement('span', 'change-toggle');
+          toggle.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
+          summary.appendChild(toggle);
+          details.appendChild(summary);
+
+          var body = createElement('div', 'change-body');
+          var ul = createElement('ul');
+          var changes = Array.isArray(entry.changes) ? entry.changes : [];
+          changes.forEach(function (change) {
+            ul.appendChild(createElement('li', '', String(change)));
+          });
+          body.appendChild(ul);
+          details.appendChild(body);
+          list.appendChild(details);
+        });
+      }
+
+      function readFallbackManifest() {
+        var element = document.getElementById('manifest-fallback');
+        if (!element) return null;
+        try {
+          var parsed = JSON.parse(element.textContent || 'null');
+          return parsed && parsed.version ? parsed : null;
+        } catch (error) {
+          return null;
+        }
+      }
+
+      var fallbackManifest = readFallbackManifest();
+      if (fallbackManifest) applyManifest(fallbackManifest);
+
+      if (window.location.protocol === 'http:' || window.location.protocol === 'https:') {
+        fetch('./latest.json', { cache: 'no-store' })
+          .then(function (response) {
+            if (!response.ok) throw new Error('manifest unavailable');
+            return response.json();
+          })
+          .then(applyManifest)
+          .catch(function () {
+            if (!fallbackManifest) applyManifest(null);
+          });
+      } else if (!fallbackManifest) {
+        applyManifest(null);
+      }
+    })();
+  </script>
+</body>
+</html>

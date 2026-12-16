@@ -1,6 +1,6 @@
 # BrookFile
 
-[中文](./README.md) | English
+[中文](./README.md) | English | [Website](https://brookfile.pppploi8.top/)
 
 **A personal cloud drive that turns your AI client into an app developer.**
 

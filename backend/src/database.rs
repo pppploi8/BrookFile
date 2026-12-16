@@ -427,7 +427,7 @@ impl Database {
         Ok(())
     }
 
-    /// 14：用户自建开放接口密钥，一个 key 可同时授权系统能力和多个轻应用方法。
+    /// 14：用户自建开放接口密钥，一个 key 可同时授权系统能力和多个应用方法。
     fn create_open_api_tables(conn: &r2d2::PooledConnection<SqliteConnectionManager>) -> Result<(), Box<dyn std::error::Error>> {
         conn.execute(
             "CREATE TABLE IF NOT EXISTS open_api_keys (
@@ -607,7 +607,7 @@ impl Database {
         Ok(())
     }
 
-    /// 11：AI 开放与轻应用。9 张新表全部 `IF NOT EXISTS`，可在旧库上重复执行。
+    /// 11：AI 开放与应用。9 张新表全部 `IF NOT EXISTS`，可在旧库上重复执行。
     fn create_ai_open_tables(conn: &r2d2::PooledConnection<SqliteConnectionManager>) -> Result<(), Box<dyn std::error::Error>> {
         conn.execute(
             "CREATE TABLE IF NOT EXISTS ai_connections (

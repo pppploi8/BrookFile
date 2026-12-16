@@ -2,7 +2,7 @@
 
 ## 接口概述
 
-> AI 授权与轻应用管理、运行时、Skill CLI 分别见 [AI 开放接口](api/ai_open.md)、[轻应用运行时接口](api/apps.md)、[Skill CLI 接口](api/skill.md)。
+> AI 授权与应用管理、运行时、Skill CLI 分别见 [AI 开放接口](api/ai_open.md)、[应用运行时接口](api/apps.md)、[Skill CLI 接口](api/skill.md)。
 
 本项目提供以下核心接口：
 1. **系统信息接口**：POST /api/system/info
@@ -85,5 +85,5 @@
 - [WebDAV模块接口](api/webdav.md)
 - [回收站模块接口](api/recycle.md)
 - [AI 开放接口](api/ai_open.md)
-- [轻应用运行时接口](api/apps.md)
+- [应用运行时接口](api/apps.md)
 - [Skill CLI 接口](api/skill.md)

@@ -431,7 +431,7 @@ pub async fn authorize_reject(state: web::Data<AppState>, body: web::Json<Author
     }
 }
 
-// ---------- 轻应用（用户） ----------
+// ---------- 应用（用户） ----------
 
 pub async fn apps_list(http_req: HttpRequest, state: web::Data<AppState>) -> HttpResponse {
     let user_id = match get_current_user_id(&http_req, &state) {
@@ -868,7 +868,7 @@ pub async fn runner_info(
     }))
 }
 
-// ---------- 轻应用（管理员） ----------
+// ---------- 应用（管理员） ----------
 
 #[derive(Deserialize)]
 pub struct AppIconRequest {

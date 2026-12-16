@@ -202,11 +202,11 @@ def test_builtin_apps_ui(page, agent, root_path, workdir):
     page.wait_for_timeout(1000)
     page.locator('.sidebar .nav-item').filter(has_text='电子书').click()
     page.wait_for_selector('.runner-full', timeout=20000)
-    assert '/files' in page.url, '全屏轻应用应以覆盖层打开，不能切换当前路由'
+    assert '/files' in page.url, '全屏应用应以覆盖层打开，不能切换当前路由'
     assert page.locator('.runner-toolbar .toolbar-left .el-button').filter(has_text='关闭').count() == 1
     page.locator('.runner-toolbar .toolbar-left .el-button').filter(has_text='关闭').click()
     page.wait_for_timeout(1000)
-    assert '/files' in page.url, '关闭全屏轻应用后应回到进入前的位置'
+    assert '/files' in page.url, '关闭全屏应用后应回到进入前的位置'
     assert page.locator('.runner-full').count() == 0
 
     app_call(page, 'notes', 'notebookCreate', {'path': 'test', 'name': '测试笔记', 'description': '', 'encrypted': False})
@@ -349,13 +349,13 @@ def test_builtin_apps_ui(page, agent, root_path, workdir):
     frame.locator('.cm-content').click()
     page.keyboard.press('End')
     page.keyboard.type('X')
-    assert page.locator('.header .embedded-title .el-button').filter(has_text='关闭').count() == 0, '快捷方式进入的局部轻应用不应显示关闭按钮'
+    assert page.locator('.header .embedded-title .el-button').filter(has_text='关闭').count() == 0, '快捷方式进入的局部应用不应显示关闭按钮'
     assert '/apps/notes' in page.url
 
     page.set_viewport_size({'width': 390, 'height': 844})
     page.goto(FRONTEND_URL + '/apps/notes')
     page.wait_for_selector('.mobile-header', timeout=20000)
-    assert page.locator('.mobile-title').count() == 1, '移动端局部轻应用标题栏应显示标题文字'
+    assert page.locator('.mobile-title').count() == 1, '移动端局部应用标题栏应显示标题文字'
     assert page.locator('.mobile-title').inner_text().strip() == '云笔记'
     frame = page.frame_locator('iframe.runner-iframe')
     frame.locator('.notes-container').wait_for(timeout=20000)
@@ -386,7 +386,7 @@ def test_builtin_apps_ui(page, agent, root_path, workdir):
     page.route('**/api/ai/apps/list', lambda route: route.fulfill(json={'success': True, 'data': {'items': [], 'prefs': []}}))
     page.goto(FRONTEND_URL + '/apps')
     page.locator('.apps-empty').wait_for(timeout=10000)
-    assert '没有可用的轻应用' in page.locator('.apps-empty').inner_text()
+    assert '没有可用的应用' in page.locator('.apps-empty').inner_text()
     assert page.locator('.apps-empty .el-button').count() == 0, '空状态不应引导到 AI 接入指南'
 
     install = page.request.get(FRONTEND_URL + '/ai/skill')

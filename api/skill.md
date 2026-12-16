@@ -86,7 +86,7 @@ CLI 调试命令：`app submit <目录> --dev`、`app update <app_id> <目录> -
 | `GET /ai/skill/cli.py` | `cli.py` 源码 |
 | `GET /api/skill/docs/install` | 兼容旧地址的安装说明 Markdown |
 | `GET /api/skill/docs/skill` | 兼容旧地址的 `SKILL.md` |
-| `GET /api/skill/docs/app` | 轻应用开发文档 Markdown，仅供 `cli.py docs app` 读取 |
+| `GET /api/skill/docs/app` | 应用开发文档 Markdown，仅供 `cli.py docs app` 读取 |
 | `GET /api/skill/docs/cli` | 兼容旧地址的 `cli.py` 源码 |
 | `GET /api/skill/docs/cli_download` | 兼容旧地址的 `cli.py` 附件下载 |
 

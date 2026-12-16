@@ -1511,7 +1511,7 @@ pub struct AppCallRequest {
     pub payload: Value,
 }
 
-/// `POST /api/skill/app/call`：让 Agent 用 CLI 调用已启用轻应用的导出函数。
+/// `POST /api/skill/app/call`：让 Agent 用 CLI 调用已启用应用的导出函数。
 pub async fn app_call(
     req: HttpRequest,
     state: web::Data<AppState>,

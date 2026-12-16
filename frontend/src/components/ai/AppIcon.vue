@@ -27,7 +27,7 @@ const props = withDefaults(defineProps<{
 const sourceIcon = computed(() => props.iconUrl ?? props.app.iconUrl)
 const initial = computed(() => (props.app.name || '?').trim().charAt(0).toUpperCase())
 
-/** 内置应用沿用与文件、轻应用一致的单色线性图标。 */
+/** 内置应用沿用与文件、应用一致的单色线性图标。 */
 const builtinIcon = computed(() => {
   switch (props.app.id) {
     case 'ebooks': return Reading

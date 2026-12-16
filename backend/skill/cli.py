@@ -493,7 +493,7 @@ def cmd_app(args):
             return 0
         items = data.get("items") or []
         if not items:
-            print("没有可用的轻应用")
+            print("没有可用的应用")
             return 0
         print("%-24s %-24s %-10s %s" % ("app_id", "名称", "版本", "状态"))
         for item in items:
@@ -515,7 +515,7 @@ def cmd_app(args):
         if getattr(args, "dev", False):
             print("请按 app.json.dirs 逐项执行 app dev bind 指定目录，再执行 app dev start 启动。")
         else:
-            print("请让用户在网盘「轻应用管理」中确认上架并设置数据目录。")
+            print("请让用户在网盘「应用管理」中确认上架并设置数据目录。")
         return 0
     if args.action == "update":
         data = upload_zip(server, "/api/skill/app/update", args.dir, args.app_id, getattr(args, "dev", False))
@@ -944,7 +944,7 @@ def main():
     p.add_argument("--level", default="info", choices=["info", "warn", "error"])
     p.set_defaults(func=cmd_notify)
 
-    p = sub.add_parser("app", help="轻应用")
+    p = sub.add_parser("app", help="应用")
     p.add_argument("action", choices=["list", "submit", "status", "update", "call", "source", "logs", "dev"])
     p.add_argument("value", nargs="?")
     p.add_argument("dir_path", nargs="?")
@@ -973,9 +973,9 @@ def main():
     p.add_argument("--dev", action="store_true", help="注册为 dev 应用的通道")
     p.set_defaults(func=cmd_tunnel)
 
-    p = sub.add_parser("docs", help="打印文档（app 为轻应用开发文档）")
+    p = sub.add_parser("docs", help="打印文档（app 为应用开发文档）")
     p.add_argument("which", nargs="?", default="install", choices=["install", "skill", "app"],
-                   help="install 安装说明 / skill Skill 说明 / app 轻应用开发文档")
+                   help="install 安装说明 / skill Skill 说明 / app 应用开发文档")
     p.set_defaults(func=cmd_docs)
 
     args = parser.parse_args()

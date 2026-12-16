@@ -1838,7 +1838,7 @@ onUnmounted(() => {
   }
 }
 
-/* 轻应用在 iframe 内时，后台标签页会暂停 CSS 过渡，导致弹窗停在 opacity:0。 */
+/* 应用在 iframe 内时，后台标签页会暂停 CSS 过渡，导致弹窗停在 opacity:0。 */
 :global(.dialog-fade-enter-active),
 :global(.dialog-fade-leave-active) {
   transition: none !important;

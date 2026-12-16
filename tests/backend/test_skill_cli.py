@@ -229,9 +229,9 @@ def test_skill_cli(session, root_path):
     assert any(item['title'] == 'CLI 通知' for item in notices)
     assert run_cli('docs').stdout.startswith('# BrookFile Skill 安装文档')
     assert run_cli('docs', 'skill').stdout.startswith('# 网盘 Skill')
-    assert run_cli('docs', 'app').stdout.startswith('# 轻应用运行时接口')
+    assert run_cli('docs', 'app').stdout.startswith('# 应用运行时接口')
 
-    print('--- CLI 轻应用 ---')
+    print('--- CLI 应用 ---')
     app_src = os.path.join(cli_home, 'app-src')
     os.makedirs(app_src)
     manifest = {

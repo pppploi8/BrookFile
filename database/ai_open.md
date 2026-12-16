@@ -1,4 +1,4 @@
-# AI 开放与轻应用数据表
+# AI 开放与应用数据表
 
 数据库版本：`14`。迁移只追加表与列，旧版本可忽略新结构运行。
 
@@ -24,8 +24,8 @@
 | --- | --- | --- | --- |
 | id | TEXT | PRIMARY KEY | 记录ID |
 | user_id | TEXT | NOT NULL REFERENCES users(id) | 用户 |
-| connection_id | TEXT | REFERENCES ai_connections(id) ON DELETE CASCADE | 来源连接；轻应用可为空 |
-| app_id | TEXT | NULL | 来源轻应用 |
+| connection_id | TEXT | REFERENCES ai_connections(id) ON DELETE CASCADE | 来源连接；应用可为空 |
+| app_id | TEXT | NULL | 来源应用 |
 | action | TEXT | NOT NULL | 动作：`list` / `upload` / `download` / `delete` / `rename` / `notify` / `submitApp` 等 |
 | path | TEXT | NULL | 涉及路径，相对用户根目录 |
 | result | TEXT | NOT NULL CHECK IN ('success','denied','failed') | 结果 |

@@ -1,6 +1,6 @@
-# 轻应用运行时接口
+# 应用运行时接口
 
-轻应用是网盘托管的静态站点 + 可选 QuickJS 脚本。应用包、清单解析与上架管理见 `api/ai_open.md`。
+应用是网盘托管的静态站点 + 可选 QuickJS 脚本。应用包、清单解析与上架管理见 `api/ai_open.md`。
 
 ## 应用包
 
@@ -28,7 +28,7 @@
 | name | string | 应用名，≤32 字 |
 | version | string | 语义化版本，如 `1.0.0` |
 | description | string | 简介 |
-| icon | string | 必填。包内 SVG 相对路径，如 `assets/icon.svg`；≤64 KB，随应用列表展示，管理员也可在「轻应用管理」上传替换 |
+| icon | string | 必填。包内 SVG 相对路径，如 `assets/icon.svg`；≤64 KB，随应用列表展示，管理员也可在「应用管理」上传替换 |
 | form | string | `static`（页面）或 `tunnel`（通道） |
 | render | string | 可选：`embedded`（局部，默认）或 `full`（全屏）。除非用户明确要求全屏，必须使用 `embedded` |
 | page | string | 静态页入口，`form=static` 必填且文件存在 |
@@ -131,7 +131,7 @@ const day = apps.call('schedule', 'workdayGet', { date: '2026-12-05' });
 
 **给 Agent 的交付要求**
 
-自制轻应用完成后，Agent 必须向用户明确说明以下两件事，不能只丢一个方法名：
+自制应用完成后，Agent 必须向用户明确说明以下两件事，不能只丢一个方法名：
 
 1. **访问地址**：`POST <BrookFile 地址>/api/open/v1/apps/<app_id>/<method>`。本地调试可用 `http://localhost:8080`（前端代理）或 `http://localhost:3000`，生产环境换成用户实际域名。外部设备或脚本回调时，用户需要的是完整可访问地址。
 2. **密钥生成位置**：在「个人中心 → API 管理 → 新建密钥」中勾选「<应用名> → <title>」，创建后立即复制完整 token；完整 token 只展示一次，之后只能重新生成。
@@ -145,7 +145,7 @@ curl -X POST https://<BrookFile 地址>/api/open/v1/apps/<app_id>/<method> \
 
 请求头固定为 `Authorization: Bearer bfk_...`，`Content-Type: application/json`。Agent 不应把 token 写进应用前端代码或提交到仓库；需要 token 的外部设备/脚本由用户自行填写。
 
-宿主 API 管理的通用说明只介绍内置能力（如消息推送）；自制轻应用的功能说明和接入方式由开发该应用的 Agent 在交付时提供给用户，不写入宿主的通用说明。
+宿主 API 管理的通用说明只介绍内置能力（如消息推送）；自制应用的功能说明和接入方式由开发该应用的 Agent 在交付时提供给用户，不写入宿主的通用说明。
 
 ### 文件变化钩子
 
@@ -205,7 +205,7 @@ curl -X POST https://<BrookFile 地址>/api/open/v1/apps/<app_id>/<method> \
 
 `bf.theme()` 返回当前主题 `light` / `dark`；`bf.onTheme(handler)` 注册后立即以当前主题回调一次，运行中主题切换时再次回调。宿主打开应用时在 iframe URL 带 `?theme=light|dark`，运行中通过 `bf:theme` `postMessage` 同步；应用可直接用 `html.dark` 选择器适配，也可订阅 `bf.onTheme` 手动切换样式。
 
-`bf.chrome` 用于修改宿主轻应用工具栏：`available` 表示当前是否嵌在宿主中；`setTitle(title)` 修改标题；`hideTitle()` / `showTitle()` 隐藏或显示宿主标题栏（全屏模式为 `AiAppRunner` 顶部工具栏，局部模式为 `Home` 顶部标题栏），`isTitleVisible()` 返回最近一次设置的状态；`setActions([{ id, label, icon }])` 设置最多 6 个扩展按钮，`addAction(action)` 追加一个，`removeAction(id)` 删除一个，`clearActions()` 清空；`icon` 可选 `back`、`refresh`、`folder`、`star`、`bookmark`、`toc`、`fullscreen`、`notes`、`settings`、`document`、`plus`、`edit`、`delete`、`lock`、`key`、`search`；`onAction(handler)` 监听按钮点击，返回取消监听函数。`onBeforeClose(handler)` 注册关闭前拦截，`handler` 返回 `true` 表示允许关闭、`false` 表示取消，异步返回也支持；未注册时宿主直接关闭。
+`bf.chrome` 用于修改宿主应用工具栏：`available` 表示当前是否嵌在宿主中；`setTitle(title)` 修改标题；`hideTitle()` / `showTitle()` 隐藏或显示宿主标题栏（全屏模式为 `AiAppRunner` 顶部工具栏，局部模式为 `Home` 顶部标题栏），`isTitleVisible()` 返回最近一次设置的状态；`setActions([{ id, label, icon }])` 设置最多 6 个扩展按钮，`addAction(action)` 追加一个，`removeAction(id)` 删除一个，`clearActions()` 清空；`icon` 可选 `back`、`refresh`、`folder`、`star`、`bookmark`、`toc`、`fullscreen`、`notes`、`settings`、`document`、`plus`、`edit`、`delete`、`lock`、`key`、`search`；`onAction(handler)` 监听按钮点击，返回取消监听函数。`onBeforeClose(handler)` 注册关闭前拦截，`handler` 返回 `true` 表示允许关闭、`false` 表示取消，异步返回也支持；未注册时宿主直接关闭。
 
 `bf.chrome.enterFullscreen()`、`exitFullscreen()`、`toggleFullscreen()`、`isFullscreen()` 与 `onFullscreenChange(handler)` 由宿主执行全屏：全屏对象是包含标题栏与关闭按钮的整个 runner 容器，`iframe` 不直接调用浏览器 Fullscreen API。宿主通过 `bf:chrome-title`、`bf:chrome-title-visible`、`bf:chrome-actions`、`bf:chrome-action`、`bf:chrome-close-request`、`bf:chrome-close-response`、`bf:chrome-fullscreen`、`bf:fullscreen-state` 消息通信，按钮显示在工具栏最右侧。标题栏默认显示；调用 `hideTitle()` 后隐藏并让出空间，`showTitle()` 恢复。移动端工具栏按钮只显示图标、不显示按钮文字，标题文本仍显示。
 
@@ -228,7 +228,7 @@ curl -X POST https://<BrookFile 地址>/api/open/v1/apps/<app_id>/<method> \
 
 dev 页面注入的 `BF_APP.api` 为 `/api/dev-apps`，因此 `bf.call`、`bf.file`、`bf.save` 自动走 dev 接口。后端没有默认调试目录，也不按 AI 授权目录顺序挑选；`submit --dev` / `update --dev` 只创建未启动的调试会话，Agent 必须对 `app.json.dirs` 的每个 key 执行 `app dev bind` 指定路径，再用 `app dev start` 启动。缺少目录绑定返回 `DEV_DIR_NOT_BOUND`；显式绑定不能使用 `.dev-apps` 或越界路径，且必须命中权限为 `all` 的 AI 授权目录。正式 `app_bindings` 不会自动用于调试。`app dev bind` 会停止当前 dev 运行时，路径变更后必须重新启动。预览按调试包的 `render` 声明选择全屏或局部，与转正后的正式应用一致。
 
-管理员可在「轻应用管理」看到 `dev` 状态，并执行强制关闭、删除或转正；转正复用现有上架 / 接受更新流程，不重新打包上传。
+管理员可在「应用管理」看到 `dev` 状态，并执行强制关闭、删除或转正；转正复用现有上架 / 接受更新流程，不重新打包上传。
 
 ## 内置应用
 

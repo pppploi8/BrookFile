@@ -176,7 +176,7 @@ def test_ai_open(session, root_path):
     assert 'APP.md' not in package_doc.text
     assert 'python3 cli.py docs app' in package_doc.text
     app_doc = session.get(f'{BASE_URL}/api/skill/docs/app')
-    assert app_doc.status_code == 200 and app_doc.text.startswith('# 轻应用运行时接口')
+    assert app_doc.status_code == 200 and app_doc.text.startswith('# 应用运行时接口')
     assert 'app.json' in app_doc.text and 'bf.chrome' in app_doc.text
     cli = session.get(f'{BASE_URL}/ai/skill/cli.py')
     assert cli.status_code == 200 and cli.text.startswith('#!/usr/bin/env python3')
@@ -281,7 +281,7 @@ def test_ai_open(session, root_path):
     settings = session.post(f'{BASE_URL}/api/ai/settings/get', json={}).json()['data']
     assert settings['noticeRetentionDays'] == 45 and settings['activityRetentionDays'] == 45, settings
 
-    print('--- 轻应用：提交 ---')
+    print('--- 应用：提交 ---')
     package = io.BytesIO()
     with zipfile.ZipFile(package, 'w') as zf:
         zf.writestr('app.json', json.dumps({
@@ -334,7 +334,7 @@ export function pingBg() { return { ok: true }; }
     assert data.get('success'), data
     assert data['data']['app_id'] == 'test-app'
 
-    print('--- 轻应用：上架与运行 ---')
+    print('--- 应用：上架与运行 ---')
     admin = session.post(f'{BASE_URL}/api/ai/admin/apps/list', json={}).json()['data']['items']
     target = next(i for i in admin if i['id'] == 'test-app')
     assert target['status'] == 'pending'
@@ -417,7 +417,7 @@ export function pingBg() { return { ok: true }; }
     skill(token, '/api/skill/fs/write', {'path': 'docs/hook-note/ai-edit.md', 'data': '# AI\n\nAI写入索引'})
     wait_note_hit('AI写入索引', 'ai-edit.md')
 
-    print('--- 轻应用：列表 ---')
+    print('--- 应用：列表 ---')
     listed_apps = skill(token, '/api/skill/app/list')['items']
     target = next(i for i in listed_apps if i['app_id'] == 'test-app')
     assert target['name'] == 'Test App'
@@ -443,7 +443,7 @@ export function pingBg() { return { ok: true }; }
         assert 'test-app' in list_run.stdout, list_run.stdout
         docs_run = subprocess.run([sys.executable, cli_path, 'docs', 'app'], cwd=cli_home, env=env, capture_output=True, text=True, timeout=30)
         assert docs_run.returncode == 0, docs_run.stderr
-        assert docs_run.stdout.startswith('# 轻应用运行时接口'), docs_run.stdout[:200]
+        assert docs_run.stdout.startswith('# 应用运行时接口'), docs_run.stdout[:200]
 
     call = session.post(f'{BASE_URL}/api/apps/test-app/hello', json={'name': 'brook'})
     data = call.json()
@@ -458,7 +458,7 @@ export function pingBg() { return { ok: true }; }
     assert call.json().get('success') is False
     assert call.json().get('fail_code') == 'E_CUSTOM', call.text
 
-    print('--- 轻应用：应用间调用 ---')
+    print('--- 应用：应用间调用 ---')
     call = session.post(f'{BASE_URL}/api/apps/test-app/workday', json={'date': '2026-01-03'})
     payload = call.json()
     assert payload.get('success'), payload
@@ -468,7 +468,7 @@ export function pingBg() { return { ok: true }; }
     call = session.post(f'{BASE_URL}/api/apps/test-app/callNotExported', json={})
     assert call.json().get('fail_code') == 'APP_EXPORT_NOT_FOUND', call.text
 
-    print('--- 轻应用：CLI 调用 ---')
+    print('--- 应用：CLI 调用 ---')
     call = session.post(f'{BASE_URL}/api/skill/app/call',
                         json={'app_id': 'test-app', 'method': 'ping', 'payload': {}},
                         headers={'Authorization': 'Bearer ' + token})
@@ -489,7 +489,7 @@ export function pingBg() { return { ok: true }; }
     sdk = session.get(f'{BASE_URL}/_appkit/1/bf.js')
     assert sdk.status_code == 200 and 'window.bf' in sdk.text
 
-    print('--- 轻应用：启用、生命周期、后台与定时任务 ---')
+    print('--- 应用：启用、生命周期、后台与定时任务 ---')
     resp = session.post(f'{BASE_URL}/api/ai/apps/enable', json={'id': 'test-app', 'enabled': True})
     assert resp.json().get('success'), resp.text
     call = session.post(f'{BASE_URL}/api/skill/app/call',
@@ -508,7 +508,7 @@ export function pingBg() { return { ok: true }; }
     assert 'background' in sources, sources
     assert 'timer' in sources, sources
 
-    print('--- 轻应用：WebSocket push / channel ---')
+    print('--- 应用：WebSocket push / channel ---')
     channel_a = ws_connect(session, '/api/apps/test-app/ws/room')
     peers = ws_recv(channel_a)
     assert peers['t'] == 'peers', peers
@@ -525,7 +525,7 @@ export function pingBg() { return { ok: true }; }
     assert pushed['t'] == 'msg' and pushed['data'].get('event') == 'tick', pushed
     push_sock.close()
 
-    print('--- 轻应用：HTTP 隧道 ---')
+    print('--- 应用：HTTP 隧道 ---')
     tunnel_cli = ws_connect(
         session, '/api/skill/tunnel',
         extra_headers={'Authorization': 'Bearer ' + token},
@@ -553,7 +553,7 @@ export function pingBg() { return { ok: true }; }
     assert result['resp'].text == 'tunnel-pong', result['resp'].text
     tunnel_cli.close()
 
-    print('--- 轻应用：更新 ---')
+    print('--- 应用：更新 ---')
     package = io.BytesIO()
     with zipfile.ZipFile(package, 'w') as zf:
         zf.writestr('app.json', json.dumps({
@@ -604,7 +604,7 @@ export function pingBg() { return { ok: true }; }
     call = session.post(f'{BASE_URL}/api/apps/test-app/hello', json={})
     assert call.json()['data']['v'] == 2
 
-    print('--- 轻应用：dev 启动必须由 CLI 绑定目录 ---')
+    print('--- 应用：dev 启动必须由 CLI 绑定目录 ---')
     package = io.BytesIO()
     with zipfile.ZipFile(package, 'w') as zf:
         zf.writestr('app.json', json.dumps({

@@ -429,7 +429,7 @@
   "published_at": "2026-12-16T10:00:00Z",
   "release_url": "https://github.com/owner/repo/releases/tag/v0.2.5",
   "changelog": [
-    { "version": "0.2.5", "date": "2026-12-16", "changes": ["新增在线更新"] }
+    { "version": "0.2.5", "date": "2026-12-16", "changes": ["新增在线更新"], "changes_en": ["Added online system updates"] }
   ],
   "asset_size": 12345678
 }
@@ -565,7 +565,7 @@
 
 ### 10.7 版本清单格式
 
-`changelog` 由仓库根目录 `CHANGELOG.md` 人工维护（每版使用 `## 版本号 - 发布日期` 标题和列表项），发布 CI 读取完整列表生成并同步到 GitHub Pages，不依赖 GitHub Release 正文或历史清单。清单保留全部日志条目，客户端检查更新时只返回当前版本之后到最新版本的条目。
+`changelog` 由仓库根目录 `CHANGELOG.md` 人工维护：每版使用 `## 版本号 - 发布日期` 标题，并在下方依次提供 `### 中文` 和 `### English` 两组列表；中文条目输出到 `changes`，英文条目输出到 `changes_en`，每版两组都必须非空，缺失时 `update_manifest.py` 会校验失败。前端和官网根据当前语言优先显示对应语言，缺失时回退到中文；旧版客户端仍可读取 `changes`。发布 CI 读取完整列表生成并同步到 GitHub Pages，不依赖 GitHub Release 正文或历史清单。清单保留全部日志条目，客户端检查更新时只返回当前版本之后到最新版本的条目。
 
 `latest.json` 示例：
 
@@ -576,7 +576,7 @@
   "published_at": "2026-12-16T10:00:00Z",
   "release_url": "https://github.com/owner/repo/releases/tag/v0.2.5",
   "changelog": [
-    { "version": "0.2.5", "date": "2026-12-16", "changes": ["新增在线更新"] }
+    { "version": "0.2.5", "date": "2026-12-16", "changes": ["新增在线更新"], "changes_en": ["Added online system updates"] }
   ],
   "platforms": {
     "windows-x86-64": {

@@ -258,17 +258,131 @@ export async function saveAppOrder(items: string[]): Promise<void> {
   })
 }
 
-export async function getLauncherLayout(): Promise<string> {
+export type LauncherPlatform = 'pc' | 'mobile'
+
+export async function getLauncherLayout(platform: LauncherPlatform = 'pc'): Promise<string> {
   const res = await request<{ success: boolean; data: { layout: string } }>({
     url: '/ai/launcher/get',
     method: 'POST',
-    data: {},
+    data: { platform },
   })
   return res.data.layout || ''
 }
 
-export async function saveLauncherLayout(layout: string): Promise<void> {
-  await request({ url: '/ai/launcher/save', method: 'POST', data: { layout } })
+export async function saveLauncherLayout(platform: LauncherPlatform, layout: string): Promise<void> {
+  await request({ url: '/ai/launcher/save', method: 'POST', data: { platform, layout } })
+}
+
+export interface LauncherWidget {
+  id: string
+  appId: string
+  widgetId: string
+  name: string
+  description: string
+  appName: string
+  iconUrl?: string
+  entryUrl: string
+  settingsUrl?: string | null
+  width: number
+  height: number
+  minWidth: number
+  minHeight: number
+  maxWidth: number
+  maxHeight: number
+  actions: string[]
+}
+
+export async function getLauncherWidgets(): Promise<LauncherWidget[]> {
+  const res = await request<{ success: boolean; data: { items: LauncherWidget[] } }>({
+    url: '/ai/launcher/widgets/list',
+    method: 'POST',
+    data: {},
+  })
+  return res.data.items || []
+}
+
+export interface LauncherBackgroundState {
+  image: string
+  images: string[]
+}
+
+export async function getLauncherBackground(): Promise<LauncherBackgroundState> {
+  const res = await request<{ success: boolean; data: { image: string; images: string[] } }>({
+    url: '/ai/launcher/background/get',
+    method: 'POST',
+    data: {},
+  })
+  return {
+    image: res.data.image || '',
+    images: res.data.images || [],
+  }
+}
+
+export async function uploadLauncherBackground(image: string): Promise<string[]> {
+  const res = await request<{ success: boolean; data: { images: string[] } }>({
+    url: '/ai/launcher/background/upload',
+    method: 'POST',
+    data: { image },
+  })
+  return res.data.images || []
+}
+
+export async function deleteLauncherBackground(image: string): Promise<LauncherBackgroundState> {
+  const res = await request<{ success: boolean; data: { image: string; images: string[] } }>({
+    url: '/ai/launcher/background/delete',
+    method: 'POST',
+    data: { image },
+  })
+  return {
+    image: res.data.image || '',
+    images: res.data.images || [],
+  }
+}
+
+export async function saveLauncherBackground(image: string): Promise<void> {
+  await request({ url: '/ai/launcher/background/save', method: 'POST', data: { image } })
+}
+
+export interface LauncherIconState {
+  icons: string[]
+  overrides: Record<string, string>
+}
+
+export async function getLauncherIcons(): Promise<LauncherIconState> {
+  const res = await request<{ success: boolean; data: LauncherIconState }>({
+    url: '/ai/launcher/icons/get',
+    method: 'POST',
+    data: {},
+  })
+  return {
+    icons: res.data.icons || [],
+    overrides: res.data.overrides || {},
+  }
+}
+
+export async function uploadLauncherIcon(icon: string): Promise<string[]> {
+  const res = await request<{ success: boolean; data: { icons: string[] } }>({
+    url: '/ai/launcher/icons/upload',
+    method: 'POST',
+    data: { icon },
+  })
+  return res.data.icons || []
+}
+
+export async function deleteLauncherIcon(icon: string): Promise<LauncherIconState> {
+  const res = await request<{ success: boolean; data: LauncherIconState }>({
+    url: '/ai/launcher/icons/delete',
+    method: 'POST',
+    data: { icon },
+  })
+  return {
+    icons: res.data.icons || [],
+    overrides: res.data.overrides || {},
+  }
+}
+
+export async function saveLauncherIcon(appKey: string, icon: string): Promise<void> {
+  await request({ url: '/ai/launcher/icons/save', method: 'POST', data: { app_key: appKey, icon } })
 }
 
 export interface AppSettings {
@@ -368,11 +482,11 @@ export async function publishApp(id: string): Promise<void> {
   await request({ url: '/ai/admin/apps/publish', method: 'POST', data: { id } })
 }
 
-export async function uploadAppIcon(id: string, svg: string): Promise<{ iconUrl: string }> {
+export async function uploadAppIcon(id: string, payload: { svg?: string; image?: string }): Promise<{ iconUrl: string }> {
   const res = await request<{ success: boolean; data: { iconUrl: string } }>({
     url: '/ai/admin/apps/icon',
     method: 'POST',
-    data: { id, svg },
+    data: { id, ...payload },
   })
   return res.data
 }

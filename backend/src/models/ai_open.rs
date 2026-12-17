@@ -1,5 +1,6 @@
 use crate::database::Pool;
 use rusqlite::params;
+use std::collections::HashMap;
 use uuid::Uuid;
 
 pub struct AiConnection {
@@ -989,13 +990,19 @@ impl AppLauncherModel {
         AppLauncherModel { pool: pool.clone() }
     }
 
-    pub fn get(&self, user_id: &str) -> Result<Option<String>, String> {
+    fn platform_column(platform: &str) -> Result<&'static str, String> {
+        match platform {
+            "pc" => Ok("pc_layout"),
+            "mobile" => Ok("mobile_layout"),
+            _ => Err("INVALID_PLATFORM".to_string()),
+        }
+    }
+
+    pub fn get(&self, user_id: &str, platform: &str) -> Result<Option<String>, String> {
+        let column = Self::platform_column(platform)?;
         let conn = self.pool.get().map_err(|e| e.to_string())?;
-        let result = conn.query_row(
-            "SELECT layout FROM app_launcher_layouts WHERE user_id = ?1",
-            params![user_id],
-            |row| row.get::<_, String>(0),
-        );
+        let sql = format!("SELECT {} FROM app_launcher_layouts WHERE user_id = ?1", column);
+        let result = conn.query_row(&sql, params![user_id], |row| row.get::<_, String>(0));
         match result {
             Ok(layout) => Ok(Some(layout)),
             Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
@@ -1003,12 +1010,218 @@ impl AppLauncherModel {
         }
     }
 
-    pub fn save(&self, user_id: &str, layout: &str) -> Result<(), String> {
+    pub fn save(&self, user_id: &str, platform: &str, layout: &str) -> Result<(), String> {
+        let column = Self::platform_column(platform)?;
+        let conn = self.pool.get().map_err(|e| e.to_string())?;
+        let sql = format!(
+            "INSERT INTO app_launcher_layouts (user_id, {column}, updated_at) VALUES (?1, ?2, CURRENT_TIMESTAMP)
+             ON CONFLICT(user_id) DO UPDATE SET {column} = excluded.{column}, updated_at = CURRENT_TIMESTAMP"
+        );
+        conn.execute(&sql, params![user_id, layout])
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    fn load_background_images(conn: &rusqlite::Connection) -> Result<Vec<String>, String> {
+        let mut stmt = conn
+            .prepare("SELECT image FROM app_launcher_backgrounds ORDER BY id ASC")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    pub fn background_exists(&self, image: &str) -> Result<bool, String> {
+        let conn = self.pool.get().map_err(|e| e.to_string())?;
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM app_launcher_backgrounds WHERE image = ?1",
+                params![image],
+                |row| row.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(count > 0)
+    }
+
+    pub fn get_background(&self, user_id: &str) -> Result<(String, Vec<String>), String> {
+        let conn = self.pool.get().map_err(|e| e.to_string())?;
+        let images = Self::load_background_images(&conn)?;
+        let selected = conn.query_row(
+            "SELECT background_image FROM app_launcher_layouts WHERE user_id = ?1",
+            params![user_id],
+            |row| row.get::<_, String>(0),
+        );
+        let mut selected = match selected {
+            Ok(image) => image,
+            Err(rusqlite::Error::QueryReturnedNoRows) => String::new(),
+            Err(e) => return Err(e.to_string()),
+        };
+        if !selected.is_empty() && !images.iter().any(|item| item == &selected) {
+            selected.clear();
+            conn.execute(
+                "UPDATE app_launcher_layouts SET background_image = '', updated_at = CURRENT_TIMESTAMP WHERE user_id = ?1",
+                params![user_id],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        Ok((selected, images))
+    }
+
+    pub fn add_background(&self, image: &str) -> Result<Vec<String>, String> {
         let conn = self.pool.get().map_err(|e| e.to_string())?;
         conn.execute(
-            "INSERT INTO app_launcher_layouts (user_id, layout, updated_at) VALUES (?1, ?2, CURRENT_TIMESTAMP)
-             ON CONFLICT(user_id) DO UPDATE SET layout = excluded.layout, updated_at = CURRENT_TIMESTAMP",
-            params![user_id, layout],
+            "INSERT OR IGNORE INTO app_launcher_backgrounds (image) VALUES (?1)",
+            params![image],
+        )
+        .map_err(|e| e.to_string())?;
+        Self::load_background_images(&conn)
+    }
+
+    pub fn remove_background(&self, user_id: &str, image: &str) -> Result<(String, Vec<String>), String> {
+        let mut conn = self.pool.get().map_err(|e| e.to_string())?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        tx.execute(
+            "DELETE FROM app_launcher_backgrounds WHERE image = ?1",
+            params![image],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.execute(
+            "UPDATE app_launcher_layouts SET background_image = '', updated_at = CURRENT_TIMESTAMP WHERE background_image = ?1",
+            params![image],
+        )
+        .map_err(|e| e.to_string())?;
+        let images = Self::load_background_images(&tx)?;
+        let selected = tx
+            .query_row(
+                "SELECT background_image FROM app_launcher_layouts WHERE user_id = ?1",
+                params![user_id],
+                |row| row.get::<_, String>(0),
+            )
+            .unwrap_or_default();
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok((selected, images))
+    }
+
+    pub fn save_background(&self, user_id: &str, image: &str) -> Result<(), String> {
+        let conn = self.pool.get().map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO app_launcher_layouts (user_id, background_image, updated_at) VALUES (?1, ?2, CURRENT_TIMESTAMP)
+             ON CONFLICT(user_id) DO UPDATE SET background_image = excluded.background_image, updated_at = CURRENT_TIMESTAMP",
+            params![user_id, image],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    fn load_icons(conn: &rusqlite::Connection) -> Result<Vec<String>, String> {
+        let mut stmt = conn
+            .prepare("SELECT icon FROM app_launcher_icons ORDER BY id ASC")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    fn load_icon_overrides(conn: &rusqlite::Connection, user_id: &str) -> Result<HashMap<String, String>, String> {
+        let mut stmt = conn
+            .prepare("SELECT app_key, icon FROM app_launcher_icon_overrides WHERE user_id = ?1")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![user_id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+            .map_err(|e| e.to_string())?;
+        let mut overrides = HashMap::new();
+        for row in rows {
+            let (key, icon) = row.map_err(|e| e.to_string())?;
+            overrides.insert(key, icon);
+        }
+        Ok(overrides)
+    }
+
+    fn prune_stale_icon_overrides(
+        conn: &rusqlite::Connection,
+        user_id: &str,
+        icons: &[String],
+        overrides: &mut HashMap<String, String>,
+    ) -> Result<(), String> {
+        let stale: Vec<String> = overrides
+            .iter()
+            .filter(|(_, icon)| !icons.iter().any(|item| item == *icon))
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in stale {
+            overrides.remove(&key);
+            conn.execute(
+                "DELETE FROM app_launcher_icon_overrides WHERE user_id = ?1 AND app_key = ?2",
+                params![user_id, key],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    pub fn icon_exists(&self, icon: &str) -> Result<bool, String> {
+        let conn = self.pool.get().map_err(|e| e.to_string())?;
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM app_launcher_icons WHERE icon = ?1",
+                params![icon],
+                |row| row.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(count > 0)
+    }
+
+    pub fn get_icons(&self, user_id: &str) -> Result<(Vec<String>, HashMap<String, String>), String> {
+        let conn = self.pool.get().map_err(|e| e.to_string())?;
+        let icons = Self::load_icons(&conn)?;
+        let mut overrides = Self::load_icon_overrides(&conn, user_id)?;
+        Self::prune_stale_icon_overrides(&conn, user_id, &icons, &mut overrides)?;
+        Ok((icons, overrides))
+    }
+
+    pub fn add_icon(&self, icon: &str) -> Result<Vec<String>, String> {
+        let conn = self.pool.get().map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT OR IGNORE INTO app_launcher_icons (icon) VALUES (?1)",
+            params![icon],
+        )
+        .map_err(|e| e.to_string())?;
+        Self::load_icons(&conn)
+    }
+
+    pub fn remove_icon(&self, user_id: &str, icon: &str) -> Result<(Vec<String>, HashMap<String, String>), String> {
+        let mut conn = self.pool.get().map_err(|e| e.to_string())?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        tx.execute("DELETE FROM app_launcher_icons WHERE icon = ?1", params![icon])
+            .map_err(|e| e.to_string())?;
+        tx.execute(
+            "DELETE FROM app_launcher_icon_overrides WHERE icon = ?1",
+            params![icon],
+        )
+        .map_err(|e| e.to_string())?;
+        let icons = Self::load_icons(&tx)?;
+        let mut overrides = Self::load_icon_overrides(&tx, user_id)?;
+        Self::prune_stale_icon_overrides(&tx, user_id, &icons, &mut overrides)?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok((icons, overrides))
+    }
+
+    pub fn save_icon(&self, user_id: &str, app_key: &str, icon: &str) -> Result<(), String> {
+        let conn = self.pool.get().map_err(|e| e.to_string())?;
+        if icon.is_empty() {
+            conn.execute(
+                "DELETE FROM app_launcher_icon_overrides WHERE user_id = ?1 AND app_key = ?2",
+                params![user_id, app_key],
+            )
+            .map_err(|e| e.to_string())?;
+            return Ok(());
+        }
+        conn.execute(
+            "INSERT INTO app_launcher_icon_overrides (user_id, app_key, icon, updated_at) VALUES (?1, ?2, ?3, CURRENT_TIMESTAMP)
+             ON CONFLICT(user_id, app_key) DO UPDATE SET icon = excluded.icon, updated_at = CURRENT_TIMESTAMP",
+            params![user_id, app_key, icon],
         )
         .map_err(|e| e.to_string())?;
         Ok(())

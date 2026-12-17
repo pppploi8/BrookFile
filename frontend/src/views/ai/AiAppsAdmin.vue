@@ -4,7 +4,7 @@
       <span class="toolbar-title">{{ t('aiOpen.appAdmin') }}</span>
       <div class="toolbar-actions">
         <input ref="importInput" type="file" accept=".zip,application/zip" class="hidden-input" @change="importApps" />
-        <input ref="iconInput" type="file" accept=".svg,image/svg+xml" class="hidden-input" @change="uploadIcon" />
+        <input ref="iconInput" type="file" accept=".svg,.png,.jpg,.jpeg,.webp,.gif,image/svg+xml,image/png,image/jpeg,image/webp,image/gif" class="hidden-input" @change="uploadIcon" />
         <el-button :icon="Upload" @click="importInput?.click()">{{ t('aiOpen.importApps') }}</el-button>
         <el-button :icon="Download" @click="exportApps()">{{ t('aiOpen.exportApps') }}</el-button>
         <el-button :icon="FolderOpened" @click="openBackup">{{ t('aiOpen.backupAll') }}</el-button>
@@ -615,18 +615,42 @@ async function pickIcon(app: AiApp): Promise<void> {
   iconInput.value?.click()
 }
 
+function imageMimeOf(file: File): string | null {
+  const name = file.name.toLowerCase()
+  if (name.endsWith('.png') || file.type === 'image/png') return 'image/png'
+  if (name.endsWith('.jpg') || name.endsWith('.jpeg') || file.type === 'image/jpeg') return 'image/jpeg'
+  if (name.endsWith('.webp') || file.type === 'image/webp') return 'image/webp'
+  if (name.endsWith('.gif') || file.type === 'image/gif') return 'image/gif'
+  return null
+}
+
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result || ''))
+    reader.onerror = () => reject(reader.error)
+    reader.readAsDataURL(file)
+  })
+}
+
 async function uploadIcon(event: Event): Promise<void> {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
   const app = iconTarget.value
   if (!file || !app) return
-  if (!file.name.toLowerCase().endsWith('.svg') && file.type !== 'image/svg+xml') {
-    ElMessage.warning(t('aiOpen.iconOnlySvg'))
+  const isSvg = file.name.toLowerCase().endsWith('.svg') || file.type === 'image/svg+xml'
+  const imageMime = isSvg ? null : imageMimeOf(file)
+  if (!isSvg && !imageMime) {
+    ElMessage.warning(t('aiOpen.iconUnsupported'))
     input.value = ''
     return
   }
   try {
-    const result = await uploadAppIcon(app.id, await file.text())
+    const result = isSvg
+      ? await uploadAppIcon(app.id, { svg: await file.text() })
+      : await uploadAppIcon(app.id, {
+          image: `data:${imageMime};base64,${(await readFileAsDataUrl(file)).split(',')[1] || ''}`,
+        })
     app.iconUrl = result.iconUrl
     ElMessage.success(t('aiOpen.iconUploaded'))
     await Promise.all([loadAdmin(), listApps()])

@@ -130,7 +130,8 @@
       <div v-if="selectedFiles.length > 0" class="selection-bar">
         <span class="selection-count">{{ t('files.selectedCount', { count: selectedFiles.length }) }}</span>
         <div class="selection-actions">
-          <el-button type="primary" :icon="FolderRemove" @click="openMoveDialog">{{ t('files.move') }}</el-button>
+          <el-button type="primary" :icon="CopyDocument" @click="openTransferDialog('copy')">{{ t('files.copy') }}</el-button>
+          <el-button type="primary" :icon="FolderRemove" @click="openTransferDialog('move')">{{ t('files.move') }}</el-button>
           <el-button type="danger" :icon="Delete" @click="handleBatchDelete">{{ t('files.delete') }}</el-button>
         </div>
       </div>
@@ -139,7 +140,7 @@
 
     <el-dialog
       v-model="moveDialogVisible"
-      :title="t('files.moveFiles')"
+      :title="transferMode === 'copy' ? t('files.copyFiles') : t('files.moveFiles')"
       width="min(500px, calc(100vw - 32px))"
     >
       <div class="move-dialog-content">
@@ -177,7 +178,7 @@
         <el-button @click="moveDialogVisible = false">
           {{ t('common.cancel') }}
         </el-button>
-        <el-button type="primary" @click="confirmMove">
+        <el-button type="primary" @click="confirmTransfer">
           {{ t('common.confirm') }}
         </el-button>
       </template>
@@ -496,10 +497,10 @@ import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from '@/utils/message'
 import { ElMessageBox } from 'element-plus'
-import { Upload, FolderAdd, Search, Delete, Folder, Document, HomeFilled, Download, FolderRemove, Back, Loading, Share, Edit } from '@element-plus/icons-vue'
+import { Upload, FolderAdd, Search, Delete, Folder, Document, HomeFilled, Download, FolderRemove, Back, Loading, Share, Edit, CopyDocument } from '@element-plus/icons-vue'
 import { formatUtcTimestamp, formatUtcDatetimeString } from '@/utils/date'
 import { formatFileSize, formatDownloadSpeed } from '@/utils/format'
-import { browseFiles, createFolder, deleteFile, uploadStart, uploadChunk, uploadComplete, uploadCancel, fetchDownloadFolder, fetchDownloadFile, moveFiles, batchDeleteFiles, renameFile, isNotLoggedInError } from '@/api'
+import { browseFiles, createFolder, deleteFile, uploadStart, uploadChunk, uploadComplete, uploadCancel, fetchDownloadFolder, fetchDownloadFile, moveFiles, copyFiles, batchDeleteFiles, renameFile, isNotLoggedInError } from '@/api'
 import type { FileItem } from '@/api'
 import { getShareByPath, createShare, deleteShares, getSystemInfo, type ShareItem } from '@/api/system'
 import { useUserStore } from '@/stores/user'
@@ -587,6 +588,7 @@ const folderDownloadDialogVisible = ref(false)
 const folderDownloadTask = ref<FolderDownloadTask | null>(null)
 const selectedFiles = ref<FileItem[]>([])
 const moveDialogVisible = ref(false)
+const transferMode = ref<'move' | 'copy'>('move')
 const moveTargetPath = ref('')
 const moveBrowserPath = ref('')
 const moveBrowserFolders = ref<{ name: string; path: string }[]>([])
@@ -688,7 +690,8 @@ const loadMoveBrowserFolders = async () => {
   }
 }
 
-const openMoveDialog = () => {
+const openTransferDialog = (mode: 'move' | 'copy') => {
+  transferMode.value = mode
   moveTargetPath.value = ''
   moveBrowserPath.value = ''
   loadMoveBrowserFolders()
@@ -710,9 +713,10 @@ const moveBrowserGoParent = () => {
   moveTargetPath.value = moveBrowserPath.value
 }
 
-const confirmMove = async () => {
+const confirmTransfer = async () => {
+  const isCopy = transferMode.value === 'copy'
   if (moveTargetPath.value === currentPath.value) {
-    ElMessage.error({ __key: 'files.cannotMoveToSameFolder' })
+    ElMessage.error({ __key: isCopy ? 'files.cannotCopyToSameFolder' : 'files.cannotMoveToSameFolder' })
     return
   }
   
@@ -724,13 +728,37 @@ const confirmMove = async () => {
     const folderPath = currentPath.value ? `${currentPath.value}/${folderName}` : folderName
     if (moveTargetPath.value === folderPath || 
         (moveTargetPath.value && moveTargetPath.value.startsWith(folderPath + '/'))) {
-      ElMessage.error({ __key: 'files.cannotMoveFolderIntoItself' })
+      ElMessage.error({ __key: isCopy ? 'files.cannotCopyFolderIntoItself' : 'files.cannotMoveFolderIntoItself' })
       return
     }
   }
   
   const fileNames = selectedFiles.value.map(f => f.name)
   
+  if (isCopy) {
+    try {
+      const response = await copyFiles(fileNames, currentPath.value || undefined, moveTargetPath.value || undefined)
+      if (response.success) {
+        ElMessage.success({ __key: 'files.copySuccess' })
+        moveDialogVisible.value = false
+        selectedFiles.value = []
+        loadFiles()
+      } else if (response.fail_code === 'FILES_ALREADY_EXIST' && response.conflict_files) {
+        ElMessage.error({ __key: 'files.conflictFiles', __params: { files: response.conflict_files.join(', ') } })
+      } else if (response.fail_code === 'COPY_FAILED' && response.failed_files) {
+        ElMessage.error({ __key: 'files.copyPartial', __params: { failed: response.failed_files.length, total: fileNames.length } })
+        moveDialogVisible.value = false
+        selectedFiles.value = []
+        loadFiles()
+      } else {
+        ElMessage.error({ __key: response.fail_code ? `errors.${response.fail_code}` : 'files.copyFailed' })
+      }
+    } catch {
+      ElMessage.error({ __key: 'files.copyFailed' })
+    }
+    return
+  }
+
   try {
     const response = await moveFiles(fileNames, currentPath.value || undefined, moveTargetPath.value || undefined)
     

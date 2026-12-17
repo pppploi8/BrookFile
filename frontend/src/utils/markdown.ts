@@ -112,6 +112,13 @@ renderer.code = function ({ text, lang }: { text: string; lang?: string }) {
 
 marked.setOptions({ gfm: true, breaks: true, renderer })
 
+DOMPurify.addHook('afterSanitizeAttributes', (node) => {
+  if (node.tagName === 'A' && node.hasAttribute('href')) {
+    node.setAttribute('target', '_blank')
+    node.setAttribute('rel', 'noopener noreferrer')
+  }
+})
+
 export function renderMarkdown(text: string): string {
   if (!text) return ''
   return DOMPurify.sanitize(marked.parse(text) as string)

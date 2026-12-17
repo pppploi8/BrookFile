@@ -1036,10 +1036,45 @@ html.ink .drag-ghost .tile {
   border-radius: 16px !important;
 }
 
+html.ink .widget-shell {
+  border: 1px solid #000 !important;
+  border-radius: 16px !important;
+}
+html.ink .widget-shell--pc:hover,
+html.ink .widget-shell--pc.selected,
+html.ink .widget-shell.widget-dragging {
+  outline: 2px solid #000;
+  outline-offset: 2px;
+}
+html.ink .widget-drag-grip {
+  border: 1px solid #000 !important;
+  border-radius: 999px !important;
+  background: #fff !important;
+}
+html.ink .widget-drag-grip i { background: #000 !important; }
+html.ink .widget-drag-area:hover .widget-drag-grip,
+html.ink .widget-drag-area:active .widget-drag-grip,
+html.ink .widget-dragging .widget-drag-grip { background: #000 !important; }
+html.ink .widget-drag-area:hover .widget-drag-grip i,
+html.ink .widget-drag-area:active .widget-drag-grip i,
+html.ink .widget-dragging .widget-drag-grip i { background: #fff !important; }
+html.ink .widget-more,
+html.ink .widget-control {
+  border: 1px solid #000 !important;
+  border-radius: 999px !important;
+  background: #fff !important;
+  color: #000 !important;
+}
+html.ink .widget-remove:hover {
+  background: #000 !important;
+  color: #fff !important;
+}
+
 @media (max-width: 768px) {
   html.ink .launcher .tile,
   html.ink .folder-dialog .tile,
-  html.ink .drag-ghost .tile {
+  html.ink .drag-ghost .tile,
+  html.ink .widget-shell {
     border-radius: 14px !important;
   }
 }

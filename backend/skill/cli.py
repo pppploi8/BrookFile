@@ -429,14 +429,22 @@ def validate_app_icon(path):
         return "app.json 必须是对象"
     icon = manifest.get("icon")
     if not isinstance(icon, str) or not icon.strip():
-        return "app.json.icon 必填，需指向包内 SVG 图标"
+        return "app.json.icon 必填，需指向包内 SVG 或图片图标"
     icon = icon.strip()
     if icon.startswith("/") or ".." in icon or "\\" in icon or "\0" in icon:
         return "app.json.icon 必须是包内相对路径：%s" % icon
-    if not icon.lower().endswith(".svg"):
-        return "app.json.icon 必须是 SVG：%s" % icon
-    if not (root / icon).is_file():
+    lower = icon.lower()
+    if lower.endswith(".svg"):
+        max_bytes = 64 * 1024
+    elif lower.endswith((".png", ".jpg", ".jpeg", ".webp", ".gif")):
+        max_bytes = 512 * 1024
+    else:
+        return "app.json.icon 必须是 SVG 或 PNG/JPEG/WebP/GIF：%s" % icon
+    icon_path = root / icon
+    if not icon_path.is_file():
         return "图标文件不存在：%s" % icon
+    if icon_path.stat().st_size > max_bytes:
+        return "图标文件过大：%s" % icon
     return None
 
 

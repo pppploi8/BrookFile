@@ -1,7 +1,7 @@
 {
   "api": 1,
   "name": "离线下载",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "基于 aria2 的离线下载，支持 HTTP、FTP、BT、磁力链接和 .torrent 种子文件上传；可配置公共 Tracker、全局上传上限和 BT 做种分享率",
   "icon": "assets/downloads.svg",
   "form": "static",
@@ -15,6 +15,21 @@
     { "key": "aria2", "name": "Aria2 程序", "command": "aria2c", "required": true }
   ],
   "entry": { "script": "scripts/main.js", "method": "taskList" },
+  "widgets": [
+    {
+      "id": "progress",
+      "name": "下载进度",
+      "description": "查看离线下载任务进度与速度",
+      "entry": "widgets/progress.html",
+      "width": 3,
+      "height": 3,
+      "min_width": 2,
+      "min_height": 2,
+      "max_width": 4,
+      "max_height": 8,
+      "actions": ["taskList"]
+    }
+  ],
   "cli": [
     { "name": "taskList", "description": "查询 aria2 当前任务和进度。status 可筛选状态；query 搜索文件名或下载链接；offset/limit 分页（limit 最大 200）。任务状态以 aria2 为准，不保存历史记录。返回 items、total、hasMore。items 每项含 gid、status、phase、filename、progress、fileCount、selectedCount、selectionRequired、downloadSpeed、uploadSpeed、uploadLength、seeding、shareRatio、seedRatio、errorMessage；phase 为 metadata 表示种子解析中，selection 表示多文件任务等待选择；seeding 为 true 表示选中文件已下载完、正在做种（此时 status 仍是 active，做种结束后 aria2 才会删除未选中的文件），shareRatio 是当前分享率，seedRatio 是设置的目标分享率。", "input": "{\"status\":\"active\",\"query\":\"ubuntu\",\"offset\":0,\"limit\":50}" },
     { "name": "taskAdd", "description": "只添加任务，不启动任何下载。url/urls 二选一，支持 headers、proxy、限速、连接数、HTTP/FTP 账号、checksum 和 aria2 options。磁力链或 .torrent 会先解析文件列表，普通链接会保持暂停；必须再调用 taskStart 才会真正开始。返回 gid、kind（magnet/torrent/direct）、requiresStart、mayRequireSelection、warning。磁力链没有 tracker 且未配置公共 Tracker 时返回 warning。", "input": "{\"url\":\"https://example.com/a.zip\",\"filename\":\"a.zip\",\"headers\":{\"Referer\":\"https://example.com\",\"User-Agent\":\"Mozilla/5.0\"},\"proxy\":\"http://127.0.0.1:7890\",\"max_download_limit\":\"5M\",\"split\":8,\"max_connection_per_server\":8,\"http_user\":\"u\",\"http_password\":\"p\",\"ftp_user\":\"u\",\"ftp_password\":\"p\",\"checksum\":\"sha-256=abc\",\"options\":{\"max-tries\":\"3\"}}" },

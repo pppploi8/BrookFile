@@ -1,0 +1,640 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Quick note settings</title>
+<style>
+  :root {
+    --bg: #ffffff;
+    --field: #ffffff;
+    --text: #1f2937;
+    --muted: #6b7280;
+    --faint: #9ca3af;
+    --line: rgba(0, 0, 0, 0.1);
+    --hover: rgba(2, 132, 199, 0.07);
+    --accent: #0284c7;
+    --accent-soft: rgba(2, 132, 199, 0.12);
+    --danger: #dc2626;
+    --danger-soft: rgba(220, 38, 38, 0.1);
+  }
+  :root[data-theme="dark"] {
+    --bg: #1b2029;
+    --field: #151a22;
+    --text: #f3f4f6;
+    --muted: #9ca3af;
+    --faint: #6b7280;
+    --line: rgba(255, 255, 255, 0.12);
+    --hover: rgba(56, 189, 248, 0.12);
+    --accent: #38bdf8;
+    --accent-soft: rgba(56, 189, 248, 0.16);
+    --danger: #f87171;
+    --danger-soft: rgba(248, 113, 113, 0.14);
+  }
+  :root[data-theme="ink"] {
+    --bg: #ffffff;
+    --field: #ffffff;
+    --text: #000000;
+    --muted: #333333;
+    --faint: #666666;
+    --line: #000000;
+    --hover: #eeeeee;
+    --accent: #000000;
+    --accent-soft: #e6e6e6;
+    --danger: #000000;
+    --danger-soft: #f0f0f0;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    overflow: hidden;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .page {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    height: 100%;
+    gap: 8px;
+    padding: 8px 12px 10px;
+  }
+  .intro {
+    flex: 0 0 auto;
+    color: var(--muted);
+    font-size: 12px;
+    line-height: 1.45;
+  }
+  .current {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 9px;
+    border-radius: 8px;
+    background: var(--accent-soft);
+    font-size: 12px;
+  }
+  .current[hidden] { display: none; }
+  .current-label {
+    flex: 0 0 auto;
+    color: var(--muted);
+    font-size: 11px;
+  }
+  .current-name {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .link-btn {
+    flex: 0 0 auto;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--accent);
+    font: inherit;
+    font-size: 11px;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  .warn {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 9px;
+    border-radius: 8px;
+    background: var(--danger-soft);
+    color: var(--danger);
+    font-size: 11px;
+    line-height: 1.4;
+  }
+  .warn[hidden] { display: none; }
+  .warn .link-btn { color: inherit; text-decoration: underline; }
+  .search {
+    flex: 0 0 auto;
+  }
+  .search input {
+    width: 100%;
+    height: 32px;
+    padding: 0 10px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    outline: 0;
+    background: var(--field);
+    color: var(--text);
+    font: inherit;
+    font-size: 12px;
+  }
+  .search input::placeholder { color: var(--faint); }
+  .search input:focus { border-color: var(--accent); }
+  .error {
+    flex: 0 0 auto;
+    padding: 6px 9px;
+    border-radius: 8px;
+    background: var(--danger-soft);
+    color: var(--danger);
+    font-size: 11px;
+    line-height: 1.4;
+  }
+  .error[hidden] { display: none; }
+  .list-wrap {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-x: hidden;
+    overflow-y: auto;
+    padding-right: 2px;
+  }
+  .list-wrap::-webkit-scrollbar { width: 4px; }
+  .list-wrap::-webkit-scrollbar-thumb {
+    border-radius: 4px;
+    background: var(--line);
+  }
+  .group { margin-bottom: 10px; }
+  .group:last-child { margin-bottom: 0; }
+  .group-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 4px 2px 5px;
+    color: var(--muted);
+    font-size: 11px;
+    font-weight: 600;
+  }
+  .group-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .group-count {
+    flex: 0 0 auto;
+    color: var(--faint);
+    font-weight: 400;
+    font-variant-numeric: tabular-nums;
+  }
+  .note {
+    display: flex;
+    align-items: center;
+    width: 100%;
+    gap: 9px;
+    padding: 7px 8px;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    background: transparent;
+    color: inherit;
+    text-align: left;
+    font: inherit;
+    cursor: pointer;
+    transition: background 0.12s ease;
+  }
+  .note:hover { background: var(--hover); }
+  .note:disabled { cursor: default; opacity: 0.6; }
+  .note.active {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+  }
+  .check {
+    display: flex;
+    flex: 0 0 16px;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    border: 1.5px solid var(--line);
+    border-radius: 50%;
+    background: var(--field);
+    color: transparent;
+    font-size: 10px;
+    line-height: 1;
+  }
+  .note.active .check {
+    border-color: var(--accent);
+    background: var(--accent);
+    color: var(--bg);
+  }
+  .note-info {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    gap: 1px;
+    min-width: 0;
+  }
+  .note-title {
+    overflow: hidden;
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 1.35;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .note-path {
+    overflow: hidden;
+    color: var(--faint);
+    font-size: 10px;
+    line-height: 1.3;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .note-path[hidden] { display: none; }
+  .state {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    height: 100%;
+    min-height: 180px;
+    padding: 16px 8px;
+    color: var(--muted);
+    text-align: center;
+  }
+  .state[hidden] { display: none; }
+  .spinner {
+    width: 20px;
+    height: 20px;
+    border: 2px solid var(--line);
+    border-top-color: var(--accent);
+    border-radius: 50%;
+    animation: spin 0.8s linear infinite;
+  }
+  .spinner[hidden] { display: none; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .state-text {
+    font-size: 12px;
+    line-height: 1.5;
+    white-space: pre-line;
+  }
+  .state-btn {
+    padding: 5px 12px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--accent-soft);
+    color: var(--accent);
+    font: inherit;
+    font-size: 11px;
+    cursor: pointer;
+  }
+  .state-btn[hidden] { display: none; }
+</style>
+</head>
+<body>
+  <div class="page">
+    <div class="intro" id="intro"></div>
+    <div class="current" id="current" hidden>
+      <span class="current-label" id="currentLabel"></span>
+      <span class="current-name" id="currentName"></span>
+      <button class="link-btn" id="clearBtn" type="button"></button>
+    </div>
+    <div class="warn" id="warn" hidden>
+      <span id="warnText"></span>
+      <button class="link-btn" id="warnClearBtn" type="button"></button>
+    </div>
+    <div class="search">
+      <input id="searchInput" type="search" autocomplete="off" />
+    </div>
+    <div class="error" id="errorBar" hidden></div>
+    <div class="list-wrap" id="listWrap">
+      <div class="state" id="state">
+        <div class="spinner" id="spinner"></div>
+        <div class="state-text" id="stateText"></div>
+        <button class="state-btn" id="stateBtn" type="button" hidden></button>
+      </div>
+      <div id="groups"></div>
+    </div>
+  </div>
+  <script>
+    (function () {
+      'use strict';
+      var params = new URLSearchParams(location.search);
+      var lang = params.get('lang') === 'en' ? 'en' : 'zh';
+      var theme = params.get('theme');
+      if (theme !== 'dark' && theme !== 'ink') theme = 'light';
+      document.documentElement.lang = lang === 'en' ? 'en' : 'zh-CN';
+      document.documentElement.dataset.theme = theme;
+
+      var text = {
+        zh: {
+          intro: '选择一篇非加密笔记，点击底部「保存」后生效；首页会显示其内容并可直接输入速记。',
+          current: '已选择',
+          clear: '取消选择',
+          invalid: '当前选择的笔记不可用，请重新选择',
+          search: '搜索笔记或笔记本',
+          loading: '正在加载…',
+          loadFailed: '加载失败，点击重试',
+          retry: '重试',
+          empty: '没有可用的非加密笔记\n请先在云笔记中创建未加密的笔记',
+          noMatch: '没有匹配的笔记',
+          errEncrypted: '该笔记本已加密，不能用于快速记录',
+          errNotebookMissing: '笔记本不存在或已被删除',
+          errNoteMissing: '笔记不存在或已被删除',
+          errUnavailable: '云笔记暂不可用',
+          errFailed: '保存失败，请重试'
+        },
+        en: {
+          intro: 'Choose a non-encrypted note and press Save at the bottom to apply it. Its content will appear on the home screen for quick notes.',
+          current: 'Selected',
+          clear: 'Clear',
+          invalid: 'The selected note is unavailable. Choose another',
+          search: 'Search notes or notebooks',
+          loading: 'Loading…',
+          loadFailed: 'Failed to load. Tap to retry',
+          retry: 'Retry',
+          empty: 'No non-encrypted notes available\nCreate a non-encrypted note in Notes first',
+          noMatch: 'No matching notes',
+          errEncrypted: 'Encrypted notebooks cannot be used for quick notes',
+          errNotebookMissing: 'The notebook no longer exists',
+          errNoteMissing: 'The note no longer exists',
+          errUnavailable: 'Notes is unavailable',
+          errFailed: 'Save failed. Try again'
+        }
+      }[lang];
+
+      var introEl = document.getElementById('intro');
+      var currentEl = document.getElementById('current');
+      var currentLabelEl = document.getElementById('currentLabel');
+      var currentNameEl = document.getElementById('currentName');
+      var clearBtnEl = document.getElementById('clearBtn');
+      var warnEl = document.getElementById('warn');
+      var warnTextEl = document.getElementById('warnText');
+      var warnClearBtnEl = document.getElementById('warnClearBtn');
+      var searchInputEl = document.getElementById('searchInput');
+      var errorEl = document.getElementById('errorBar');
+      var stateEl = document.getElementById('state');
+      var spinnerEl = document.getElementById('spinner');
+      var stateTextEl = document.getElementById('stateText');
+      var stateBtnEl = document.getElementById('stateBtn');
+      var groupsEl = document.getElementById('groups');
+
+      introEl.textContent = text.intro;
+      currentLabelEl.textContent = text.current;
+      clearBtnEl.textContent = text.clear;
+      warnTextEl.textContent = text.invalid;
+      warnClearBtnEl.textContent = text.clear;
+      searchInputEl.placeholder = text.search;
+
+      var notebooks = [];
+      var saved = null;
+      var draft = null;
+      var selectionValid = true;
+      var loading = true;
+      var loadError = false;
+      var busy = false;
+
+      function notifyParent(type, payload) {
+        if (window.parent && window.parent !== window) {
+          window.parent.postMessage(Object.assign({ type: type }, payload || {}), location.origin);
+        }
+      }
+
+      function failMessage(code) {
+        if (code === 'NOTEBOOK_ENCRYPTED') return text.errEncrypted;
+        if (code === 'NOTEBOOK_NOT_FOUND') return text.errNotebookMissing;
+        if (code === 'NOTE_NOT_FOUND') return text.errNoteMissing;
+        if (code === 'NOT_LOGGED_IN' || code === 'APP_NOT_AVAILABLE') return text.errUnavailable;
+        return text.errFailed;
+      }
+
+      function showError(message) {
+        if (!message) {
+          errorEl.hidden = true;
+          errorEl.textContent = '';
+          return;
+        }
+        errorEl.textContent = message;
+        errorEl.hidden = false;
+      }
+
+      function sameSelection(a, b) {
+        if (!a && !b) return true;
+        if (!a || !b) return false;
+        return a.notebookId === b.notebookId && a.path === b.path;
+      }
+
+      function isSelected(notebookId, path) {
+        return !!(draft && draft.notebookId === notebookId && draft.path === path);
+      }
+
+      function selectedLabel() {
+        if (!draft) return '';
+        for (var i = 0; i < notebooks.length; i += 1) {
+          var nb = notebooks[i];
+          for (var j = 0; j < nb.notes.length; j += 1) {
+            if (nb.id === draft.notebookId && nb.notes[j].path === draft.path) {
+              return nb.name + ' / ' + nb.notes[j].title;
+            }
+          }
+        }
+        return draft.path;
+      }
+
+      function renderList(query) {
+        groupsEl.innerHTML = '';
+        var lower = query.toLowerCase();
+        var visibleCount = 0;
+        for (var i = 0; i < notebooks.length; i += 1) {
+          var nb = notebooks[i];
+          var notes = [];
+          for (var j = 0; j < nb.notes.length; j += 1) {
+            var item = nb.notes[j];
+            if (lower && (nb.name + ' ' + item.title + ' ' + item.path + ' ' + (item.folder || '')).toLowerCase().indexOf(lower) === -1) continue;
+            notes.push(item);
+          }
+          if (!notes.length) continue;
+          visibleCount += notes.length;
+          var groupEl = document.createElement('div');
+          groupEl.className = 'group';
+          var headEl = document.createElement('div');
+          headEl.className = 'group-head';
+          var nameEl = document.createElement('span');
+          nameEl.className = 'group-name';
+          nameEl.textContent = nb.name;
+          var countEl = document.createElement('span');
+          countEl.className = 'group-count';
+          countEl.textContent = String(notes.length);
+          headEl.appendChild(nameEl);
+          headEl.appendChild(countEl);
+          groupEl.appendChild(headEl);
+          for (var k = 0; k < notes.length; k += 1) {
+            (function (notebook, note) {
+              var active = isSelected(notebook.id, note.path);
+              var button = document.createElement('button');
+              button.type = 'button';
+              button.className = 'note' + (active ? ' active' : '');
+              button.disabled = busy;
+              button.setAttribute('aria-pressed', active ? 'true' : 'false');
+              var checkEl = document.createElement('span');
+              checkEl.className = 'check';
+              checkEl.setAttribute('aria-hidden', 'true');
+              checkEl.textContent = active ? '✓' : '';
+              var infoEl = document.createElement('span');
+              infoEl.className = 'note-info';
+              var titleEl = document.createElement('span');
+              titleEl.className = 'note-title';
+              titleEl.textContent = note.title;
+              var pathEl = document.createElement('span');
+              pathEl.className = 'note-path';
+              pathEl.textContent = note.folder || '';
+              pathEl.hidden = !note.folder;
+              infoEl.appendChild(titleEl);
+              infoEl.appendChild(pathEl);
+              button.appendChild(checkEl);
+              button.appendChild(infoEl);
+              button.addEventListener('click', function () { selectDraft(notebook, note); });
+              groupEl.appendChild(button);
+            })(nb, notes[k]);
+          }
+          groupsEl.appendChild(groupEl);
+        }
+        return visibleCount;
+      }
+
+      function render() {
+        if (loading) {
+          stateEl.hidden = false;
+          spinnerEl.hidden = false;
+          stateTextEl.textContent = text.loading;
+          stateBtnEl.hidden = true;
+          groupsEl.innerHTML = '';
+        } else if (loadError) {
+          stateEl.hidden = false;
+          spinnerEl.hidden = true;
+          stateTextEl.textContent = text.loadFailed;
+          stateBtnEl.textContent = text.retry;
+          stateBtnEl.hidden = false;
+          groupsEl.innerHTML = '';
+        } else {
+          var query = searchInputEl.value.trim();
+          var count = renderList(query);
+          if (!count) {
+            stateEl.hidden = false;
+            spinnerEl.hidden = true;
+            stateTextEl.textContent = query ? text.noMatch : text.empty;
+            stateBtnEl.hidden = true;
+          } else {
+            stateEl.hidden = true;
+          }
+        }
+
+        var showCurrent = !loading && !loadError && !!draft && selectionValid;
+        currentEl.hidden = !showCurrent;
+        if (showCurrent) currentNameEl.textContent = selectedLabel();
+        warnEl.hidden = !(!loading && !loadError && !selectionValid && !!saved);
+      }
+
+      function load() {
+        loading = true;
+        loadError = false;
+        showError('');
+        render();
+        var bridge = window.bf;
+        if (!bridge || typeof bridge.call !== 'function') {
+          loading = false;
+          loadError = true;
+          render();
+          return;
+        }
+        bridge.call('quickNoteOptions', {}).then(function (result) {
+          var list = result && Array.isArray(result.notebooks) ? result.notebooks : [];
+          notebooks = list.filter(function (nb) {
+            return nb && Array.isArray(nb.notes) && nb.notes.length > 0;
+          }).map(function (nb) {
+            return { id: nb.id, name: nb.name || nb.id, notes: nb.notes };
+          });
+          saved = result && result.selected && result.selected.notebook_id ? {
+            notebookId: result.selected.notebook_id,
+            path: result.selected.note_path
+          } : null;
+          selectionValid = !saved || !!(result && result.selection_valid);
+          draft = saved && selectionValid ? { notebookId: saved.notebookId, path: saved.path } : null;
+          loading = false;
+          loadError = false;
+          render();
+          notifyParent('bf-widget-settings-ready');
+        }).catch(function (error) {
+          loading = false;
+          loadError = true;
+          if (error && error.fail_code === 'NOT_LOGGED_IN') showError(text.errUnavailable);
+          render();
+        });
+      }
+
+      function selectDraft(notebook, note) {
+        if (busy) return;
+        showError('');
+        draft = { notebookId: notebook.id, path: note.path };
+        selectionValid = true;
+        render();
+      }
+
+      function clearDraft() {
+        if (busy) return;
+        showError('');
+        draft = null;
+        selectionValid = true;
+        render();
+      }
+
+      function saveDraft() {
+        if (busy || loading || loadError) return;
+        if (sameSelection(draft, saved) && selectionValid) {
+          notifyParent('bf-widget-settings-saved', { ok: true });
+          return;
+        }
+        if (!draft && !saved) {
+          notifyParent('bf-widget-settings-saved', { ok: true });
+          return;
+        }
+        var target = draft ? { notebookId: draft.notebookId, path: draft.path } : null;
+        busy = true;
+        showError('');
+        render();
+        var call = target
+          ? window.bf.call('quickNoteSelect', { notebookId: target.notebookId, path: target.path })
+          : window.bf.call('quickNoteClear', {});
+        call.then(function (result) {
+          busy = false;
+          if (target) {
+            saved = {
+              notebookId: (result && result.notebook_id) || target.notebookId,
+              path: (result && result.note_path) || target.path
+            };
+            draft = { notebookId: saved.notebookId, path: saved.path };
+          } else {
+            saved = null;
+            draft = null;
+          }
+          selectionValid = true;
+          render();
+          notifyParent('bf-widget-settings-saved', { ok: true });
+        }).catch(function (error) {
+          busy = false;
+          render();
+          showError(failMessage(error && error.fail_code));
+          notifyParent('bf-widget-settings-saved', { ok: false });
+        });
+      }
+
+      clearBtnEl.addEventListener('click', clearDraft);
+      warnClearBtnEl.addEventListener('click', clearDraft);
+      stateBtnEl.addEventListener('click', function () {
+        if (!loading && loadError) load();
+      });
+      searchInputEl.addEventListener('input', render);
+      window.addEventListener('message', function (event) {
+        if (event.origin !== location.origin) return;
+        if (event.data && event.data.type === 'bf-widget-settings-save') saveDraft();
+      });
+      load();
+    })();
+  </script>
+</body>
+</html>

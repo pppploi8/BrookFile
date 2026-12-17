@@ -10,7 +10,7 @@ use actix_web::{web, HttpRequest, HttpResponse};
 use base64::Engine;
 use futures_util::StreamExt;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::SeekFrom;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -196,6 +196,37 @@ fn upload_target(
     })
 }
 
+fn prepare_app_call(
+    state: &AppState,
+    app_id: &str,
+    user_id: &str,
+    method: &str,
+) -> Result<(registry::AppRecord, HashMap<String, PathBuf>), String> {
+    if method.is_empty()
+        || !method.chars().next().map(|c| c.is_ascii_alphabetic()).unwrap_or(false)
+        || !method.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        return Err("APP_METHOD_INVALID".to_string());
+    }
+    let record = registry::load(app_id).ok_or_else(|| "APP_NOT_FOUND".to_string())?;
+    if !state.apps.is_active(app_id) {
+        return Err("APP_NOT_AVAILABLE".to_string());
+    }
+    let mut dirs = state.apps.bindings_for(user_id, app_id);
+    dirs.retain(|key, _| record.manifest.dirs.iter().any(|d| &d.key == key));
+    let missing: Vec<String> = record
+        .manifest
+        .dirs
+        .iter()
+        .filter(|d| d.required && !dirs.contains_key(&d.key))
+        .map(|d| d.key.clone())
+        .collect();
+    if !missing.is_empty() {
+        return Err("APP_NO_DATA_DIR".to_string());
+    }
+    Ok((record, dirs))
+}
+
 /// `POST /api/apps/{appId}/{method}`：执行应用入口脚本里的方法。
 pub async fn app_method(
     req: HttpRequest,
@@ -208,31 +239,10 @@ pub async fn app_method(
         Ok(id) => id,
         Err(resp) => return resp,
     };
-    if method.is_empty()
-        || !method.chars().next().map(|c| c.is_ascii_alphabetic()).unwrap_or(false)
-        || !method.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-    {
-        return fail_response("APP_METHOD_INVALID");
-    }
-    let record = match registry::load(&app_id) {
-        Some(r) => r,
-        None => return fail_response("APP_NOT_FOUND"),
+    let (record, dirs) = match prepare_app_call(&state, &app_id, &user_id, &method) {
+        Ok(value) => value,
+        Err(code) => return fail_response(&code),
     };
-    if !state.apps.is_active(&app_id) {
-        return fail_response("APP_NOT_AVAILABLE");
-    }
-    let mut dirs = state.apps.bindings_for(&user_id, &app_id);
-    dirs.retain(|key, _| record.manifest.dirs.iter().any(|d| &d.key == key));
-    let missing: Vec<String> = record
-        .manifest
-        .dirs
-        .iter()
-        .filter(|d| d.required && !dirs.contains_key(&d.key))
-        .map(|d| d.key.clone())
-        .collect();
-    if !missing.is_empty() {
-        return fail_response("APP_NO_DATA_DIR");
-    }
     let payload = parse_body(&body);
     let range = req
         .headers()
@@ -561,6 +571,73 @@ pub async fn app_site_file(
         return HttpResponse::Unauthorized().finish();
     }
     serve_site(&req, &state, &app_id, &tail)
+}
+
+fn serve_widget_page(
+    req: &HttpRequest,
+    state: &web::Data<AppState>,
+    app_id: String,
+    widget_id: String,
+    settings: bool,
+) -> HttpResponse {
+    if session_user(req, state).is_none() {
+        return HttpResponse::Unauthorized().finish();
+    }
+    let record = match registry::load(&app_id) {
+        Some(r) => r,
+        None => return HttpResponse::NotFound().finish(),
+    };
+    if !state.apps.is_active(&record.app_id) {
+        return HttpResponse::NotFound().finish();
+    }
+    let widget = match record.manifest.widgets.iter().find(|item| item.id == widget_id) {
+        Some(widget) => widget,
+        None => return HttpResponse::NotFound().finish(),
+    };
+    let path = if settings { &widget.settings } else { &widget.entry };
+    if path.is_empty() {
+        return HttpResponse::NotFound().finish();
+    }
+    let html = match record.package.read_text(path) {
+        Ok(html) => html,
+        Err(_) => return HttpResponse::NotFound().finish(),
+    };
+    let tunnels: Vec<(String, String)> = record
+        .manifest
+        .tunnels
+        .iter()
+        .map(|t| (t.name.clone(), t.r#type.clone()))
+        .collect();
+    let injected = pages::inject_widget_sdk(
+        &html,
+        &record.app_id,
+        &record.manifest.name,
+        &record.effective_version(),
+        record.revision(),
+        &tunnels,
+    );
+    HttpResponse::Ok()
+        .content_type("text/html; charset=utf-8")
+        .insert_header(("Cache-Control", "no-store"))
+        .body(injected)
+}
+
+pub async fn app_widget(
+    req: HttpRequest,
+    state: web::Data<AppState>,
+    path: web::Path<(String, String)>,
+) -> HttpResponse {
+    let (app_id, widget_id) = path.into_inner();
+    serve_widget_page(&req, &state, app_id, widget_id, false)
+}
+
+pub async fn app_widget_settings(
+    req: HttpRequest,
+    state: web::Data<AppState>,
+    path: web::Path<(String, String)>,
+) -> HttpResponse {
+    let (app_id, widget_id) = path.into_inner();
+    serve_widget_page(&req, &state, app_id, widget_id, true)
 }
 
 pub async fn appkit(path: web::Path<(String, String)>) -> HttpResponse {
@@ -1565,6 +1642,170 @@ pub async fn app_channel_ws(
     run_ws(req, payload, state, app_id, channel, false).await
 }
 
+fn valid_app_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && !value.starts_with('-')
+        && !value.ends_with('-')
+        && value
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+async fn execute_widget_method(
+    state: &AppState,
+    app_id: &str,
+    user_id: &str,
+    method: &str,
+    payload: Value,
+) -> Value {
+    let (record, dirs) = match prepare_app_call(state, app_id, user_id, method) {
+        Ok(value) => value,
+        Err(code) => return json!({ "success": false, "fail_code": code }),
+    };
+    let response = execute_app_method(
+        state,
+        app_id,
+        user_id,
+        method,
+        &record,
+        dirs,
+        payload,
+        false,
+        None,
+    )
+    .await;
+    if response.headers().contains_key("X-BF-File") {
+        return json!({ "success": false, "fail_code": "APP_FILE_RESPONSE" });
+    }
+    match actix_web::body::to_bytes(response.into_body()).await {
+        Ok(bytes) => serde_json::from_slice::<Value>(&bytes)
+            .unwrap_or_else(|_| json!({ "success": false, "fail_code": "INTERNAL_ERROR" })),
+        Err(_) => json!({ "success": false, "fail_code": "INTERNAL_ERROR" }),
+    }
+}
+
+pub async fn widget_bridge_ws(
+    req: HttpRequest,
+    payload: web::Payload,
+    state: web::Data<AppState>,
+) -> Result<HttpResponse, actix_web::Error> {
+    let user_id = match session_user(&req, &state) {
+        Some(id) => id,
+        None => return Ok(HttpResponse::Unauthorized().finish()),
+    };
+    let (response, mut session, stream) = actix_ws::handle(&req, payload)?;
+    let mut stream = stream.max_frame_size(1024 * 1024);
+    let peer_id = uuid::Uuid::new_v4().to_string();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
+    let state_clone = state.clone();
+
+    actix_web::rt::spawn(async move {
+        let mut subscribed: HashSet<String> = HashSet::new();
+        let mut heartbeat = tokio::time::interval(Duration::from_secs(25));
+        heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        heartbeat.tick().await;
+
+        loop {
+            tokio::select! {
+                frame = rx.recv() => {
+                    match frame {
+                        Some(frame) => {
+                            if session.text(frame.to_string()).await.is_err() {
+                                break;
+                            }
+                        }
+                        None => break,
+                    }
+                }
+                message = stream.next() => {
+                    let message = match message {
+                        Some(Ok(message)) => message,
+                        _ => break,
+                    };
+                    match message {
+                        actix_ws::Message::Text(text) => {
+                            let frame: Value = match serde_json::from_str(&text) {
+                                Ok(value) => value,
+                                Err(_) => continue,
+                            };
+                            let kind = frame.get("t").and_then(Value::as_str).unwrap_or("");
+                            match kind {
+                                "call" => {
+                                    let id = frame.get("id").cloned().unwrap_or(Value::Null);
+                                    let app_id = frame.get("app").and_then(Value::as_str).unwrap_or("").to_string();
+                                    let method = frame.get("method").and_then(Value::as_str).unwrap_or("").to_string();
+                                    let params = frame.get("params").cloned().unwrap_or_else(|| json!({}));
+                                    if !valid_app_id(&app_id) || method.is_empty() {
+                                        let _ = tx.send(json!({
+                                            "t": "result",
+                                            "id": id,
+                                            "success": false,
+                                            "fail_code": "APP_METHOD_INVALID"
+                                        }));
+                                        continue;
+                                    }
+                                    let call_state = state_clone.clone();
+                                    let call_user = user_id.clone();
+                                    let call_tx = tx.clone();
+                                    actix_web::rt::spawn(async move {
+                                        let result = execute_widget_method(&call_state, &app_id, &call_user, &method, params).await;
+                                        let mut out = serde_json::Map::new();
+                                        out.insert("t".to_string(), json!("result"));
+                                        out.insert("id".to_string(), id);
+                                        if let Value::Object(map) = result {
+                                            for (key, value) in map {
+                                                out.insert(key, value);
+                                            }
+                                        }
+                                        let _ = call_tx.send(Value::Object(out));
+                                    });
+                                }
+                                "subscribe" => {
+                                    let app_id = frame.get("app").and_then(Value::as_str).unwrap_or("").to_string();
+                                    if valid_app_id(&app_id)
+                                        && registry::load(&app_id).is_some()
+                                        && state_clone.apps.is_active(&app_id)
+                                        && subscribed.insert(app_id.clone())
+                                    {
+                                        state_clone.apps.rooms.add_push_bridge(&app_id, &user_id, &peer_id, tx.clone());
+                                    }
+                                }
+                                "unsubscribe" => {
+                                    let app_id = frame.get("app").and_then(Value::as_str).unwrap_or("").to_string();
+                                    if subscribed.remove(&app_id) {
+                                        state_clone.apps.rooms.remove_push_bridge(&app_id, &user_id, &peer_id);
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        actix_ws::Message::Ping(bytes) => {
+                            if session.pong(&bytes).await.is_err() {
+                                break;
+                            }
+                        }
+                        actix_ws::Message::Close(_) => break,
+                        _ => {}
+                    }
+                }
+                _ = heartbeat.tick() => {
+                    if session.ping(b"").await.is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+
+        for app_id in subscribed {
+            state_clone.apps.rooms.remove_push_bridge(&app_id, &user_id, &peer_id);
+        }
+        let _ = session.close(None).await;
+    });
+
+    Ok(response)
+}
+
 pub async fn dev_push_ws(
     req: HttpRequest,
     payload: web::Payload,
@@ -2131,12 +2372,15 @@ pub fn register(cfg: &mut web::ServiceConfig) {
     cfg.route("/_appkit/{version}/{file}", web::get().to(appkit))
         .route("/api/apps/{app_id}/site", web::get().to(app_site_root))
         .route("/api/apps/{app_id}/site/{tail:.*}", web::get().to(app_site_file))
+        .route("/api/apps/{app_id}/widget/{widget_id}/settings", web::get().to(app_widget_settings))
+        .route("/api/apps/{app_id}/widget/{widget_id}", web::get().to(app_widget))
         .route("/api/apps/{app_id}/upload", web::post().to(app_upload))
         .route("/api/apps/{app_id}/media/{method}", web::get().to(app_media))
         .route("/api/apps/{app_id}/ws", web::get().to(app_push_ws))
         .route("/api/apps/{app_id}/ws/{channel}", web::get().to(app_channel_ws))
         .route("/api/apps/{app_id}/tunnel/{name}", web::route().to(tunnel_entry))
         .route("/api/apps/{app_id}/tunnel/{name}/{tail:.*}", web::route().to(tunnel_http))
+        .route("/api/widgets/ws", web::get().to(widget_bridge_ws))
         .route("/api/skill/tunnel", web::get().to(skill_tunnel_ws))
         .route("/api/apps/{app_id}/{method}", web::post().to(app_method))
         .route("/api/dev-apps/{app_id}/site", web::get().to(dev_site_root))

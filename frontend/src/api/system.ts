@@ -470,6 +470,14 @@ export async function moveFiles(files: string[], currentPath?: string, targetPat
   return request({ method: 'POST', url: '/file/move', data, skipErrorMessage: true })
 }
 
+export async function copyFiles(files: string[], currentPath?: string, targetPath?: string): Promise<MoveResponse> {
+  const data: MoveRequest = { files, target_path: targetPath || '' }
+  if (currentPath) {
+    data.current_path = currentPath
+  }
+  return request({ method: 'POST', url: '/file/copy', data, skipErrorMessage: true })
+}
+
 export interface BatchDeleteRequest {
   files: string[]
   current_path?: string
@@ -1008,6 +1016,7 @@ export interface UpdateChangelogEntry {
   version: string
   date?: string | null
   changes: string[]
+  changes_en?: string[]
 }
 
 export interface UpdateCheckResponse extends ApiResponse {

@@ -2,7 +2,7 @@ use r2d2_sqlite::SqliteConnectionManager;
 
 pub type Pool = r2d2::Pool<SqliteConnectionManager>;
 
-const SCHEMA_VERSION: i32 = 15;
+const SCHEMA_VERSION: i32 = 19;
 
 pub struct Database {
     pub pool: Pool,
@@ -37,6 +37,7 @@ impl Database {
         }
 
         Self::init_app_dev_tables(&conn)?;
+        Self::create_launcher_icons_tables(&conn)?;
 
         Ok(())
     }
@@ -411,6 +412,18 @@ impl Database {
             Self::create_launcher_layout_table(conn)?;
         }
 
+        if from < 16 {
+            Self::upgrade_launcher_layouts_v16(conn)?;
+        }
+
+        if from < 17 {
+            Self::upgrade_launcher_background_v17(conn)?;
+        }
+
+        if from < 19 {
+            Self::upgrade_launcher_background_shared_v19(conn)?;
+        }
+
         Ok(())
     }
 
@@ -419,11 +432,163 @@ impl Database {
         conn.execute(
             "CREATE TABLE IF NOT EXISTS app_launcher_layouts (
                 user_id TEXT PRIMARY KEY REFERENCES users(id),
-                layout TEXT NOT NULL,
+                pc_layout TEXT NOT NULL DEFAULT '',
+                mobile_layout TEXT NOT NULL DEFAULT '',
+                background_image TEXT NOT NULL DEFAULT '',
                 updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )",
             [],
         )?;
+        Ok(())
+    }
+
+    /// 16：首页布局拆分为 PC 与移动端两套存储，旧布局复制到两端。
+    fn upgrade_launcher_layouts_v16(conn: &r2d2::PooledConnection<SqliteConnectionManager>) -> Result<(), Box<dyn std::error::Error>> {
+        let mut stmt = conn.prepare("PRAGMA table_info(app_launcher_layouts)")?;
+        let columns = stmt
+            .query_map([], |row| row.get::<_, String>(1))?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(stmt);
+
+        if columns.is_empty() {
+            Self::create_launcher_layout_table(conn)?;
+            return Ok(());
+        }
+
+        if !columns.iter().any(|name| name == "layout") {
+            return Ok(());
+        }
+
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch(
+            "DROP TABLE IF EXISTS app_launcher_layouts_old;
+             ALTER TABLE app_launcher_layouts RENAME TO app_launcher_layouts_old;
+             CREATE TABLE app_launcher_layouts (
+                 user_id TEXT PRIMARY KEY REFERENCES users(id),
+                 pc_layout TEXT NOT NULL DEFAULT '',
+                 mobile_layout TEXT NOT NULL DEFAULT '',
+                 updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+             );
+             INSERT INTO app_launcher_layouts (user_id, pc_layout, mobile_layout, updated_at)
+             SELECT user_id, layout, layout, updated_at FROM app_launcher_layouts_old;
+             DROP TABLE app_launcher_layouts_old;",
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// 17：用户自定义桌面背景（按用户存 data URL）。
+    fn upgrade_launcher_background_v17(conn: &r2d2::PooledConnection<SqliteConnectionManager>) -> Result<(), Box<dyn std::error::Error>> {
+        let mut stmt = conn.prepare("PRAGMA table_info(app_launcher_layouts)")?;
+        let columns = stmt
+            .query_map([], |row| row.get::<_, String>(1))?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(stmt);
+
+        if columns.is_empty() {
+            Self::create_launcher_layout_table(conn)?;
+            return Ok(());
+        }
+
+        if columns.iter().any(|name| name == "background_image") {
+            return Ok(());
+        }
+
+        conn.execute(
+            "ALTER TABLE app_launcher_layouts ADD COLUMN background_image TEXT NOT NULL DEFAULT ''",
+            [],
+        )?;
+        Ok(())
+    }
+
+    /// 19：桌面背景和图标改为全用户共享图片库，用户仅保存当前选中的背景与图标。
+    fn create_launcher_icons_tables(conn: &r2d2::PooledConnection<SqliteConnectionManager>) -> Result<(), Box<dyn std::error::Error>> {
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS app_launcher_icons (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                icon TEXT NOT NULL UNIQUE,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )",
+            [],
+        )?;
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS app_launcher_icon_overrides (
+                user_id TEXT NOT NULL REFERENCES users(id),
+                app_key TEXT NOT NULL,
+                icon TEXT NOT NULL,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (user_id, app_key)
+            )",
+            [],
+        )?;
+        Ok(())
+    }
+
+    fn create_launcher_backgrounds_table(conn: &r2d2::PooledConnection<SqliteConnectionManager>) -> Result<(), Box<dyn std::error::Error>> {
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS app_launcher_backgrounds (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                image TEXT NOT NULL UNIQUE,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )",
+            [],
+        )?;
+        Ok(())
+    }
+
+    fn upgrade_launcher_background_shared_v19(conn: &r2d2::PooledConnection<SqliteConnectionManager>) -> Result<(), Box<dyn std::error::Error>> {
+        Self::create_launcher_backgrounds_table(conn)?;
+        Self::create_launcher_icons_tables(conn)?;
+
+        let mut stmt = conn.prepare("PRAGMA table_info(app_launcher_layouts)")?;
+        let columns = stmt
+            .query_map([], |row| row.get::<_, String>(1))?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(stmt);
+
+        if columns.is_empty() {
+            Self::create_launcher_layout_table(conn)?;
+            return Ok(());
+        }
+
+        let has_gallery = columns.iter().any(|name| name == "background_images");
+        let rows = if has_gallery {
+            let mut stmt = conn.prepare("SELECT background_image, background_images FROM app_launcher_layouts")?;
+            let mapped = stmt.query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
+            mapped.collect::<Result<Vec<_>, _>>()?
+        } else {
+            let mut stmt = conn.prepare("SELECT background_image FROM app_launcher_layouts")?;
+            let mapped = stmt.query_map([], |row| row.get::<_, String>(0))?;
+            mapped
+                .collect::<Result<Vec<_>, _>>()?
+                .into_iter()
+                .map(|image| (image, String::new()))
+                .collect()
+        };
+
+        for (selected, raw) in rows {
+            if !selected.is_empty() {
+                conn.execute(
+                    "INSERT OR IGNORE INTO app_launcher_backgrounds (image) VALUES (?1)",
+                    rusqlite::params![selected],
+                )?;
+            }
+            if has_gallery {
+                let images: Vec<String> = serde_json::from_str(&raw).unwrap_or_default();
+                for image in images {
+                    conn.execute(
+                        "INSERT OR IGNORE INTO app_launcher_backgrounds (image) VALUES (?1)",
+                        rusqlite::params![image],
+                    )?;
+                }
+            }
+        }
+
+        if has_gallery {
+            conn.execute("ALTER TABLE app_launcher_layouts DROP COLUMN background_images", [])?;
+        }
         Ok(())
     }
 
@@ -776,11 +941,15 @@ impl Database {
         conn.execute(
             "CREATE TABLE IF NOT EXISTS app_launcher_layouts (
                 user_id TEXT PRIMARY KEY REFERENCES users(id),
-                layout TEXT NOT NULL,
+                pc_layout TEXT NOT NULL DEFAULT '',
+                mobile_layout TEXT NOT NULL DEFAULT '',
+                background_image TEXT NOT NULL DEFAULT '',
                 updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )",
             [],
         )?;
+        Self::create_launcher_backgrounds_table(conn)?;
+        Self::create_launcher_icons_tables(conn)?;
 
         conn.execute(
             "CREATE TABLE IF NOT EXISTS app_logs (

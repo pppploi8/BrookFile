@@ -98,7 +98,7 @@ python3 cli.py app logs <app_id> --user <用户ID>   # 管理员
 
 开发界面前先确定 `render`：默认使用 `embedded`（局部页面）；只有用户明确要求全屏时才使用 `full`（全屏），不得自行把常规应用做成全屏。`render` 省略时按 `embedded` 处理。
 
-`app.json.icon` 必填：必须是包内单色线性 SVG 的相对路径，且图标文件真实存在；提交和更新前 CLI 会先校验，缺失或格式不符会直接拒绝上传。
+`app.json.icon` 必填：必须是包内相对路径且图标文件真实存在，支持单色线性 SVG（≤64 KB）或 PNG/JPEG/WebP/GIF 图片（≤512 KB）；提交和更新前 CLI 会先校验，缺失或格式不符会直接拒绝上传。
 
 调试应用时，提交后不会自动启动；必须由 Agent 用 `app dev bind` 为 `app.json.dirs` 中每个 key 指定 AI 授权目录内的路径，再执行 `app dev start`。后端没有默认调试目录。
 
@@ -128,6 +128,7 @@ python3 cli.py app call schedule eventSave --body '{"title":"产品评审","star
 python3 cli.py app call schedule eventSave --body '{"title":"全天提醒","start":"2026-12-08","all_day":true,"duration":1440,"repeat":"none","reminder":0,"reminder_day":-1,"reminder_time":"09:00"}'
 python3 cli.py app call schedule eventSave --body '{"id":"evt_xxx","title":"产品评审（改期）"}'
 python3 cli.py app call schedule eventDelete --body '{"id":"evt_xxx"}'
+python3 cli.py app call schedule eventSetCompleted --body '{"id":"evt_xxx","occurrence_id":"2026-12-08|14:00","completed":true}'
 ```
 
 `eventSave` 的入参规则：
@@ -145,7 +146,8 @@ python3 cli.py app call schedule eventDelete --body '{"id":"evt_xxx"}'
 - `location`、`description`：可选，分别最长 200 / 1000 字。
 - 返回：只返回 `id`；需要完整字段时再调用 `eventGet`。
 
-`eventList`：`start` / `end` 为 `YYYY-MM-DD`；`end` 省略时等于 `start`，两者都省略查今天。返回 `items[]`，重复日程会展开成多个实例，每项含 `id`、`occurrence_id`、`title`、`start`、`end`、`date`、`time`、`all_day`、`duration`、`repeat`、`reminder`、`location`、`description`。其中 `id` 是基础日程 id，可直接用于 `eventGet` / `eventDelete`；`occurrence_id` 只用于标识某一次实例。
+`eventList`：`start` / `end` 为 `YYYY-MM-DD`；`end` 省略时等于 `start`，两者都省略查今天。返回 `items[]`，重复日程会展开成多个实例，每项含 `id`、`occurrence_id`、`title`、`start`、`end`、`date`、`time`、`all_day`、`duration`、`repeat`、`reminder`、`location`、`description`、`completed`。其中 `id` 是基础日程 id，可直接用于 `eventGet` / `eventDelete`；`occurrence_id` 只用于标识某一次实例；`completed` 表示该次实例是否已完成。
+`eventSetCompleted`：必须传基础日程 `id`、`eventList` 返回的同一实例的 `occurrence_id`，以及布尔值 `completed`（`true` 标记完成，`false` 取消完成）；完成状态按实例保存，修改日程时间或删除日程时会清理对应完成记录。
 
 `eventGet`：必须传真实 `id`（基础日程 id，不是 `occurrence_id`），返回 `event`，含 `id`、`title`、`start`、`duration`、`all_day`、`repeat`、`reminder`、`reminder_day`、`reminder_time`、`location`、`description`。`eventList` 不返回 `reminder_day` / `reminder_time`，需要查看或修改全天提醒配置时用 `eventGet`。
 

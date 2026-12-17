@@ -23,12 +23,33 @@ pub struct WsPeer {
 
 pub struct RoomHub {
     rooms: Mutex<HashMap<(String, String, String), HashMap<String, WsPeer>>>,
+    push_bridges: Mutex<HashMap<(String, String), HashMap<String, UnboundedSender<Value>>>>,
 }
 
 impl RoomHub {
     pub fn new() -> Self {
         RoomHub {
             rooms: Mutex::new(HashMap::new()),
+            push_bridges: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub fn add_push_bridge(&self, app_id: &str, user_id: &str, peer_id: &str, tx: UnboundedSender<Value>) {
+        let mut guard = self.push_bridges.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .entry((app_id.to_string(), user_id.to_string()))
+            .or_default()
+            .insert(peer_id.to_string(), tx);
+    }
+
+    pub fn remove_push_bridge(&self, app_id: &str, user_id: &str, peer_id: &str) {
+        let mut guard = self.push_bridges.lock().unwrap_or_else(|e| e.into_inner());
+        let key = (app_id.to_string(), user_id.to_string());
+        if let Some(peers) = guard.get_mut(&key) {
+            peers.remove(peer_id);
+            if peers.is_empty() {
+                guard.remove(&key);
+            }
         }
     }
 
@@ -66,6 +87,12 @@ impl RoomHub {
 
     pub fn broadcast_app(&self, app_id: &str, user_id: &str, payload: &Value) {
         self.broadcast_except(app_id, user_id, "", payload, None);
+        let guard = self.push_bridges.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(peers) = guard.get(&(app_id.to_string(), user_id.to_string())) {
+            for tx in peers.values() {
+                let _ = tx.send(json!({ "t": "push", "app": app_id, "data": payload }));
+            }
+        }
     }
 
     pub fn send_peer(&self, app_id: &str, user_id: &str, channel: &str, peer_id: &str, payload: &Value) -> bool {
@@ -98,6 +125,9 @@ impl RoomHub {
     pub fn drop_app(&self, app_id: &str) {
         let mut guard = self.rooms.lock().unwrap_or_else(|e| e.into_inner());
         guard.retain(|(app, _, _), _| app != app_id);
+        drop(guard);
+        let mut bridges = self.push_bridges.lock().unwrap_or_else(|e| e.into_inner());
+        bridges.retain(|(app, _), _| app != app_id);
     }
 }
 

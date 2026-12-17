@@ -74,6 +74,8 @@ pub struct ChangelogEntry {
     pub date: Option<String>,
     #[serde(default)]
     pub changes: Vec<String>,
+    #[serde(default)]
+    pub changes_en: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -706,21 +708,41 @@ fn kill_process_if_path(pid: u32, expected: &Path) -> bool {
 }
 
 #[cfg(unix)]
-fn kill_process_if_path(pid: u32, expected: &Path) -> bool {
+fn process_exe_path(pid: u32) -> Option<PathBuf> {
     #[cfg(target_os = "linux")]
     {
-        let link = format!("/proc/{}/exe", pid);
-        let actual = match fs::read_link(&link) {
-            Ok(path) => path,
-            Err(_) => return false,
-        };
-        if !paths_equal(&actual, expected) {
-            return false;
-        }
+        return fs::read_link(format!("/proc/{}/exe", pid)).ok();
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
     {
-        let _ = expected;
+        let mut buffer = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+        let len = unsafe {
+            libc::proc_pidpath(
+                pid as libc::c_int,
+                buffer.as_mut_ptr() as *mut libc::c_void,
+                buffer.len() as u32,
+            )
+        };
+        if len <= 0 {
+            return None;
+        }
+        buffer.truncate(len as usize);
+        return Some(PathBuf::from(String::from_utf8_lossy(&buffer).into_owned()));
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
+#[cfg(unix)]
+fn kill_process_if_path(pid: u32, expected: &Path) -> bool {
+    let Some(actual) = process_exe_path(pid) else {
+        return false;
+    };
+    if !paths_equal(&actual, expected) {
+        return false;
     }
     let result = unsafe { libc::kill(pid as i32, libc::SIGKILL) };
     if result != 0 {

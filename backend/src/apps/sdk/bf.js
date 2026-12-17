@@ -6,6 +6,8 @@
   var apiBase = (APP.api || '/api/apps') + '/' + appId;
   var siteBase = apiBase + '/site/' + (APP.revision ? 'v' + APP.revision + '/' : '');
   var tunnels = APP.tunnels || [];
+  var bridgeMode = APP.mode === 'widget';
+  var useBridge = bridgeMode && !!(window.parent && window.parent !== window);
 
   function fail(code, message) {
     var err = new Error(message || code || 'FAIL');
@@ -13,7 +15,7 @@
     return err;
   }
 
-  function call(method, params, options) {
+  function httpCall(method, params, options) {
     var opts = options || {};
     var timeout = opts.timeout || 30000;
     var controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
@@ -43,12 +45,77 @@
     });
   }
 
+  var bridgePending = {};
+  var bridgeSeq = 0;
+
+  function postBridge(type, payload) {
+    if (!useBridge) return;
+    try {
+      window.parent.postMessage(Object.assign({ type: type }, payload || {}), window.location.origin);
+    } catch (e) {}
+  }
+
+  function bridgeCall(method, params, options) {
+    var opts = options || {};
+    var timeout = opts.timeout || 30000;
+    return new Promise(function (resolve, reject) {
+      if (!useBridge) {
+        reject(fail('APP_BRIDGE_UNAVAILABLE'));
+        return;
+      }
+      var id = 'b' + (++bridgeSeq) + '_' + Date.now();
+      var timer = setTimeout(function () {
+        if (!bridgePending[id]) return;
+        delete bridgePending[id];
+        reject(fail('APP_TIMEOUT'));
+      }, timeout);
+      bridgePending[id] = { resolve: resolve, reject: reject, timer: timer };
+      try {
+        window.parent.postMessage({
+          type: 'bf:bridge-call',
+          id: id,
+          appId: appId,
+          method: method,
+          params: params === undefined ? {} : params
+        }, window.location.origin);
+      } catch (e) {
+        clearTimeout(timer);
+        delete bridgePending[id];
+        reject(fail('APP_BRIDGE_UNAVAILABLE'));
+      }
+    });
+  }
+
+  function call(method, params, options) {
+    return useBridge ? bridgeCall(method, params, options) : httpCall(method, params, options);
+  }
+
+  function handleBridgeResult(frame) {
+    var entry = bridgePending[frame.id];
+    if (!entry) return;
+    delete bridgePending[frame.id];
+    if (entry.timer) clearTimeout(entry.timer);
+    if (frame.success) {
+      entry.resolve(frame.data === undefined ? null : frame.data);
+    } else {
+      entry.reject(fail(frame.fail_code || 'INTERNAL_ERROR', frame.message || frame.detail));
+    }
+  }
+
   var pushHandlers = [];
   var pushSocket = null;
   var pushRetry = 0;
   var pushClosed = false;
+  var bridgePushSubscribed = false;
 
   function ensurePush() {
+    if (useBridge) {
+      if (!bridgePushSubscribed && appId && pushHandlers.length > 0) {
+        bridgePushSubscribed = true;
+        postBridge('bf:bridge-subscribe', { appId: appId });
+      }
+      return;
+    }
     if (pushSocket || !appId || pushClosed) return;
     try {
       var proto = location.protocol === 'https:' ? 'wss' : 'ws';
@@ -74,6 +141,20 @@
   }
 
   function onPush(handler) {
+    if (useBridge) {
+      if (typeof handler === 'function') {
+        pushHandlers.push(handler);
+        ensurePush();
+      }
+      return function () {
+        var index = pushHandlers.indexOf(handler);
+        if (index >= 0) pushHandlers.splice(index, 1);
+        if (pushHandlers.length === 0 && bridgePushSubscribed) {
+          bridgePushSubscribed = false;
+          postBridge('bf:bridge-unsubscribe', { appId: appId });
+        }
+      };
+    }
     if (typeof handler === 'function') {
       pushHandlers.push(handler);
       ensurePush();
@@ -631,6 +712,16 @@
       var data = event.data;
       if (!data) return;
       if (data.type === 'bf:theme' && data.theme) applyTheme(data.theme);
+      if (data.type === 'bf:bridge-result') {
+        handleBridgeResult(data);
+        return;
+      }
+      if (data.type === 'bf:bridge-push' && data.appId === appId) {
+        for (var p = 0; p < pushHandlers.length; p++) {
+          try { pushHandlers[p](data.data); } catch (e) {}
+        }
+        return;
+      }
       if (data.type === 'bf:chrome-action' && data.id) {
         for (var i = 0; i < chromeActionHandlers.length; i++) {
           try { chromeActionHandlers[i](String(data.id)); } catch (e) {}
@@ -651,7 +742,7 @@
   }
 
   var bf = {
-    app: { id: appId, appId: APP.appId || appId, name: APP.name || '', version: APP.version || '', api: APP.api || '/api/apps', tunnels: tunnels },
+    app: { id: appId, appId: APP.appId || appId, name: APP.name || '', version: APP.version || '', api: APP.api || '/api/apps', mode: bridgeMode ? 'widget' : 'http', tunnels: tunnels },
     api: call,
     call: call,
     file: file,

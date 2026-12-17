@@ -1,5 +1,5 @@
 <template>
-  <div class="manage-page">
+  <div class="manage-page" :class="{ 'manage-page--fill': tab === 'activity' }">
     <el-tabs v-model="tab" class="manage-tabs">
       <el-tab-pane :label="t('aiOpen.guide')" name="guide">
         <AiGuide embedded />
@@ -43,6 +43,26 @@ const tab = ref(initial)
 }
 .manage-tabs :deep(.el-tabs__content) {
   overflow: visible;
+}
+@media (min-width: 769px) {
+  .manage-page--fill {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .manage-page--fill .manage-tabs {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .manage-page--fill .manage-tabs :deep(.el-tabs__content) {
+    flex: 1 1 auto;
+    min-height: 0;
+  }
+  .manage-page--fill .manage-tabs :deep(.el-tab-pane) {
+    height: 100%;
+  }
 }
 @media (max-width: 768px) {
   .manage-page {

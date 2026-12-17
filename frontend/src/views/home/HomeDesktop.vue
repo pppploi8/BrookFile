@@ -1,7 +1,16 @@
 <template>
-  <div class="home-container" :class="{ dark: themeStore.isDark, ink: themeStore.isInk }">
+  <div
+    class="home-container"
+    :class="{
+      dark: themeStore.isDark,
+      ink: themeStore.isInk,
+      'is-home': route.name === 'HomeLauncher',
+      'has-desktop-bg': route.name === 'HomeLauncher' && !!desktopStore.backgroundImage,
+    }"
+    :style="homeStyle"
+  >
     <div class="main-content">
-      <header class="header" v-if="!isRunnerEmbedded || runnerStore.titleVisible">
+      <header class="header" v-if="route.name !== 'HomeLauncher' && (!isRunnerEmbedded || runnerStore.titleVisible)">
         <div class="header-left">
           <div class="brand">
             <BrandLogo :src="userStore.systemLogoUrl" :size="28" />
@@ -17,8 +26,8 @@
           </template>
         </div>
 
-        <div class="header-right">
-          <div v-if="isRunnerEmbedded && runnerStore.actions.length" class="runner-header-actions">
+        <div class="header-right" v-if="isRunnerEmbedded && runnerStore.actions.length">
+          <div class="runner-header-actions">
             <el-button
               v-for="action in runnerStore.actions"
               :key="action.id"
@@ -29,46 +38,66 @@
               <span>{{ action.label }}</span>
             </el-button>
           </div>
-          <div class="header-actions">
-            <NotificationBell />
-            <el-dropdown trigger="click" @command="handleLangCommand">
-              <div class="action-btn lang-btn">
-                <svg class="action-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                  <circle cx="12" cy="12" r="10"/>
-                  <path d="M2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>
-                </svg>
-              </div>
-              <template #dropdown>
-                <el-dropdown-menu>
-                  <el-dropdown-item :command="'zh'" :class="{ active: locale === 'zh' }">中文</el-dropdown-item>
-                  <el-dropdown-item :command="'en'" :class="{ active: locale === 'en' }">English</el-dropdown-item>
-                </el-dropdown-menu>
-              </template>
-            </el-dropdown>
+        </div>
+      </header>
 
-            <el-dropdown trigger="click" @command="handleThemeCommand">
-              <div class="action-btn theme-btn" :title="t('home.theme')">
-                <el-icon><component :is="themeIcon" /></el-icon>
-              </div>
-              <template #dropdown>
-                <el-dropdown-menu class="theme-dropdown">
-                  <el-dropdown-item
-                    v-for="option in themeOptions"
-                    :key="option.value"
-                    :command="option.value"
-                    :class="{ active: themeStore.theme === option.value }"
-                  >
-                    <el-icon><component :is="option.icon" /></el-icon>
-                    <span>{{ option.label }}</span>
-                  </el-dropdown-item>
-                </el-dropdown-menu>
-              </template>
-            </el-dropdown>
+      <main class="content-area" :class="{ 'content-area-full': isRunnerEmbedded || route.name === 'AppWorkspace' || route.name === 'AppOpen' }">
+        <div v-if="launcherMounted" v-show="route.name === 'HomeLauncher'" class="launcher-persist">
+          <Launcher />
+        </div>
+        <div v-if="workspaceMounted" v-show="route.name === 'AppWorkspace'" class="workspace-persist">
+          <AppWorkspace />
+        </div>
+        <template v-if="route.name !== 'HomeLauncher' && route.name !== 'AppWorkspace'">
+          <div v-if="routeLoading || navState.pending" class="route-loading">
+            <div class="route-loading-spinner"></div>
           </div>
+          <router-view v-else />
+        </template>
+      </main>
+    </div>
 
-          <el-dropdown trigger="click" @command="handleCommand">
+    <AppTabBar>
+      <template #right>
+        <div class="taskbar-tray">
+          <NotificationBell />
+          <el-dropdown trigger="click" placement="top" @command="handleLangCommand">
+            <div class="action-btn lang-btn" :title="t('home.language')">
+              <svg class="action-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <circle cx="12" cy="12" r="10"/>
+                <path d="M2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>
+              </svg>
+            </div>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item :command="'zh'" :class="{ active: locale === 'zh' }">中文</el-dropdown-item>
+                <el-dropdown-item :command="'en'" :class="{ active: locale === 'en' }">English</el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
+
+          <el-dropdown trigger="click" placement="top" @command="handleThemeCommand">
+            <div class="action-btn theme-btn" :title="t('home.theme')">
+              <el-icon><component :is="themeIcon" /></el-icon>
+            </div>
+            <template #dropdown>
+              <el-dropdown-menu class="theme-dropdown">
+                <el-dropdown-item
+                  v-for="option in themeOptions"
+                  :key="option.value"
+                  :command="option.value"
+                  :class="{ active: themeStore.theme === option.value }"
+                >
+                  <el-icon><component :is="option.icon" /></el-icon>
+                  <span>{{ option.label }}</span>
+                </el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
+
+          <el-dropdown trigger="click" placement="top-end" @command="handleCommand">
             <div class="user-menu">
-              <el-avatar :size="36" class="header-avatar" :src="avatarUrl">
+              <el-avatar :size="28" class="header-avatar" :src="avatarUrl">
                 <template v-if="!avatarUrl">
                   {{ userStore.user?.username?.charAt(0).toUpperCase() }}
                 </template>
@@ -105,18 +134,15 @@
               </el-dropdown-menu>
             </template>
           </el-dropdown>
-        </div>
-      </header>
 
-      <AppTabBar />
-
-      <main class="content-area" :class="{ 'content-area-full': isRunnerEmbedded || route.name === 'AppWorkspace' || route.name === 'AppOpen' }">
-        <div v-if="routeLoading || navState.pending" class="route-loading">
-          <div class="route-loading-spinner"></div>
+          <div class="tray-divider"></div>
+          <div class="tray-clock" :title="currentDateTime">
+            <span class="tray-time">{{ currentTime }}</span>
+            <span class="tray-date">{{ currentDate }}</span>
+          </div>
         </div>
-        <router-view v-else />
-      </main>
-    </div>
+      </template>
+    </AppTabBar>
 
     <AiAppRunner
       v-if="runnerStore.fullscreenAppId"
@@ -150,13 +176,16 @@ import { logout, fetchAvatar } from '@/api'
 import { useUserStore } from '@/stores/user'
 import { useThemeStore } from '@/stores/theme'
 import type { Theme } from '@/stores/theme'
+import { useDesktopStore } from '@/stores/desktop'
 import { useAppRunnerStore } from '@/stores/appRunner'
 import { useAppTabsStore, builtinTabByPath } from '@/stores/appTabs'
 import BrandLogo from '@/components/BrandLogo.vue'
 import AppTabBar from '@/components/AppTabBar.vue'
 import NotificationBell from '@/components/ai/NotificationBell.vue'
 import AiAppRunner from '@/views/ai/AiAppRunner.vue'
-import { listApps, appsState, getLauncherLayout, type AiApp } from '@/api/ai'
+import AppWorkspace from '@/views/ai/AppWorkspace.vue'
+import Launcher from '@/views/Launcher.vue'
+import { appsState } from '@/api/ai'
 import { appDisplayName } from '@/utils/appI18n'
 import { navState } from '@/utils/navState'
 import { getChromeActionIcon } from '@/utils/chromeActions'
@@ -166,6 +195,7 @@ const route = useRoute()
 const router = useRouter()
 const userStore = useUserStore()
 const themeStore = useThemeStore()
+const desktopStore = useDesktopStore()
 const runnerStore = useAppRunnerStore()
 const tabsStore = useAppTabsStore()
 const actionIcon = getChromeActionIcon
@@ -183,6 +213,24 @@ const themeIcon = computed(() => {
 
 const routeLoading = ref(false)
 const pendingPath = ref<string | null>(null)
+const launcherMounted = ref(route.name === 'HomeLauncher')
+const workspaceMounted = ref(route.name === 'AppWorkspace')
+
+watch(() => route.name, (name) => {
+  if (name === 'HomeLauncher') launcherMounted.value = true
+  if (name === 'AppWorkspace') workspaceMounted.value = true
+})
+
+const now = ref(new Date())
+let clockTimer: ReturnType<typeof setInterval> | null = null
+const pad2 = (value: number) => String(value).padStart(2, '0')
+const currentTime = computed(() => `${pad2(now.value.getHours())}:${pad2(now.value.getMinutes())}`)
+const currentDate = computed(() => `${now.value.getFullYear()}/${now.value.getMonth() + 1}/${now.value.getDate()}`)
+const currentDateTime = computed(() => now.value.toLocaleString(locale.value === 'en' ? 'en-US' : 'zh-CN'))
+const homeStyle = computed(() => {
+  if (route.name !== 'HomeLauncher' || !desktopStore.backgroundImage) return undefined
+  return { backgroundImage: `url(${desktopStore.backgroundImage})` }
+})
 
 let routeLoadingTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -219,6 +267,7 @@ onUnmounted(() => {
     URL.revokeObjectURL(avatarUrl.value)
   }
   if (routeLoadingTimer) { clearTimeout(routeLoadingTimer); routeLoadingTimer = null }
+  if (clockTimer) { clearInterval(clockTimer); clockTimer = null }
   beforeGuard()
 })
 
@@ -334,95 +383,6 @@ const loadAvatar = async () => {
   }
 }
 
-let defaultAppHandled = false
-let appsLoading: Promise<void> | null = null
-
-function loadAppsOnce(): Promise<void> {
-  if (appsState.length) return Promise.resolve()
-  if (!appsLoading) {
-    appsLoading = listApps().then(() => {}).catch(() => {}).finally(() => {
-      appsLoading = null
-    })
-  }
-  return appsLoading
-}
-
-function sysPathOf(key: string): string | null {
-  switch (key) {
-    case 'sys:files':
-      return '/files'
-    case 'sys:shares':
-      return userStore.user?.has_shares ? '/shares' : null
-    case 'sys:recycle':
-      return userStore.user?.recycle_bin_enabled ? '/recycle-bin' : null
-    case 'sys:manage':
-      return '/apps/manage'
-    default:
-      return null
-  }
-}
-
-function firstLauncherTarget(
-  layout: string,
-  eligible: Map<string, AiApp>,
-): { app: AiApp } | { path: string } | undefined {
-  if (!layout) return undefined
-  try {
-    const data = JSON.parse(layout) as { items?: Record<string, unknown>[] }
-    if (!Array.isArray(data.items)) return undefined
-    const keys: string[] = []
-    for (const raw of data.items) {
-      if (raw.type === 'item' && typeof raw.key === 'string') {
-        keys.push(raw.key)
-        continue
-      }
-      if (raw.type === 'folder' && Array.isArray(raw.items)) {
-        for (const key of raw.items) {
-          if (typeof key === 'string') keys.push(key)
-        }
-      }
-    }
-    for (const key of keys) {
-      if (key.startsWith('app:')) {
-        const app = eligible.get(key.slice(4))
-        if (app) return { app }
-        continue
-      }
-      const path = sysPathOf(key)
-      if (path) return { path }
-    }
-  } catch {}
-  return undefined
-}
-
-async function openDefaultAppIfNeeded(): Promise<void> {
-  if (defaultAppHandled || route.name !== 'HomeLauncher') return
-  defaultAppHandled = true
-  if (tabsStore.tabs.length) return
-  const [layout] = await Promise.all([getLauncherLayout().catch(() => ''), loadAppsOnce()])
-  const eligible = new Map(
-    appsState
-      .filter(app => app.status === 'active' && app.enabled)
-      .map(app => [app.id, app]),
-  )
-  const target = firstLauncherTarget(layout, eligible) || { path: '/files' }
-  if ('path' in target) {
-    await router.replace(target.path)
-    return
-  }
-  const first = target.app
-  if (first.renderMode === 'fullscreen') {
-    runnerStore.openFullscreen(first.id)
-    return
-  }
-  tabsStore.open(first.id, appDisplayName(first))
-  await router.replace('/apps')
-}
-
-watch(() => route.name, () => {
-  void openDefaultAppIfNeeded()
-})
-
 watch(
   () => [route.path, userStore.loggedIn] as const,
   ([path, loggedIn]) => {
@@ -436,9 +396,12 @@ watch(
 )
 
 onMounted(() => {
+  clockTimer = setInterval(() => {
+    now.value = new Date()
+  }, 1000)
   loadAvatar()
-  void loadAppsOnce()
-  void openDefaultAppIfNeeded()
+  void desktopStore.loadBackground()
+  void desktopStore.loadIcons()
 })
 </script>
 
@@ -467,6 +430,13 @@ onMounted(() => {
   --icon-color: #6b7280;
   --mobile-nav-bg: rgba(255, 255, 255, 0.95);
   --mobile-header-bg: rgba(255, 255, 255, 0.98);
+  --desktop-bg: radial-gradient(circle at 18% 18%, #e6f1ff 0%, transparent 42%), linear-gradient(135deg, #a9c4e2 0%, #d0e0f0 100%);
+  --taskbar-bg: #f2f4f7;
+  --taskbar-border: rgba(0, 0, 0, 0.08);
+  --taskbar-hover: rgba(0, 0, 0, 0.06);
+  --taskbar-active: #ffffff;
+  --cell-hover-bg: color-mix(in srgb, var(--el-color-primary) 14%, transparent);
+  --cell-hover-ring: color-mix(in srgb, var(--el-color-primary) 35%, transparent);
 }
 
 .home-container.dark {
@@ -493,15 +463,40 @@ onMounted(() => {
   --icon-color: #a1a1aa;
   --mobile-nav-bg: rgba(15, 15, 18, 0.95);
   --mobile-header-bg: rgba(15, 15, 18, 0.98);
+  --desktop-bg: radial-gradient(circle at 18% 18%, #334963 0%, transparent 45%), linear-gradient(135deg, #243449 0%, #1a2738 100%);
+  --taskbar-bg: #171a20;
+  --taskbar-border: rgba(255, 255, 255, 0.08);
+  --taskbar-hover: rgba(255, 255, 255, 0.08);
+  --taskbar-active: #262b34;
+  --cell-hover-bg: color-mix(in srgb, #93c5fd 24%, transparent);
+  --cell-hover-ring: color-mix(in srgb, #93c5fd 45%, transparent);
+}
+
+.home-container.ink {
+  --desktop-bg: #ffffff;
+  --taskbar-bg: #ffffff;
+  --taskbar-border: #000000;
+  --taskbar-hover: #f0f0f0;
+  --taskbar-active: #ffffff;
+  --cell-hover-bg: #e6e6e6;
+  --cell-hover-ring: transparent;
 }
 
 .home-container {
   display: flex;
+  flex-direction: column;
   width: 100vw;
   height: 100vh;
   height: 100dvh;
   overflow: hidden;
   background: var(--bg-primary);
+}
+
+.home-container.is-home {
+  background: var(--desktop-bg);
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
 }
 
 .main-content {
@@ -513,11 +508,15 @@ onMounted(() => {
   background: var(--bg-primary);
 }
 
+.home-container.is-home .main-content {
+  background: transparent;
+}
+
 .header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 20px 32px;
+  padding: 12px 20px;
   background: var(--header-bg);
   backdrop-filter: blur(12px);
   border-bottom: 1px solid var(--border-light);
@@ -592,66 +591,111 @@ onMounted(() => {
   gap: 16px;
 }
 
-.header-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
 .action-btn {
-  width: 40px;
-  height: 40px;
+  width: 32px;
+  height: 32px;
   display: flex;
   align-items: center;
   justify-content: center;
-  background: var(--action-btn-bg);
-  border-radius: 10px;
+  background: transparent;
+  border-radius: 8px;
   cursor: pointer;
-  transition: all 0.2s ease;
+  transition: background 0.15s ease, color 0.15s ease;
   color: var(--text-secondary);
 }
 
 .action-btn:hover {
-  background: var(--action-btn-hover);
+  background: var(--taskbar-hover);
   color: var(--text-primary);
 }
 
 .action-icon {
-  width: 20px;
-  height: 20px;
+  width: 18px;
+  height: 18px;
   color: var(--icon-color);
 }
 
 .user-menu {
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 8px 16px 8px 8px;
-  background: var(--action-btn-bg);
-  border-radius: 40px;
+  gap: 6px;
+  height: 34px;
+  padding: 0 8px 0 2px;
+  background: transparent;
+  border-radius: 18px;
   cursor: pointer;
-  transition: all 0.25s ease;
-  border: 1px solid var(--border-light);
+  transition: background 0.15s ease;
+  border: 1px solid transparent;
 }
 
 .user-menu:hover {
-  background: var(--action-btn-hover);
+  background: var(--taskbar-hover);
 }
 
 .header-avatar {
   background: linear-gradient(135deg, #0284c7 0%, #0ea5e9 100%);
   font-weight: 600;
+  font-size: 12px;
 }
 
 .header-username {
   color: var(--text-primary);
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 500;
+  max-width: 110px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .dropdown-arrow {
   color: var(--text-muted);
-  margin-left: 4px;
+  font-size: 12px;
+}
+
+.taskbar-tray {
+  --action-btn-bg: transparent;
+  --action-btn-hover: var(--taskbar-hover);
+  --bell-btn-size: 32px;
+  --bell-btn-radius: 8px;
+  --bell-btn-bg: transparent;
+  --bell-panel-top: auto;
+  --bell-panel-bottom: 58px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 100%;
+}
+
+.tray-divider {
+  width: 1px;
+  height: 24px;
+  margin: 0 6px;
+  background: var(--taskbar-border);
+}
+
+.tray-clock {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  justify-content: center;
+  min-width: 70px;
+  height: 100%;
+  padding: 0 4px;
+  color: var(--text-primary);
+  line-height: 1.25;
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+}
+
+.tray-time {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.tray-date {
+  font-size: 11px;
+  color: var(--text-secondary);
 }
 
 .content-area {
@@ -661,6 +705,30 @@ onMounted(() => {
   padding: 0 12px;
   display: flex;
   flex-direction: column;
+}
+.launcher-persist {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+.launcher-persist > :deep(.launcher) {
+  flex: 1;
+  min-height: 0;
+}
+.workspace-persist {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+.workspace-persist > :deep(.workspace) {
+  flex: 1;
+  min-height: 0;
+}
+.home-container.is-home .content-area {
+  padding: 0;
+  background: transparent;
 }
 .content-area-full {
   padding: 0;

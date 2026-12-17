@@ -49,6 +49,13 @@ pub struct MoveRequest {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct CopyRequest {
+    pub files: Vec<String>,
+    pub current_path: Option<String>,
+    pub target_path: String,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct BatchDeleteRequest {
     pub files: Vec<String>,
     pub current_path: Option<String>,
@@ -76,6 +83,17 @@ pub struct BatchDeleteResponse {
 
 #[derive(Debug, Serialize)]
 pub struct MoveResponse {
+    pub success: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fail_code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub conflict_files: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failed_files: Option<Vec<String>>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CopyResponse {
     pub success: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fail_code: Option<String>,
@@ -598,6 +616,197 @@ pub async fn move_files(
     }
 
     HttpResponse::Ok().json(MoveResponse {
+        success: true,
+        fail_code: None,
+        conflict_files: None,
+        failed_files: None,
+    })
+}
+
+pub async fn copy_files(
+    body: web::Json<CopyRequest>,
+    http_req: HttpRequest,
+    app_state: web::Data<AppState>,
+) -> impl Responder {
+    let root_path = match get_user_root_path(&http_req, &app_state) {
+        Ok(path) => path,
+        Err(resp) => return resp,
+    };
+    let root_path_obj = Path::new(&root_path);
+
+    if body.files.is_empty() {
+        return HttpResponse::Ok().json(CopyResponse {
+            success: false,
+            fail_code: Some("NO_FILES_SPECIFIED".to_string()),
+            conflict_files: None,
+            failed_files: None,
+        });
+    }
+
+    {
+        let mut seen = std::collections::HashSet::new();
+        for file_name in &body.files {
+            if !seen.insert(file_name.clone()) {
+                return HttpResponse::Ok().json(CopyResponse {
+                    success: false,
+                    fail_code: Some("INVALID_PARAM".to_string()),
+                    conflict_files: None,
+                    failed_files: None,
+                });
+            }
+        }
+    }
+
+    let current_dir = body.current_path.as_deref().unwrap_or("").trim_end_matches('/');
+    if !current_dir.is_empty() && !is_safe_path(current_dir) {
+        return HttpResponse::Ok().json(CopyResponse {
+            success: false,
+            fail_code: Some("INVALID_FILE_PATH".to_string()),
+            conflict_files: None,
+            failed_files: None,
+        });
+    }
+    let current_full_path = if current_dir.is_empty() {
+        root_path_obj.to_path_buf()
+    } else {
+        root_path_obj.join(current_dir)
+    };
+
+    if !current_full_path.exists() || !current_full_path.is_dir() {
+        return HttpResponse::Ok().json(CopyResponse {
+            success: false,
+            fail_code: Some("PATH_NOT_FOUND".to_string()),
+            conflict_files: None,
+            failed_files: None,
+        });
+    }
+
+    if !is_path_under_root(&current_full_path, root_path_obj) {
+        return HttpResponse::Ok().json(CopyResponse {
+            success: false,
+            fail_code: Some("PATH_NOT_FOUND".to_string()),
+            conflict_files: None,
+            failed_files: None,
+        });
+    }
+
+    if !body.target_path.is_empty() && !is_safe_path(&body.target_path) {
+        return HttpResponse::Ok().json(CopyResponse {
+            success: false,
+            fail_code: Some("INVALID_FILE_PATH".to_string()),
+            conflict_files: None,
+            failed_files: None,
+        });
+    }
+
+    let target_full_path = if body.target_path.is_empty() {
+        root_path_obj.to_path_buf()
+    } else {
+        root_path_obj.join(&body.target_path)
+    };
+
+    if !target_full_path.exists() || !target_full_path.is_dir() {
+        return HttpResponse::Ok().json(CopyResponse {
+            success: false,
+            fail_code: Some("TARGET_PATH_NOT_FOUND".to_string()),
+            conflict_files: None,
+            failed_files: None,
+        });
+    }
+
+    if !is_path_under_root(&target_full_path, root_path_obj) {
+        return HttpResponse::Ok().json(CopyResponse {
+            success: false,
+            fail_code: Some("TARGET_PATH_NOT_FOUND".to_string()),
+            conflict_files: None,
+            failed_files: None,
+        });
+    }
+
+    let target_relative = body.target_path.trim_end_matches('/');
+    for file_name in &body.files {
+        if !is_safe_name(file_name) {
+            return HttpResponse::Ok().json(CopyResponse {
+                success: false,
+                fail_code: Some("INVALID_FILE_NAME".to_string()),
+                conflict_files: None,
+                failed_files: None,
+            });
+        }
+        let source_relative = if current_dir.is_empty() {
+            file_name.clone()
+        } else {
+            format!("{}/{}", current_dir, file_name)
+        };
+        let source_full = root_path_obj.join(&source_relative);
+        if source_full.is_dir() {
+            let source_relative_prefix = format!("{}/", source_relative);
+            if target_relative == source_relative || target_relative.starts_with(&source_relative_prefix) {
+                return HttpResponse::Ok().json(CopyResponse {
+                    success: false,
+                    fail_code: Some("CANNOT_COPY_INTO_SUBDIR".to_string()),
+                    conflict_files: None,
+                    failed_files: None,
+                });
+            }
+        }
+    }
+
+    let mut conflict_files = Vec::new();
+    let mut failed_files: Vec<String> = Vec::new();
+    let mut copy_items: Vec<(PathBuf, PathBuf, String)> = Vec::new();
+
+    for file_name in &body.files {
+        let source_path = current_full_path.join(file_name);
+
+        if !source_path.exists() || !is_path_under_root(&source_path, root_path_obj) {
+            failed_files.push(file_name.clone());
+            continue;
+        }
+
+        let dest_path = target_full_path.join(file_name);
+        if !is_path_under_root(&dest_path, root_path_obj) {
+            failed_files.push(file_name.clone());
+            continue;
+        }
+
+        if dest_path.exists() {
+            conflict_files.push(file_name.clone());
+        } else {
+            copy_items.push((source_path, dest_path, file_name.clone()));
+        }
+    }
+
+    if !conflict_files.is_empty() {
+        return HttpResponse::Ok().json(CopyResponse {
+            success: false,
+            fail_code: Some("FILES_ALREADY_EXIST".to_string()),
+            conflict_files: Some(conflict_files),
+            failed_files: None,
+        });
+    }
+
+    for (source, dest, name) in &copy_items {
+        let copy_result = if source.is_dir() {
+            copy_dir_recursive(source, dest)
+        } else {
+            std::fs::copy(source, dest).map(|_| ())
+        };
+        if copy_result.is_err() {
+            failed_files.push(name.clone());
+        }
+    }
+
+    if !failed_files.is_empty() {
+        return HttpResponse::Ok().json(CopyResponse {
+            success: false,
+            fail_code: Some("COPY_FAILED".to_string()),
+            conflict_files: None,
+            failed_files: Some(failed_files),
+        });
+    }
+
+    HttpResponse::Ok().json(CopyResponse {
         success: true,
         fail_code: None,
         conflict_files: None,

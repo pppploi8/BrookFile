@@ -259,6 +259,72 @@
 | `INVALID_PARAM` | 参数无效（文件列表包含重复项） |
 | `CANNOT_MOVE_INTO_SUBDIR` | 不能将文件夹移动到其子目录中 |
 
+## 5.1 文件复制接口
+
+**路径**：POST /api/file/copy
+
+**功能**：批量复制文件或文件夹到目标目录。复制前检测目标目录是否存在同名项，只要存在冲突就报错且不执行任何复制；检查通过后执行复制并覆盖目标文件。复制过程中部分项目失败时不回滚，返回失败列表。需要登录后才能访问。
+
+**请求参数**：
+```json
+{
+  "files": ["file1.txt", "folder1"],
+  "current_path": "source_folder",
+  "target_path": "destination_folder"
+}
+```
+
+| 字段 | 类型 | 必填 | 说明 |
+|-----|------|------|------|
+| files | array | 是 | 要复制的文件/文件夹名称列表 |
+| current_path | string | 否 | 当前目录相对路径，为空表示根目录 |
+| target_path | string | 是 | 目标目录相对路径，为空表示根目录 |
+
+**返回值**：
+
+**成功响应**：
+```json
+{
+  "success": true
+}
+```
+
+**失败响应**：
+```json
+{
+  "success": false,
+  "fail_code": "FILES_ALREADY_EXIST",
+  "conflict_files": ["file1.txt"]
+}
+```
+```json
+{
+  "success": false,
+  "fail_code": "COPY_FAILED",
+  "failed_files": ["folder1"]
+}
+```
+
+| 字段 | 类型 | 说明 |
+|-----|------|------|
+| success | boolean | 是否成功 |
+| fail_code | string | 错误编码（仅失败时返回） |
+| conflict_files | array | 冲突文件列表（仅FILES_ALREADY_EXIST时返回） |
+| failed_files | array | 复制失败的文件列表（仅COPY_FAILED时返回） |
+
+**错误编码说明**：
+| 错误编码 | 说明 |
+|---------|------|
+| `NOT_LOGGED_IN` | 用户未登录 |
+| `NO_FILES_SPECIFIED` | 未指定要复制的文件 |
+| `PATH_NOT_FOUND` | 当前目录不存在 |
+| `TARGET_PATH_NOT_FOUND` | 目标目录不存在 |
+| `FILES_ALREADY_EXIST` | 目标目录存在同名项，未执行任何复制 |
+| `COPY_FAILED` | 部分或全部项目复制失败，已成功的项目不回滚 |
+| `INVALID_FILE_NAME` | 文件名无效 |
+| `INVALID_PARAM` | 参数无效（文件列表包含重复项） |
+| `CANNOT_COPY_INTO_SUBDIR` | 不能将文件夹复制到其子目录中 |
+
 ## 6. 批量删除接口
 
 **路径**：POST /api/file/batch_delete

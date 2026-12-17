@@ -128,6 +128,7 @@ pub fn configure(app: &mut web::ServiceConfig, app_state: web::Data<AppState>) {
         )
         .route("/api/file/delete", web::post().to(handlers::delete_file))
         .route("/api/file/move", web::post().to(handlers::move_files))
+        .route("/api/file/copy", web::post().to(handlers::copy_files))
         .route("/api/file/rename", web::post().to(handlers::rename_file))
         .route(
             "/api/file/batch_delete",
@@ -302,6 +303,15 @@ pub fn configure(app: &mut web::ServiceConfig, app_state: web::Data<AppState>) {
         .route("/api/ai/apps/order", web::post().to(handlers::ai::apps_order))
         .route("/api/ai/launcher/get", web::post().to(handlers::ai::launcher_get))
         .route("/api/ai/launcher/save", web::post().to(handlers::ai::launcher_save))
+        .route("/api/ai/launcher/widgets/list", web::post().to(handlers::ai::launcher_widgets))
+        .route("/api/ai/launcher/background/get", web::post().to(handlers::ai::launcher_background_get))
+        .route("/api/ai/launcher/background/upload", web::post().to(handlers::ai::launcher_background_upload))
+        .route("/api/ai/launcher/background/delete", web::post().to(handlers::ai::launcher_background_delete))
+        .route("/api/ai/launcher/background/save", web::post().to(handlers::ai::launcher_background_save))
+        .route("/api/ai/launcher/icons/get", web::post().to(handlers::ai::launcher_icons_get))
+        .route("/api/ai/launcher/icons/upload", web::post().to(handlers::ai::launcher_icons_upload))
+        .route("/api/ai/launcher/icons/delete", web::post().to(handlers::ai::launcher_icons_delete))
+        .route("/api/ai/launcher/icons/save", web::post().to(handlers::ai::launcher_icons_save))
         .route("/api/ai/apps/bindings/get", web::post().to(handlers::ai::app_bindings_get))
         .route("/api/ai/apps/bindings/save", web::post().to(handlers::ai::app_bindings_save))
         .route("/api/ai/apps/runner_info", web::post().to(handlers::ai::runner_info))

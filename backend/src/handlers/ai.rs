@@ -2,6 +2,7 @@ use crate::ai::access::AccessScope;
 use crate::ai::mail::MailConfig;
 use crate::ai::{expiry_from_days, hash_token, new_token};
 use crate::app_state::AppState;
+use crate::apps::manifest;
 use crate::apps::pages;
 use crate::apps::registry;
 use crate::handlers::response::{fail_response, get_current_user_id, get_user_root_path, check_admin};
@@ -64,23 +65,52 @@ fn svg_safe(text: &str) -> bool {
         && !lower.contains("href='http")
 }
 
-fn icon_data_url_from_bytes(bytes: Vec<u8>) -> Option<String> {
-    if bytes.is_empty() || bytes.len() > 128 * 1024 {
+fn icon_mime_for_ext(ext: &str) -> Option<&'static str> {
+    match ext {
+        "svg" => Some("image/svg+xml"),
+        "png" => Some("image/png"),
+        "jpg" => Some("image/jpeg"),
+        "webp" => Some("image/webp"),
+        "gif" => Some("image/gif"),
+        _ => None,
+    }
+}
+
+fn image_signature_ok(ext: &str, bytes: &[u8]) -> bool {
+    match ext {
+        "png" => bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]),
+        "jpg" => bytes.len() >= 3 && bytes[0] == 0xff && bytes[1] == 0xd8 && bytes[2] == 0xff,
+        "gif" => bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a"),
+        "webp" => bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP",
+        _ => false,
+    }
+}
+
+fn icon_data_url_from_bytes(bytes: Vec<u8>, path: &str) -> Option<String> {
+    let ext = manifest::icon_extension(path)?;
+    let max = manifest::icon_max_bytes(path)?;
+    if bytes.is_empty() || bytes.len() > max {
         return None;
     }
-    let text = std::str::from_utf8(&bytes).ok()?;
-    if !svg_safe(text) {
+    if ext == "svg" {
+        let text = std::str::from_utf8(&bytes).ok()?;
+        if !svg_safe(text) {
+            return None;
+        }
+    } else if !image_signature_ok(ext, &bytes) {
         return None;
     }
+    let mime = icon_mime_for_ext(ext)?;
     Some(format!(
-        "data:image/svg+xml;base64,{}",
+        "data:{};base64,{}",
+        mime,
         base64::engine::general_purpose::STANDARD.encode(bytes)
     ))
 }
 
 fn icon_data_url_from(dir: &Path, icon: &str) -> Option<String> {
     let rel = icon.trim();
-    if rel.is_empty() || !rel.to_ascii_lowercase().ends_with(".svg") {
+    if rel.is_empty() || manifest::icon_extension(rel).is_none() {
         return None;
     }
     let root = std::fs::canonicalize(dir).ok()?;
@@ -88,15 +118,49 @@ fn icon_data_url_from(dir: &Path, icon: &str) -> Option<String> {
     if !target.starts_with(&root) || !target.is_file() {
         return None;
     }
-    icon_data_url_from_bytes(std::fs::read(&target).ok()?)
+    let max = manifest::icon_max_bytes(rel)?;
+    if std::fs::metadata(&target).ok()?.len() as usize > max {
+        return None;
+    }
+    icon_data_url_from_bytes(std::fs::read(&target).ok()?, rel)
 }
 
 fn icon_data_url_from_package(package: &crate::apps::package::AppPackage, icon: &str) -> Option<String> {
     let rel = icon.trim();
-    if rel.is_empty() || !rel.to_ascii_lowercase().ends_with(".svg") {
+    if rel.is_empty() || manifest::icon_extension(rel).is_none() {
         return None;
     }
-    icon_data_url_from_bytes(package.read_file(rel).ok()?)
+    icon_data_url_from_bytes(package.read_file(rel).ok()?, rel)
+}
+
+fn decode_image_icon(data: &str) -> Result<(&'static str, Vec<u8>), &'static str> {
+    let raw = data.trim();
+    let rest = raw.strip_prefix("data:").ok_or("APP_ICON_INVALID")?;
+    let (meta, payload) = rest.split_once(',').ok_or("APP_ICON_INVALID")?;
+    let mime = meta.strip_suffix(";base64").ok_or("APP_ICON_INVALID")?;
+    let ext = match mime {
+        "image/png" => "png",
+        "image/jpeg" | "image/jpg" => "jpg",
+        "image/webp" => "webp",
+        "image/gif" => "gif",
+        _ => return Err("APP_ICON_INVALID"),
+    };
+    if payload.len() > manifest::MAX_IMAGE_ICON_BYTES * 4 / 3 + 8 {
+        return Err("APP_ICON_TOO_LARGE");
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(payload.trim())
+        .map_err(|_| "APP_ICON_INVALID")?;
+    if bytes.is_empty() {
+        return Err("APP_ICON_INVALID");
+    }
+    if bytes.len() > manifest::MAX_IMAGE_ICON_BYTES {
+        return Err("APP_ICON_TOO_LARGE");
+    }
+    if !image_signature_ok(ext, &bytes) {
+        return Err("APP_ICON_INVALID");
+    }
+    Ok((ext, bytes))
 }
 
 fn app_icon_data_url(record: &registry::AppRecord) -> Option<String> {
@@ -608,16 +672,39 @@ pub async fn apps_order(
 }
 
 #[derive(Deserialize)]
+pub struct LauncherLayoutGetRequest {
+    #[serde(default)]
+    platform: String,
+}
+
+#[derive(Deserialize)]
 pub struct LauncherLayoutRequest {
+    #[serde(default)]
+    platform: String,
     layout: String,
 }
 
-pub async fn launcher_get(http_req: HttpRequest, state: web::Data<AppState>) -> HttpResponse {
+fn normalize_launcher_platform(platform: &str) -> Option<&'static str> {
+    match platform {
+        "" | "pc" => Some("pc"),
+        "mobile" => Some("mobile"),
+        _ => None,
+    }
+}
+
+pub async fn launcher_get(
+    http_req: HttpRequest,
+    state: web::Data<AppState>,
+    body: web::Json<LauncherLayoutGetRequest>,
+) -> HttpResponse {
     let user_id = match get_current_user_id(&http_req, &state) {
         Ok(id) => id,
         Err(resp) => return resp,
     };
-    match state.ai.models.launcher_model.get(&user_id) {
+    let Some(platform) = normalize_launcher_platform(&body.platform) else {
+        return fail_response("INVALID_PLATFORM");
+    };
+    match state.ai.models.launcher_model.get(&user_id, platform) {
         Ok(layout) => ok(json!({ "layout": layout.unwrap_or_default() })),
         Err(e) => crate::handlers::response::internal_error_response("/api/ai/launcher/get", &e),
     }
@@ -632,12 +719,321 @@ pub async fn launcher_save(
         Ok(id) => id,
         Err(resp) => return resp,
     };
+    let Some(platform) = normalize_launcher_platform(&body.platform) else {
+        return fail_response("INVALID_PLATFORM");
+    };
     if body.layout.len() > 65536 {
         return fail_response("LAYOUT_TOO_LARGE");
     }
-    match state.ai.models.launcher_model.save(&user_id, &body.layout) {
+    match state.ai.models.launcher_model.save(&user_id, platform, &body.layout) {
         Ok(_) => ok(json!({ "ok": true })),
         Err(e) => crate::handlers::response::internal_error_response("/api/ai/launcher/save", &e),
+    }
+}
+
+pub async fn launcher_widgets(http_req: HttpRequest, state: web::Data<AppState>) -> HttpResponse {
+    let user_id = match get_current_user_id(&http_req, &state) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    let prefs = state.ai.models.pref_model.list(&user_id).unwrap_or_default();
+    let records = registry::scan();
+    let mut items = Vec::new();
+    for record in records {
+        if record.manifest.widgets.is_empty() || state.apps.status_of(&record.app_id) != "active" {
+            continue;
+        }
+        if !prefs.iter().any(|p| p.app_id == record.app_id && p.enabled) {
+            continue;
+        }
+        let bindings = state.ai.models.binding_model.list(&user_id, &record.app_id).unwrap_or_default();
+        let dir_ready = record
+            .manifest
+            .dirs
+            .iter()
+            .filter(|d| d.required)
+            .all(|d| bindings.iter().any(|b| b.dir_key == d.key && !b.path.trim().is_empty()));
+        if !dir_ready {
+            continue;
+        }
+        let icon_url = app_icon_data_url(&record);
+        for widget in &record.manifest.widgets {
+            items.push(json!({
+                "id": format!("{}:{}", record.app_id, widget.id),
+                "appId": record.app_id,
+                "widgetId": widget.id,
+                "name": widget.name,
+                "description": widget.description,
+                "appName": record.manifest.name,
+                "iconUrl": icon_url,
+                "entryUrl": format!("/api/apps/{}/widget/{}", record.app_id, widget.id),
+                "settingsUrl": if widget.settings.is_empty() { None } else { Some(format!("/api/apps/{}/widget/{}/settings", record.app_id, widget.id)) },
+                "width": widget.width,
+                "height": widget.height,
+                "minWidth": widget.min_width(),
+                "minHeight": widget.min_height(),
+                "maxWidth": widget.max_width(),
+                "maxHeight": widget.max_height(),
+                "actions": widget.actions,
+            }));
+        }
+    }
+    ok(json!({ "items": items }))
+}
+
+#[derive(Deserialize)]
+pub struct LauncherBackgroundRequest {
+    #[serde(default)]
+    image: String,
+}
+
+fn is_valid_background_image(value: &str) -> bool {
+    let Some((prefix, data)) = value.split_once(',') else {
+        return false;
+    };
+    let prefix_ok = matches!(
+        prefix,
+        "data:image/png;base64"
+            | "data:image/jpeg;base64"
+            | "data:image/jpg;base64"
+            | "data:image/webp;base64"
+            | "data:image/gif;base64"
+    );
+    prefix_ok
+        && !data.is_empty()
+        && data
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'=')
+}
+
+pub async fn launcher_background_get(
+    http_req: HttpRequest,
+    state: web::Data<AppState>,
+) -> HttpResponse {
+    let user_id = match get_current_user_id(&http_req, &state) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    match state.ai.models.launcher_model.get_background(&user_id) {
+        Ok((image, images)) => ok(json!({ "image": image, "images": images })),
+        Err(e) => crate::handlers::response::internal_error_response("/api/ai/launcher/background/get", &e),
+    }
+}
+
+pub async fn launcher_background_upload(
+    http_req: HttpRequest,
+    state: web::Data<AppState>,
+    body: web::Json<LauncherBackgroundRequest>,
+) -> HttpResponse {
+    if let Err(resp) = get_current_user_id(&http_req, &state) {
+        return resp;
+    }
+    let image = body.image.trim();
+    if image.len() > 2_000_000 {
+        return fail_response("BACKGROUND_TOO_LARGE");
+    }
+    if !is_valid_background_image(image) {
+        return fail_response("INVALID_BACKGROUND_IMAGE");
+    }
+    match state.ai.models.launcher_model.add_background(image) {
+        Ok(images) => ok(json!({ "images": images })),
+        Err(e) => crate::handlers::response::internal_error_response("/api/ai/launcher/background/upload", &e),
+    }
+}
+
+pub async fn launcher_background_delete(
+    http_req: HttpRequest,
+    state: web::Data<AppState>,
+    body: web::Json<LauncherBackgroundRequest>,
+) -> HttpResponse {
+    let user_id = match get_current_user_id(&http_req, &state) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    let image = body.image.trim();
+    if image.len() > 2_000_000 {
+        return fail_response("BACKGROUND_TOO_LARGE");
+    }
+    if image.is_empty() {
+        return fail_response("INVALID_BACKGROUND_IMAGE");
+    }
+    match state.ai.models.launcher_model.remove_background(&user_id, image) {
+        Ok((image, images)) => ok(json!({ "image": image, "images": images })),
+        Err(e) => crate::handlers::response::internal_error_response("/api/ai/launcher/background/delete", &e),
+    }
+}
+
+pub async fn launcher_background_save(
+    http_req: HttpRequest,
+    state: web::Data<AppState>,
+    body: web::Json<LauncherBackgroundRequest>,
+) -> HttpResponse {
+    let user_id = match get_current_user_id(&http_req, &state) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    let image = body.image.trim();
+    if image.len() > 2_000_000 {
+        return fail_response("BACKGROUND_TOO_LARGE");
+    }
+    if !image.is_empty() && !is_valid_background_image(image) {
+        return fail_response("INVALID_BACKGROUND_IMAGE");
+    }
+    if !image.is_empty() {
+        match state.ai.models.launcher_model.background_exists(image) {
+            Ok(true) => {}
+            Ok(false) => return fail_response("INVALID_BACKGROUND_IMAGE"),
+            Err(e) => return crate::handlers::response::internal_error_response("/api/ai/launcher/background/save", &e),
+        }
+    }
+    match state.ai.models.launcher_model.save_background(&user_id, image) {
+        Ok(_) => ok(json!({ "ok": true })),
+        Err(e) => crate::handlers::response::internal_error_response("/api/ai/launcher/background/save", &e),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct LauncherIconRequest {
+    #[serde(default)]
+    icon: String,
+}
+
+#[derive(Deserialize)]
+pub struct LauncherIconSaveRequest {
+    #[serde(default, alias = "appKey")]
+    app_key: String,
+    #[serde(default)]
+    icon: String,
+}
+
+fn canonical_launcher_icon(value: &str) -> Result<String, &'static str> {
+    let raw = value.trim();
+    if raw.is_empty() {
+        return Err("APP_ICON_INVALID");
+    }
+    if let Some(payload) = raw.strip_prefix("data:image/svg+xml;base64,") {
+        if payload.len() > manifest::MAX_SVG_ICON_BYTES * 4 / 3 + 8 {
+            return Err("APP_ICON_TOO_LARGE");
+        }
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(payload.trim())
+            .map_err(|_| "APP_ICON_INVALID")?;
+        if bytes.is_empty() {
+            return Err("APP_ICON_INVALID");
+        }
+        if bytes.len() > manifest::MAX_SVG_ICON_BYTES {
+            return Err("APP_ICON_TOO_LARGE");
+        }
+        let text = std::str::from_utf8(&bytes).map_err(|_| "APP_ICON_INVALID")?;
+        if !svg_safe(text) {
+            return Err("APP_ICON_INVALID");
+        }
+        return Ok(format!(
+            "data:image/svg+xml;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(&bytes)
+        ));
+    }
+    let (ext, bytes) = decode_image_icon(raw)?;
+    let mime = icon_mime_for_ext(ext).unwrap_or("application/octet-stream");
+    Ok(format!(
+        "data:{};base64,{}",
+        mime,
+        base64::engine::general_purpose::STANDARD.encode(&bytes)
+    ))
+}
+
+fn valid_launcher_icon_key(key: &str) -> bool {
+    let Some(rest) = key.strip_prefix("app:").or_else(|| key.strip_prefix("sys:")) else {
+        return false;
+    };
+    !rest.is_empty()
+        && key.len() <= 128
+        && rest
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+}
+
+pub async fn launcher_icons_get(
+    http_req: HttpRequest,
+    state: web::Data<AppState>,
+) -> HttpResponse {
+    let user_id = match get_current_user_id(&http_req, &state) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    match state.ai.models.launcher_model.get_icons(&user_id) {
+        Ok((icons, overrides)) => ok(json!({ "icons": icons, "overrides": overrides })),
+        Err(e) => crate::handlers::response::internal_error_response("/api/ai/launcher/icons/get", &e),
+    }
+}
+
+pub async fn launcher_icons_upload(
+    http_req: HttpRequest,
+    state: web::Data<AppState>,
+    body: web::Json<LauncherIconRequest>,
+) -> HttpResponse {
+    if let Err(resp) = get_current_user_id(&http_req, &state) {
+        return resp;
+    }
+    let icon = match canonical_launcher_icon(&body.icon) {
+        Ok(icon) => icon,
+        Err(code) => return fail_response(code),
+    };
+    match state.ai.models.launcher_model.add_icon(&icon) {
+        Ok(icons) => ok(json!({ "icons": icons })),
+        Err(e) => crate::handlers::response::internal_error_response("/api/ai/launcher/icons/upload", &e),
+    }
+}
+
+pub async fn launcher_icons_delete(
+    http_req: HttpRequest,
+    state: web::Data<AppState>,
+    body: web::Json<LauncherIconRequest>,
+) -> HttpResponse {
+    let user_id = match get_current_user_id(&http_req, &state) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    let icon = body.icon.trim();
+    if icon.is_empty() {
+        return fail_response("APP_ICON_INVALID");
+    }
+    if icon.len() > 1_000_000 {
+        return fail_response("APP_ICON_TOO_LARGE");
+    }
+    match state.ai.models.launcher_model.remove_icon(&user_id, icon) {
+        Ok((icons, overrides)) => ok(json!({ "icons": icons, "overrides": overrides })),
+        Err(e) => crate::handlers::response::internal_error_response("/api/ai/launcher/icons/delete", &e),
+    }
+}
+
+pub async fn launcher_icons_save(
+    http_req: HttpRequest,
+    state: web::Data<AppState>,
+    body: web::Json<LauncherIconSaveRequest>,
+) -> HttpResponse {
+    let user_id = match get_current_user_id(&http_req, &state) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    let app_key = body.app_key.trim();
+    if !valid_launcher_icon_key(app_key) {
+        return fail_response("APP_KEY_INVALID");
+    }
+    let icon = body.icon.trim();
+    if !icon.is_empty() {
+        if icon.len() > 1_000_000 {
+            return fail_response("APP_ICON_TOO_LARGE");
+        }
+        match state.ai.models.launcher_model.icon_exists(icon) {
+            Ok(true) => {}
+            Ok(false) => return fail_response("APP_ICON_NOT_FOUND"),
+            Err(e) => return crate::handlers::response::internal_error_response("/api/ai/launcher/icons/save", &e),
+        }
+    }
+    match state.ai.models.launcher_model.save_icon(&user_id, app_key, icon) {
+        Ok(_) => ok(json!({ "ok": true })),
+        Err(e) => crate::handlers::response::internal_error_response("/api/ai/launcher/icons/save", &e),
     }
 }
 
@@ -873,7 +1269,10 @@ pub async fn runner_info(
 #[derive(Deserialize)]
 pub struct AppIconRequest {
     id: String,
+    #[serde(default)]
     svg: String,
+    #[serde(default)]
+    image: String,
 }
 
 pub async fn admin_app_icon(
@@ -895,16 +1294,36 @@ pub async fn admin_app_icon(
     if record.is_builtin() {
         return fail_response("APP_ICON_BUILTIN");
     }
-    let svg = body.svg.trim();
-    if svg.is_empty() {
+    let (ext, bytes, data_url) = if !body.svg.trim().is_empty() {
+        let svg = body.svg.trim();
+        if svg.len() > manifest::MAX_SVG_ICON_BYTES {
+            return fail_response("APP_ICON_TOO_LARGE");
+        }
+        if !svg_safe(svg) {
+            return fail_response("APP_ICON_INVALID");
+        }
+        let bytes = svg.as_bytes().to_vec();
+        let url = format!(
+            "data:image/svg+xml;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(&bytes)
+        );
+        ("svg", bytes, url)
+    } else if !body.image.trim().is_empty() {
+        match decode_image_icon(&body.image) {
+            Ok((ext, bytes)) => {
+                let mime = icon_mime_for_ext(ext).unwrap_or("application/octet-stream");
+                let url = format!(
+                    "data:{};base64,{}",
+                    mime,
+                    base64::engine::general_purpose::STANDARD.encode(&bytes)
+                );
+                (ext, bytes, url)
+            }
+            Err(code) => return fail_response(code),
+        }
+    } else {
         return fail_response("APP_ICON_INVALID");
-    }
-    if svg.len() > 64 * 1024 {
-        return fail_response("APP_ICON_TOO_LARGE");
-    }
-    if !svg_safe(svg) {
-        return fail_response("APP_ICON_INVALID");
-    }
+    };
 
     let icon_dir = if record.pending.is_some() {
         record.pending_dir()
@@ -918,7 +1337,8 @@ pub async fn admin_app_icon(
             &format!("create assets dir failed: {}", e),
         );
     }
-    if let Err(e) = std::fs::write(assets.join("icon.svg"), svg.as_bytes()) {
+    let icon_file = format!("icon.{}", ext);
+    if let Err(e) = std::fs::write(assets.join(&icon_file), &bytes) {
         return crate::handlers::response::internal_error_response(
             "/api/ai/admin/apps/icon",
             &format!("write icon failed: {}", e),
@@ -939,7 +1359,7 @@ pub async fn admin_app_icon(
         }
     };
     if let Some(obj) = manifest.as_object_mut() {
-        obj.insert("icon".to_string(), json!("assets/icon.svg"));
+        obj.insert("icon".to_string(), json!(format!("assets/{}", icon_file)));
     }
     let text = match serde_json::to_string_pretty(&manifest) {
         Ok(text) => text,
@@ -957,12 +1377,7 @@ pub async fn admin_app_icon(
         );
     }
 
-    ok(json!({
-        "iconUrl": format!(
-            "data:image/svg+xml;base64,{}",
-            base64::engine::general_purpose::STANDARD.encode(svg.as_bytes())
-        ),
-    }))
+    ok(json!({ "iconUrl": data_url }))
 }
 
 pub async fn admin_apps_list(http_req: HttpRequest, state: web::Data<AppState>) -> HttpResponse {

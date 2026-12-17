@@ -32,6 +32,8 @@ python build.py      # 前端 + 内置应用 + 后端打包，产物在 output/�
 
 内置应用构建后必须存在 `backend/builtin-apps/{app_id}/{site/index.html,scripts/main.js}`，否则 `build.py` 会失败。`site/` 是生成物、已被忽略；新克隆的仓库在 `cargo check` 或 `cargo run` 前先执行一次 `npm run build:apps`。发布时每个应用打成未压缩的 `builtin-apps/{app_id}.tar`，`builtin-apps.json` 列出本次发布包含的包；运行时直接按 tar 索引读取，不解压到磁盘。
 
+`CHANGELOG.md` 每个版本必须同时包含 `### 中文` 和 `### English` 两组更新说明；用户确认中文说明后，必须同步编写对应的英文说明，再生成更新清单。
+
 ### 调试启动脚本（dev.py）
 
 项目根目录 `dev.py` 用于非阻塞地管理前后端调试进程（后台 `cargo run` + `npm run dev`），跨平台（Windows/Linux），可重复执行：
@@ -158,7 +160,7 @@ backend/src/
 
 - 应用是「静态站点 + 可选 QuickJS 脚本」，清单规范见 `api/apps.md`，提交/上架/权限见 `api/ai_open.md`，Skill CLI 见 `api/skill.md`
 
-- `app.json` 的 `icon` 必填，必须是包内单色线性 SVG；`render` 默认 `embedded`，仅用户明确要求全屏才用 `full`
+- `app.json` 的 `icon` 必填，支持包内单色线性 SVG（≤64 KB）或 PNG/JPEG/WebP/GIF 图片（≤512 KB）；`render` 默认 `embedded`，仅用户明确要求全屏才用 `full`；首页小部件不单独声明图标，统一复用应用图标，AI 不需要为小部件上传图标
 
 - 更新包先进入 `pending/`，必须由管理员在应用管理中确认；不要在代码里自动接受更新
 
@@ -229,7 +231,7 @@ frontend/src/
 
 - 应用默认使用局部页面（`render: embedded`），只有用户明确要求全屏时才使用 `full`，不得自行开发全屏应用
 
-- 应用 `app.json` 必须声明 `icon`，图标统一使用包内单色线性 SVG，并与“文件”“应用”导航图标保持一致；不新增彩色底、渐变底 SVG
+- 应用 `app.json` 必须声明 `icon`，支持包内单色线性 SVG（与“文件”“应用”导航图标保持一致，不新增彩色底、渐变底 SVG）或图片图标（PNG/JPEG/WebP/GIF，直接 100% 填充并圆角裁切，不额外加背景）
 
 ### 组件规范
 

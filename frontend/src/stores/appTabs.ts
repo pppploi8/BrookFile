@@ -74,10 +74,5 @@ export const useAppTabsStore = defineStore('appTabs', () => {
     if (tab && tab.kind === 'app' && title) tab.title = title
   }
 
-  function reset(): void {
-    tabs.value = []
-    activeId.value = ''
-  }
-
-  return { tabs, activeId, activeTab, open, openBuiltin, close, activate, setTitle, reset }
+  return { tabs, activeId, activeTab, open, openBuiltin, close, activate, setTitle }
 })

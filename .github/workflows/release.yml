@@ -216,8 +216,78 @@ jobs:
           name: brookfile_linux_armv7_a5.tar.gz
           path: output/brookfile_linux_armv7_a5.tar.gz
 
+  build-macos-arm64:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install Rust target
+        run: rustup target add aarch64-apple-darwin
+
+      - name: Install frontend dependencies
+        run: npm ci
+        working-directory: frontend
+
+      - name: Build frontend and built-in apps
+        run: |
+          npm run build
+          npm run build:apps
+        working-directory: frontend
+
+      - name: Build backend
+        run: |
+          export BROOKFILE_VERSION="${GITHUB_REF_NAME#v_}"
+          export CARGO_BUILD_JOBS=2
+          cargo build --release --target aarch64-apple-darwin --bin backend
+        working-directory: backend
+
+      - name: Build updater
+        run: |
+          export CARGO_BUILD_JOBS=2
+          cargo build --release --target aarch64-apple-darwin --bin update
+        working-directory: updater
+
+      - name: Sign and package release
+        run: |
+          BIN=backend/target/aarch64-apple-darwin/release/backend
+          UPDATER=updater/target/aarch64-apple-darwin/release/update
+          file "$BIN" "$UPDATER"
+          lipo -archs "$BIN" | grep -q arm64
+          for bin in "$BIN" "$UPDATER"; do
+            codesign --force --sign - "$bin"
+            codesign --verify --strict --verbose=2 "$bin"
+          done
+          python3 release_package.py --binary "$BIN" --updater "$UPDATER" --name brookfile_macos_aarch64 --format tar.gz --output-dir output
+
+      - name: Smoke test release binary
+        run: |
+          SMOKE_DIR=$(mktemp -d)
+          tar -xzf "$GITHUB_WORKSPACE/output/brookfile_macos_aarch64.tar.gz" -C "$SMOKE_DIR"
+          printf '{"port": 39001}\n' > "$SMOKE_DIR/config.json"
+          cd "$SMOKE_DIR"
+          ./brookfile_macos_aarch64 > server.log 2>&1 &
+          SERVER_PID=$!
+          trap 'kill "$SERVER_PID" 2>/dev/null || true; rm -rf "$SMOKE_DIR"' EXIT
+          for i in $(seq 1 30); do
+            if curl -fsS -X POST http://127.0.0.1:39001/api/system/health -o health.json; then
+              break
+            fi
+            sleep 1
+          done
+          cat health.json
+          python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d.get("success") is True and d.get("platform") == "macos-aarch64" and d.get("version") == sys.argv[2], d' health.json "${GITHUB_REF_NAME#v_}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: brookfile_macos_aarch64.tar.gz
+          path: output/brookfile_macos_aarch64.tar.gz
+
   release:
-    needs: [build, build-aarch64, build-armv7]
+    needs: [build, build-aarch64, build-armv7, build-macos-arm64]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -251,6 +321,7 @@ jobs:
           name: ${{ steps.tag.outputs.tag }}
           files: artifacts/*
           generate_release_notes: true
+          allowUpdates: true
 
       - name: Deploy update manifest to GitHub Pages
         uses: peaceiris/actions-gh-pages@v3

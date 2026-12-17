@@ -1,6 +1,6 @@
 # AI 开放与应用数据表
 
-数据库版本：`14`。迁移只追加表与列，旧版本可忽略新结构运行。
+数据库版本：`19`。迁移只追加表与列，旧版本可忽略新结构运行。
 
 ## AI 连接表 (ai_connections)
 
@@ -160,10 +160,41 @@ TTL 到期只把 `running` 置 0，不删除包、绑定、日志或用户数据
 | 字段名 | 数据类型 | 约束 | 描述 |
 | --- | --- | --- | --- |
 | user_id | TEXT | PRIMARY KEY REFERENCES users(id) | 用户 |
-| layout | TEXT | NOT NULL | 首页布局 JSON（条目顺序、文件夹与应用归属、文件夹名称） |
+| pc_layout | TEXT | NOT NULL DEFAULT '' | PC 端首页布局 JSON（条目顺序、文件夹与应用归属、文件夹名称） |
+| mobile_layout | TEXT | NOT NULL DEFAULT '' | 移动端首页布局 JSON |
+| background_image | TEXT | NOT NULL DEFAULT '' | 当前用户选中的共享桌面背景 data URL，空串表示使用默认背景 |
 | updated_at | TIMESTAMP | DEFAULT CURRENT_TIMESTAMP | 更新时间 |
 
-每位用户一条记录，按用户整体覆盖保存；应用清单变化时以应用列表为准，布局只决定顺序与分组。
+每位用户一条记录，PC 与移动端分别覆盖保存各自的布局，当前选中的桌面背景也按用户独立保存。版本 16 升级时会将旧版 `layout` 同时复制到 `pc_layout` 和 `mobile_layout`；版本 17 增加 `background_image` 列；版本 19 将桌面背景图片列表改为全用户共享的 `app_launcher_backgrounds` 表，并把历史图片并入共享表；同时新增全用户共享的 `app_launcher_icons` 图标库与按用户保存的 `app_launcher_icon_overrides` 表。
+
+## 桌面背景共享表 (app_launcher_backgrounds)
+
+| 字段名 | 数据类型 | 约束 | 描述 |
+| --- | --- | --- | --- |
+| id | INTEGER | PRIMARY KEY AUTOINCREMENT | 自增 ID |
+| image | TEXT | NOT NULL UNIQUE | 背景图片 data URL |
+| created_at | TIMESTAMP | DEFAULT CURRENT_TIMESTAMP | 上传时间 |
+
+背景图片列表全用户共享；每个用户只在 `app_launcher_layouts.background_image` 保存自己选中的图片。删除共享图片时会同步清空所有用户对该图片的选中状态，用户下次读取时降级为默认背景。
+
+## 图标共享表 (app_launcher_icons)
+
+| 字段名 | 数据类型 | 约束 | 描述 |
+| --- | --- | --- | --- |
+| id | INTEGER | PRIMARY KEY AUTOINCREMENT | 自增 ID |
+| icon | TEXT | NOT NULL UNIQUE | 图标 data URL（SVG 或 PNG/JPEG/WebP/GIF） |
+| created_at | TIMESTAMP | DEFAULT CURRENT_TIMESTAMP | 上传时间 |
+
+## 用户图标配置表 (app_launcher_icon_overrides)
+
+| 字段名 | 数据类型 | 约束 | 描述 |
+| --- | --- | --- | --- |
+| user_id | TEXT | NOT NULL REFERENCES users(id) | 用户 |
+| app_key | TEXT | NOT NULL | 应用键（`app:{id}` 或 `sys:{id}`） |
+| icon | TEXT | NOT NULL | 当前用户选中的共享图标 data URL |
+| updated_at | TIMESTAMP | DEFAULT CURRENT_TIMESTAMP | 更新时间 |
+
+主键：`(user_id, app_key)`。图标列表全用户共享，每个用户独立保存各应用选中的图标；删除共享图标时会清空所有用户对该图标的引用，读取时也会清理已失效引用并降级为应用默认图标。
 
 ## 应用执行日志表 (app_logs)
 

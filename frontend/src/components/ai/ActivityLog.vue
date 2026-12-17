@@ -95,18 +95,24 @@ function resultLabel(row: Activity): string {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  height: 100%;
+  min-height: 0;
 }
 .log-filters {
   display: flex;
   gap: 8px;
+  flex: 0 0 auto;
 }
 .filter {
   width: 180px;
 }
 .log-table {
+  flex: 1 1 auto;
+  min-height: 0;
   border: 1px solid var(--el-border-color-lighter);
   border-radius: 12px;
-  overflow: hidden;
+  overflow-x: hidden;
+  overflow-y: auto;
 }
 .log-head, .log-row {
   display: grid;
@@ -127,6 +133,7 @@ function resultLabel(row: Activity): string {
 .denied { color: #ef4444; }
 .log-bottom {
   display: flex;
+  flex: 0 0 auto;
   justify-content: flex-end;
   align-items: center;
   gap: 16px;

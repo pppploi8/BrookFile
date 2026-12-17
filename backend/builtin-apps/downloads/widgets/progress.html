@@ -1,0 +1,522 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Download progress</title>
+<style>
+  :root {
+    --bg: #ffffff;
+    --text: #1f2937;
+    --muted: #6b7280;
+    --faint: #9ca3af;
+    --line: rgba(0, 0, 0, 0.07);
+    --accent: #0284c7;
+    --accent-soft: rgba(2, 132, 199, 0.12);
+    --success: #16a34a;
+    --danger: #dc2626;
+    --danger-soft: rgba(220, 38, 38, 0.1);
+  }
+  :root[data-theme="dark"] {
+    --bg: #1b2029;
+    --text: #f3f4f6;
+    --muted: #9ca3af;
+    --faint: #6b7280;
+    --line: rgba(255, 255, 255, 0.08);
+    --accent: #38bdf8;
+    --accent-soft: rgba(56, 189, 248, 0.16);
+    --success: #4ade80;
+    --danger: #f87171;
+    --danger-soft: rgba(248, 113, 113, 0.14);
+  }
+  :root[data-theme="ink"] {
+    --bg: #ffffff;
+    --text: #000000;
+    --muted: #333333;
+    --faint: #666666;
+    --line: #000000;
+    --accent: #000000;
+    --accent-soft: #e6e6e6;
+    --success: #000000;
+    --danger: #000000;
+    --danger-soft: #f0f0f0;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    overflow: hidden;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .card {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+    padding: 28px 8px 6px;
+  }
+  .head {
+    flex: 0 0 auto;
+    padding: 0 2px 5px;
+  }
+  .title-row {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 6px;
+  }
+  .title {
+    font-size: 13px;
+    font-weight: 700;
+    line-height: 1.3;
+    white-space: nowrap;
+  }
+  .count {
+    overflow: hidden;
+    color: var(--muted);
+    font-size: 10px;
+    font-variant-numeric: tabular-nums;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .summary {
+    margin-top: 2px;
+    overflow: hidden;
+    color: var(--muted);
+    font-size: 10px;
+    line-height: 1.35;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+  .error {
+    flex: 0 0 auto;
+    margin: 0 0 4px;
+    padding: 4px 7px;
+    border: 0;
+    border-radius: 6px;
+    background: var(--danger-soft);
+    color: var(--danger);
+    font: inherit;
+    font-size: 10px;
+    line-height: 1.35;
+    text-align: left;
+    cursor: pointer;
+  }
+  .error[hidden] { display: none; }
+  .list {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    gap: 5px;
+    min-height: 0;
+    overflow-x: hidden;
+    overflow-y: auto;
+    padding-right: 1px;
+  }
+  .list::-webkit-scrollbar { width: 4px; }
+  .list::-webkit-scrollbar-thumb {
+    border-radius: 4px;
+    background: var(--line);
+  }
+  .task {
+    display: flex;
+    flex: 0 0 auto;
+    flex-direction: column;
+    gap: 3px;
+    padding: 2px 2px 4px;
+    border-bottom: 1px solid var(--line);
+  }
+  .task:last-child {
+    border-bottom: 0;
+    padding-bottom: 2px;
+  }
+  .line {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 6px;
+  }
+  .name {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 1.35;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .pct {
+    flex: 0 0 auto;
+    color: var(--muted);
+    font-size: 10px;
+    line-height: 1.35;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .bar {
+    width: 100%;
+    height: 4px;
+    overflow: hidden;
+    border-radius: 999px;
+    background: var(--accent-soft);
+  }
+  .bar-fill {
+    height: 100%;
+    border-radius: 999px;
+    background: var(--accent);
+    transition: width 0.3s ease;
+  }
+  .task[data-kind="done"] .bar-fill,
+  .task[data-kind="seeding"] .bar-fill { background: var(--success); }
+  .task[data-kind="paused"] .bar-fill,
+  .task[data-kind="waiting"] .bar-fill { background: var(--faint); }
+  .task[data-kind="error"] .bar-fill { background: var(--danger); }
+  .task[data-kind="error"] .pct { color: var(--danger); }
+  .task[data-kind="done"] .pct,
+  .task[data-kind="seeding"] .pct { color: var(--success); }
+  .task[data-kind="paused"] .bar-fill { width: 100% !important; opacity: 0.55; }
+  .meta {
+    overflow: hidden;
+    color: var(--faint);
+    font-size: 10px;
+    line-height: 1.3;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+  .state {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 0;
+    padding: 4px 8px;
+    color: var(--muted);
+    font-size: 11px;
+    line-height: 1.45;
+    text-align: center;
+  }
+  .state-retry {
+    padding: 4px 10px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--accent-soft);
+    color: var(--accent);
+    font: inherit;
+    font-size: 10px;
+    cursor: pointer;
+  }
+</style>
+</head>
+<body>
+  <div class="card">
+    <div class="head">
+      <div class="title-row">
+        <span class="title" id="title"></span>
+        <span class="count" id="count"></span>
+      </div>
+      <div class="summary" id="summary"></div>
+    </div>
+    <button class="error" id="errorBar" type="button" hidden></button>
+    <div class="list" id="list"></div>
+  </div>
+  <script>
+    (function () {
+      'use strict';
+      var params = new URLSearchParams(location.search);
+      var lang = params.get('lang') === 'en' ? 'en' : 'zh';
+      var theme = params.get('theme');
+      if (theme !== 'dark' && theme !== 'ink') theme = 'light';
+      document.documentElement.lang = lang === 'en' ? 'en' : 'zh-CN';
+      document.documentElement.dataset.theme = theme;
+
+      var text = {
+        zh: {
+          title: '离线下载',
+          loading: '加载中…',
+          loadFailed: '加载失败，点击重试',
+          unavailable: '离线下载暂不可用',
+          empty: '暂无下载任务',
+          retry: '重试',
+          count: function (n) { return n + ' 个任务'; },
+          summary: function (active, waiting) { return '进行中 ' + active + ' · 等待 ' + waiting; },
+          waiting: '等待中',
+          paused: '已暂停',
+          seeding: '做种中',
+          complete: '已完成',
+          metadata: '等待种子',
+          selection: '等待选择',
+          error: '出错',
+          removed: '已移除',
+          unknown: '未知',
+          seed: '做种'
+        },
+        en: {
+          title: 'Downloads',
+          loading: 'Loading…',
+          loadFailed: 'Failed to load. Tap to retry',
+          unavailable: 'Downloads is unavailable',
+          empty: 'No downloads',
+          retry: 'Retry',
+          count: function (n) { return n + (n === 1 ? ' task' : ' tasks'); },
+          summary: function (active, waiting) { return 'Active ' + active + ' · Waiting ' + waiting; },
+          waiting: 'Waiting',
+          paused: 'Paused',
+          seeding: 'Seeding',
+          complete: 'Done',
+          metadata: 'Fetching metadata',
+          selection: 'Select files',
+          error: 'Error',
+          removed: 'Removed',
+          unknown: 'Unknown',
+          seed: 'Seed'
+        }
+      }[lang];
+
+      var titleEl = document.getElementById('title');
+      var countEl = document.getElementById('count');
+      var summaryEl = document.getElementById('summary');
+      var errorEl = document.getElementById('errorBar');
+      var listEl = document.getElementById('list');
+
+      titleEl.textContent = text.title;
+
+      var items = [];
+      var daemon = null;
+      var loading = false;
+      var loadedOnce = false;
+      var loadError = false;
+      var loadErrorText = '';
+
+      function formatBytes(value) {
+        var num = Number(value || 0);
+        if (!isFinite(num) || num <= 0) return '0 B';
+        var units = ['B', 'KB', 'MB', 'GB', 'TB'];
+        var index = 0;
+        while (num >= 1024 && index < units.length - 1) {
+          num /= 1024;
+          index += 1;
+        }
+        var fixed = index === 0 ? 0 : (num >= 100 ? 0 : 1);
+        return num.toFixed(fixed) + ' ' + units[index];
+      }
+
+      function formatSpeed(value) {
+        return formatBytes(value) + '/s';
+      }
+
+      function formatPercent(value) {
+        var num = Math.max(0, Math.min(100, Number(value || 0)));
+        return (Math.round(num * 10) / 10) + '%';
+      }
+
+      function progressOf(task) {
+        if (task.status === 'complete' || task.seeding) return 100;
+        var value = Number(task.progress || 0);
+        if (!isFinite(value)) return 0;
+        return Math.max(0, Math.min(100, value));
+      }
+
+      function kindOf(task) {
+        if (task.status === 'error') return 'error';
+        if (task.phase === 'metadata') return 'waiting';
+        if (task.phase === 'selection' || task.selectionRequired) return 'waiting';
+        if (task.status === 'complete') return 'done';
+        if (task.seeding) return 'seeding';
+        if (task.status === 'active') return 'active';
+        if (task.status === 'waiting') return 'waiting';
+        if (task.status === 'paused') return 'paused';
+        return 'waiting';
+      }
+
+      function labelOf(task, kind) {
+        if (kind === 'error') return text.error;
+        if (task.phase === 'metadata' && task.status !== 'complete') return text.metadata;
+        if (task.phase === 'selection' || task.selectionRequired) return text.selection;
+        if (kind === 'done') return text.complete;
+        if (kind === 'seeding') return text.seeding;
+        if (task.status === 'active') return formatPercent(task.progress);
+        if (task.status === 'waiting') return text.waiting;
+        if (task.status === 'paused') return text.paused;
+        if (task.status === 'removed') return text.removed;
+        return text.unknown;
+      }
+
+      function metaOf(task, kind) {
+        var total = Number(task.totalLength || task.selectedLength || 0);
+        var completed = Number(task.completedLength || 0);
+        var size = total > 0 ? formatBytes(completed) + ' / ' + formatBytes(total) : '';
+        if (kind === 'error') return task.errorMessage || text.error;
+        if (task.phase === 'metadata' && task.status !== 'complete') return task.filename || '';
+        if (kind === 'seeding') {
+          var speed = formatSpeed(task.uploadSpeed);
+          return speed + (Number(task.shareRatio || 0) > 0 ? ' · ' + Number(task.shareRatio).toFixed(2) : '');
+        }
+        if (kind === 'done') return total > 0 ? formatBytes(total) : text.complete;
+        if (task.status === 'active') {
+          return formatSpeed(task.downloadSpeed) + (size ? ' · ' + size : '');
+        }
+        return size || labelOf(task, kind);
+      }
+
+      function weightOf(task) {
+        if (task.status === 'active' && !task.seeding) return 0;
+        if (task.seeding) return 1;
+        if (task.status === 'waiting') return 2;
+        if (task.status === 'paused') return 3;
+        if (task.status === 'error') return 4;
+        if (task.status === 'complete') return 5;
+        return 6;
+      }
+
+      function sortItems(list) {
+        return list.map(function (item, index) {
+          return { item: item, index: index };
+        }).sort(function (a, b) {
+          var diff = weightOf(a.item) - weightOf(b.item);
+          return diff !== 0 ? diff : a.index - b.index;
+        }).map(function (entry) { return entry.item; });
+      }
+
+      function renderSummary() {
+        var active = 0;
+        var waiting = 0;
+        for (var i = 0; i < items.length; i += 1) {
+          if (items[i].status === 'active') active += 1;
+          else if (items[i].status === 'waiting') waiting += 1;
+        }
+        var activeCount = daemon && typeof daemon.numActive === 'number' ? daemon.numActive : active;
+        var waitingCount = daemon && typeof daemon.numWaiting === 'number' ? daemon.numWaiting : waiting;
+        var total = daemon && typeof daemon.numStopped === 'number' ? activeCount + waitingCount + daemon.numStopped : items.length;
+        countEl.textContent = text.count(total);
+        var summary = text.summary(activeCount, waitingCount);
+        var downloadSpeed = Number(daemon && daemon.downloadSpeed || 0);
+        var uploadSpeed = Number(daemon && daemon.uploadSpeed || 0);
+        if (downloadSpeed > 0) summary += ' · ↓ ' + formatSpeed(downloadSpeed);
+        else if (uploadSpeed > 0) summary += ' · ↑ ' + formatSpeed(uploadSpeed);
+        summaryEl.textContent = summary;
+      }
+
+      function renderTask(task) {
+        var kind = kindOf(task);
+        var row = document.createElement('div');
+        row.className = 'task';
+        row.dataset.kind = kind;
+
+        var line = document.createElement('div');
+        line.className = 'line';
+        var nameEl = document.createElement('span');
+        nameEl.className = 'name';
+        nameEl.textContent = task.filename || task.gid || '';
+        nameEl.title = nameEl.textContent;
+        var pctEl = document.createElement('span');
+        pctEl.className = 'pct';
+        pctEl.textContent = labelOf(task, kind);
+        line.appendChild(nameEl);
+        line.appendChild(pctEl);
+
+        var bar = document.createElement('div');
+        bar.className = 'bar';
+        var fill = document.createElement('div');
+        fill.className = 'bar-fill';
+        fill.style.width = progressOf(task) + '%';
+        bar.appendChild(fill);
+
+        var meta = document.createElement('div');
+        meta.className = 'meta';
+        meta.textContent = metaOf(task, kind);
+
+        row.appendChild(line);
+        row.appendChild(bar);
+        row.appendChild(meta);
+        return row;
+      }
+
+      function render() {
+        renderSummary();
+        errorEl.hidden = !loadError;
+        errorEl.textContent = loadError ? loadErrorText : '';
+        listEl.innerHTML = '';
+        if (loading && !loadedOnce) {
+          var loadingEl = document.createElement('div');
+          loadingEl.className = 'state';
+          loadingEl.textContent = text.loading;
+          listEl.appendChild(loadingEl);
+          return;
+        }
+        if (loadError && !items.length) {
+          var retryEl = document.createElement('button');
+          retryEl.type = 'button';
+          retryEl.className = 'state state-retry';
+          retryEl.textContent = text.retry;
+          retryEl.addEventListener('click', function () { load(); });
+          listEl.appendChild(retryEl);
+          return;
+        }
+        if (!items.length) {
+          var emptyEl = document.createElement('div');
+          emptyEl.className = 'state';
+          emptyEl.textContent = text.empty;
+          listEl.appendChild(emptyEl);
+          return;
+        }
+        for (var i = 0; i < items.length; i += 1) {
+          listEl.appendChild(renderTask(items[i]));
+        }
+      }
+
+      function load() {
+        if (loading) return;
+        loading = true;
+        if (!loadedOnce) render();
+        var bridge = window.bf;
+        if (!bridge || typeof bridge.call !== 'function') {
+          loading = false;
+          loadError = true;
+          loadErrorText = text.unavailable;
+          render();
+          return;
+        }
+        bridge.call('taskList', { limit: 50 }).then(function (result) {
+          loading = false;
+          loadedOnce = true;
+          loadError = false;
+          loadErrorText = '';
+          items = sortItems(result && Array.isArray(result.items) ? result.items : []);
+          daemon = result && result.daemon ? result.daemon : null;
+          render();
+        }).catch(function (error) {
+          loading = false;
+          loadError = true;
+          var code = error && error.fail_code;
+          loadErrorText = (code === 'NOT_LOGGED_IN' || code === 'APP_NOT_AVAILABLE') ? text.unavailable : text.loadFailed;
+          render();
+        });
+      }
+
+      errorEl.addEventListener('click', function () { load(); });
+      window.addEventListener('message', function (event) {
+        if (event.origin !== location.origin) return;
+        if (event.data && event.data.type === 'bf-widget-refresh') load();
+      });
+      document.addEventListener('visibilitychange', function () {
+        if (document.visibilityState === 'visible') load();
+      });
+      setInterval(function () {
+        if (document.visibilityState !== 'hidden') load();
+      }, 3000);
+
+      load();
+    })();
+  </script>
+</body>
+</html>

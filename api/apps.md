@@ -28,13 +28,14 @@
 | name | string | 应用名，≤32 字 |
 | version | string | 语义化版本，如 `1.0.0` |
 | description | string | 简介 |
-| icon | string | 必填。包内 SVG 相对路径，如 `assets/icon.svg`；≤64 KB，随应用列表展示，管理员也可在「应用管理」上传替换 |
+| icon | string | 必填。包内图标相对路径，支持 SVG（如 `assets/icon.svg`，≤64 KB）或 PNG/JPEG/WebP/GIF 图片（如 `assets/icon.png`，≤512 KB），随应用列表展示，管理员也可在「应用管理」上传替换 |
 | form | string | `static`（页面）或 `tunnel`（通道） |
 | render | string | 可选：`embedded`（局部，默认）或 `full`（全屏）。除非用户明确要求全屏，必须使用 `embedded` |
 | page | string | 静态页入口，`form=static` 必填且文件存在 |
 | entry | object | `{ script, method }`，脚本内导出的入口函数 |
 | dirs | array | `[{ key, name, required? }]`，最多 8 项；`key` 小写字母/数字/下划线，≤32；`required` 默认 `true`，为 `false` 时未绑定目录也可打开页面 |
 | programs | array | 可选 `[{ key, name, command, required? }]`，声明应用要启动的本机程序，最多 8 项。`key` 小写字母/数字/下划线，≤32，且应用内唯一；`name` 必填，≤40 字；`command` 是不含路径分隔符的可执行文件名（如 `aria2c`）；`required` 默认 `true`。脚本只能按 key 启动，不能传自定义路径或程序名 |
+| widgets | array | 可选 `[{ id, name, description, entry, settings?, width, height, min_width?, min_height?, max_width?, max_height?, actions? }]`，声明首页小部件，最多 16 项。`id` 合法 key 且唯一；`name` ≤32 字；`description` ≤120 字；`entry` 是包内 HTML 相对路径；`settings` 可选，是进入「设置」菜单时在弹窗中打开的包内 HTML 相对路径；默认宽高 1–8 格，最小/最大宽高缺省 1/8 且需包含默认尺寸；`max_width` 仅限制移动端（移动端同时最多 4 列），PC 端宽度不受 `max_width` 限制，缩放范围由桌面网格区域决定；`actions` 最多 16 个合法函数名；小部件不单独声明图标，统一复用应用图标 |
 | tunnels | array | `[{ name, type }]`，`type` 为 `http`/`ws`/`tcp` |
 | lifecycle | object | 可选 `{ start, stop }` 函数名 |
 | background | object | 可选 `{ script, module }` 常驻脚本；`script` 是脚本路径，`module` 是启动时调用的初始化函数名（默认 `init`） |
@@ -49,13 +50,79 @@
 
 > 局部页面（`embedded`）是默认形态。只有用户明确要求全屏时才允许声明 `render: "full"`；未声明 `render` 时按 `embedded` 处理。
 
-> `icon` 必填：必须在 `app.json` 声明包内单色线性 SVG 图标，且文件真实存在；不能依赖宿主首字母色块兜底。
+> `icon` 必填：必须在 `app.json` 声明包内图标文件，且文件真实存在；不能依赖宿主首字母色块兜底。SVG 图标保持单色线性风格（主题继承色、缩小显示）；PNG/JPEG/WebP/GIF 图片图标不额外加背景，按 100% 宽高填充并强制圆角裁切。
 
 校验失败时提交接口返回 `success=false` 且 `data.errors` 为全部错误。
 
 ## 应用数据目录
 
 `app.json.dirs` 声明的是应用私有数据目录，不是普通网盘目录。用户的 AI 目录授权、Skill 的 `fs` 文件接口和普通文件管理接口都不能读取或修改这里的数据；应用上线后数据由应用自己管理。Agent 需要查询或写入时，先通过 `app status <app_id>` 查看 `cli` 声明，再调用 `app call`。未声明 `cli` 的应用没有 Agent 数据接口，只能由用户在页面操作。
+
+## 小部件
+
+应用可在 `app.json.widgets` 声明首页小部件，最多 16 项；只对已上架、用户已启用且 required 目录已绑定的应用展示。每个小部件是一份独立的 HTML 入口，宿主通过 iframe 渲染并注入 `BF_APP` 与 `bf.js`，同时附加 `?lang=zh|en&theme=light|dark|ink` 查询参数：
+
+```json
+{
+  "widgets": [
+    {
+      "id": "today_events",
+      "name": "今日事项",
+      "description": "显示今天的全部日程",
+      "entry": "widgets/today-events.html",
+      "width": 3,
+      "height": 3,
+      "min_width": 2,
+      "min_height": 2,
+      "max_width": 4,
+      "max_height": 8,
+      "actions": ["eventList", "eventSetCompleted"]
+    }
+  ]
+}
+```
+
+### 清单与尺寸
+
+- `id` 为小写字母/数字/下划线组成的合法 key（≤32，唯一）；`name` 必填且 ≤32 字；`description` ≤120 字；`entry` 与可选的 `settings` 必须是包内相对 HTML 路径且文件真实存在；需要设置菜单时在 `settings` 声明设置页路径。
+- 小部件不支持单独的 `icon` 字段，也不需要提供或上传图标文件；小部件目录中的 `iconUrl` 直接复用应用 `app.json.icon` 所声明的应用图标（包含管理员在「应用管理」更换后的图标）。
+- `width` / `height` 是默认格数，范围 1–8；`min_width` / `min_height` / `max_width` / `max_height` 缺省为 1 / 1 / 8 / 8，且必须包含默认尺寸。
+- `actions` 最多 16 个合法的导出函数名（不重复），列出小部件及设置页会通过 `bf.call` 调用的函数；对应函数必须在入口脚本中导出。
+- 宽高统一用桌面单元格数量表示；PC 布局按绝对格坐标定位，宽度不受 `max_width` 限制并按桌面网格区域缩放；移动端布局按 4 列流式网格跨格排布并受 `max_width`（最多 4 列）限制。PC 与移动端布局分别保存在 `pc_layout` / `mobile_layout`。
+- 小部件入口通过 `GET /api/apps/{app_id}/widget/{widget_id}` 访问，需要登录、应用处于 `active` 状态且声明了对应 `widget_id`；声明 `settings` 时，设置页通过 `GET /api/apps/{app_id}/widget/{widget_id}/settings` 访问。两个路由都以 `text/html; charset=utf-8`、`Cache-Control: no-store` 返回注入 SDK 后的 HTML，并设置 `window.BF_APP.mode = "widget"`。
+- 小部件与设置页的 SDK 使用共享 WebSocket 模式：首页只维护一条 `GET /api/widgets/ws` 连接，页面内的 `bf.call`、`bf.onPush` 由 `bf.js` 通过 `postMessage` 交给宿主，在共享连接上按请求 ID 多路复用；响应和推送再转发回对应 iframe。页面代码无需感知传输方式，也不能自行 `fetch`、`XMLHttpRequest` 或 `new WebSocket` 请求应用接口/通知，否则会绕过首页共享连接。普通应用页面保持 `mode = "http"`，`bf.call` 直接走 HTTP，`bf.onPush` 走应用独立推送连接。
+- `POST /api/ai/launcher/widgets/list` 返回当前用户可添加的小部件目录，每项含 `id`、`appId`、`widgetId`、`name`、`description`、`appName`、`iconUrl`（复用应用图标）、`entryUrl`、`settingsUrl`（未声明为 `null`）、`width`、`height`、`minWidth`、`minHeight`、`maxWidth`、`maxHeight`、`actions`。
+
+### 页面与宿主交互规范
+
+- 小部件 HTML 必须是自包含的单文件页面，CSS 与 JS 内联，不引用包内其他相对路径静态资源或外部 CDN；页面在 iframe 内以 `100%` 宽高渲染，`html, body` 设置 `margin: 0; height: 100%; overflow: hidden`，内容超出时由内部列表滚动，不得固定假设默认格数宽度。
+- 必须适配 `min_width/min_height` 到最大尺寸的所有可用空间：窄尺寸下标题、文件名等单行省略，宽尺寸下允许展示更多信息，不能出现横向滚动条或内容溢出。
+- 主题通过 `?theme=light|dark|ink` 传入：将 `document.documentElement.dataset.theme` 设为该值，三套主题都要保证文字、背景、边框、进度条、错误/成功状态的对比度；不要依赖宿主的 Element Plus CSS 变量（iframe 内不加载）。字体使用系统无衬线字体栈。
+- 语言通过 `?lang=zh|en` 传入：设置 `document.documentElement.lang`，所有标题、按钮、状态、错误和空态文案都要提供中英文；内置应用的目录名称和描述在宿主 `frontend/src/i18n/locales/{zh,en}.ts` 的 `launcher.widgets.{appId}_{widgetId}` 中同步提供。
+- 宿主会在顶部固定覆盖约 26px 的拖拽条用于拖动小部件，内容需预留顶部空间（建议 `padding-top: 28px`）；右下角有宿主常驻的「⋯」菜单（PC 还有缩放手柄），不要把关键按钮放在右下角，必要时增加底部或右侧留白。小部件内部交互（点击、输入、标记完成等）必须通过 `bf.call(method, payload)` 调用本应用导出函数完成；通知必须通过 `bf.onPush(handler)` 订阅。不要直接请求 `/api/apps/...` 接口或自建 WebSocket，也不要依赖 `alert` / `confirm` / 原生右键菜单。
+- 必须处理加载中、加载失败重试、空数据、正常内容和操作失败提示；异步操作要防重复点击，失败时回滚乐观更新并展示可读错误（`NOT_LOGGED_IN` / `APP_NOT_AVAILABLE` 等不可用状态不要显示原始错误码）。
+- 宿主在窗口重新聚焦、页面恢复可见或关闭设置弹窗后会通过 `postMessage` 发送 `{ type: 'bf-widget-refresh' }`；小部件监听 `message` 时先校验 `event.origin === location.origin`，收到后按需重新拉取数据。也可以监听 `visibilitychange` 在页面可见时刷新；定时刷新只在页面可见时执行，并避免上一次请求未完成时重复发起。后台刷新成功后直接更新已有内容，不要整块闪回加载态。
+
+### 设置菜单协议
+
+- 只有声明 `settings` 的小部件才会在 PC 右键菜单及 PC/移动端右下角「⋯」菜单中显示「设置」项；小部件自身不内嵌设置入口，设置统一从宿主菜单进入。点击后宿主在屏幕中央打开弹窗 iframe 加载设置页（同 SDK 注入与 `?lang=&theme=` 参数），弹窗底部由宿主提供「取消」和「保存」按钮。
+- 设置页加载并读取当前配置成功后，向宿主发送 `{ type: 'bf-widget-settings-ready' }`；未发送 ready 前宿主「保存」按钮保持禁用。
+- 设置页内的选择（切换笔记、取消选择等）只修改页面本地草稿，不能立即调用导出函数写入配置；只有收到宿主发送的 `{ type: 'bf-widget-settings-save' }` 后才提交。提交成功回复 `{ type: 'bf-widget-settings-saved', ok: true }`，宿主关闭弹窗并重新加载该小部件；提交失败回复 `{ type: 'bf-widget-settings-saved', ok: false }`，宿主保持弹窗打开，设置页需展示错误并允许重试或修改选择。
+- 用户点击「取消」或直接关闭弹窗时，设置页内的草稿必须丢弃，不写入任何配置；所有 `postMessage` 同样校验 `event.origin === location.origin`。
+- 配置保存到应用自己的数据目录（随用户目录绑定隔离），不要写到普通网盘目录。设置页需覆盖加载中、加载失败重试、空列表、搜索无结果和当前配置失效（如笔记本加密/笔记被删除）等状态，并提供「取消选择」等恢复默认的入口；保存后小部件重新加载时应读取最新配置。
+
+### 内置小部件说明
+
+- 内置日程应用提供 `today_events`（今日事项）小部件，调用 `eventList` 与 `eventSetCompleted` 读写完成状态。
+- 内置云笔记应用提供 `quick_note`（快速记录）小部件，声明 `settings` 页 `widgets/quick-note-settings.html`；设置页用 `quickNoteOptions` / `quickNoteSelect` / `quickNoteClear` 选择或取消一篇非加密笔记，仅在点击弹窗底部「保存」后提交选择，小部件用 `quickNoteWidgetGet` / `quickNoteWidgetSave` 展示内容并自动保存速记，加密笔记本会被拒绝。
+- 内置离线下载应用提供 `progress`（下载进度）小部件，使用 `taskList` 每 3 秒刷新任务列表、进度、下载/上传速度与做种/错误状态，只读展示。
+
+### 开发验收清单
+
+- 在移动端 4 列网格和 PC 桌面分别添加小部件，验证拖动、缩放、移除、右键/「⋯」菜单与刷新后布局保持；测试默认尺寸、最小尺寸和较宽/较高尺寸。
+- 在 `light` / `dark` / `ink` 三套主题与 `zh` / `en` 两种语言下逐项检查标题、空态、加载态、错误态和交互控件，无文字截断、重叠或对比度问题。
+- 验证点击小部件内交互按钮能保存并支持失败回滚；声明 `settings` 时验证「取消不生效、保存后生效并刷新」、搜索、清除选择和配置失效提示。
+- 控制台无未处理异常；页面不产生外部网络请求；不修改宿主 DOM，不调用浏览器原生弹窗。
 
 ## 程序声明与查找
 
@@ -201,9 +268,9 @@ curl -X POST https://<BrookFile 地址>/api/open/v1/apps/<app_id>/<method> \
 - 自制应用的入口 URL 是 `/api/apps/{app_id}/site/v{revision}/`，`revision` 存在 `meta.json`，由服务端在管理员接受更新时递增。版本路径下的非 HTML 资源使用 `public,max-age=31536000,immutable`；旧的 `/site/` 路径会重定向到当前版本路径。
 - 自制应用的资源引用应使用相对路径或 `bf.site(path)`，不要写死 `/api/apps/{app_id}/site/assets/...`，否则更新后仍可能命中旧路径。
 
-页面里的 `bf` 提供 `call(method, payload)`、`file(method, payload)`、`save(method, fileOrBlob, payload)`、`push.on(handler)`、`channel(name)`、`tunnel(name)`、`app`、`setTheme`、`onTheme`、`chrome`。`bf.file` 返回 `Blob`；`bf.save` 先调用脚本方法取得上传票据，再把文件以 `multipart/form-data` 直接流式写入 Rust，文件内容不经过 QuickJS。`bf.app` 为 `{ id, appId, name, version, revision, api, tunnels }`；`bf.site(path)` 返回当前应用带 revision 的静态资源地址；`bf.tunnel(name)` 对 `http` 返回 `{ url(path), request(path, init) }`，对 `ws`/`tcp` 返回 `{ connect() }`。`bf.channel(name)` 支持 `send`、`onmessage`、`onopen`、`onclose`、`onpeers` 属性与指数退避重连。
+页面里的 `bf` 提供 `call(method, payload)`、`file(method, payload)`、`save(method, fileOrBlob, payload)`、`onPush(handler)`、`channel(name)`、`tunnel(name)`、`app`、`setTheme`、`onTheme`、`chrome`。`bf.file` 返回 `Blob`；`bf.save` 先调用脚本方法取得上传票据，再把文件以 `multipart/form-data` 直接流式写入 Rust，文件内容不经过 QuickJS。`bf.app` 为 `{ id, appId, name, version, revision, api, mode, tunnels }`，`mode` 为 `http`（普通应用页面）或 `widget`（首页小部件与设置页）；`bf.site(path)` 返回当前应用带 revision 的静态资源地址；`bf.tunnel(name)` 对 `http` 返回 `{ url(path), request(path, init) }`，对 `ws`/`tcp` 返回 `{ connect() }`。`bf.channel(name)` 支持 `send`、`onmessage`、`onopen`、`onclose`、`onpeers` 属性与指数退避重连。
 
-`bf.theme()` 返回当前主题 `light` / `dark`；`bf.onTheme(handler)` 注册后立即以当前主题回调一次，运行中主题切换时再次回调。宿主打开应用时在 iframe URL 带 `?theme=light|dark`，运行中通过 `bf:theme` `postMessage` 同步；应用可直接用 `html.dark` 选择器适配，也可订阅 `bf.onTheme` 手动切换样式。
+`bf.theme()` 返回当前主题 `light` / `dark` / `ink`；`bf.onTheme(handler)` 注册后立即以当前主题回调一次，运行中主题切换时再次回调。宿主打开应用时在 iframe URL 带 `?theme=light|dark|ink`，运行中通过 `bf:theme` `postMessage` 同步；应用可直接用 `html.dark` / `html.ink` 选择器适配，也可订阅 `bf.onTheme` 手动切换样式。
 
 `bf.chrome` 用于修改宿主应用工具栏：`available` 表示当前是否嵌在宿主中；`setTitle(title)` 修改标题；`hideTitle()` / `showTitle()` 隐藏或显示宿主标题栏（全屏模式为 `AiAppRunner` 顶部工具栏，局部模式为 `Home` 顶部标题栏），`isTitleVisible()` 返回最近一次设置的状态；`setActions([{ id, label, icon }])` 设置最多 6 个扩展按钮，`addAction(action)` 追加一个，`removeAction(id)` 删除一个，`clearActions()` 清空；`icon` 可选 `back`、`refresh`、`folder`、`star`、`bookmark`、`toc`、`fullscreen`、`notes`、`settings`、`document`、`plus`、`edit`、`delete`、`lock`、`key`、`search`；`onAction(handler)` 监听按钮点击，返回取消监听函数。`onBeforeClose(handler)` 注册关闭前拦截，`handler` 返回 `true` 表示允许关闭、`false` 表示取消，异步返回也支持；未注册时宿主直接关闭。
 
@@ -265,6 +332,7 @@ dev 页面注入的 `BF_APP.api` 为 `/api/dev-apps`，因此 `bf.call`、`bf.fi
 | --- | --- |
 | `GET /api/apps/{app_id}/ws` | 应用推送通道；服务端帧 `{ "t":"msg", "data": ... }` |
 | `GET /api/apps/{app_id}/ws/{channel}` | 频道；首帧 `{ "t":"peers", "peers":[...] }`，客户端发 `{ "t":"msg", "data": ... }`，其他成员收到 `{ "t":"msg", "data": ... }` |
+| `GET /api/widgets/ws` | 首页小部件共享连接（仅宿主 `bf.js` 桥接使用）；客户端帧 `{ "t":"call", "id", "app", "method", "params" }` 返回 `{ "t":"result", "id", "success", ... }`，`{ "t":"subscribe"|"unsubscribe", "app" }` 管理通知订阅，服务端推送 `{ "t":"push", "app", "data": ... }` |
 
 频道名只允许字母、数字、`_`、`-`。推送与频道仅对已启用应用的定时任务、后台脚本和页面开放。
 

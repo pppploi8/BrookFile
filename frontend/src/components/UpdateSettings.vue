@@ -115,7 +115,7 @@
             <span v-if="entry.date" class="changelog-date">{{ formatDate(entry.date) }}</span>
           </div>
           <ul class="changelog-list">
-            <li v-for="(change, index) in entry.changes" :key="index">{{ change }}</li>
+            <li v-for="(change, index) in changelogChanges(entry)" :key="index">{{ change }}</li>
           </ul>
         </div>
       </div>
@@ -156,7 +156,7 @@ import {
   type UpdateStatusResponse,
 } from '@/api/system'
 
-const { t, te } = useI18n()
+const { t, te, locale } = useI18n()
 
 const checking = ref(false)
 const starting = ref(false)
@@ -170,6 +170,11 @@ const checked = ref(false)
 const publishedAt = ref('')
 const releaseUrl = ref('')
 const changelog = ref<UpdateChangelogEntry[]>([])
+
+function changelogChanges(entry: UpdateChangelogEntry): string[] {
+  if (locale.value === 'en') return entry.changes_en?.length ? entry.changes_en : entry.changes
+  return entry.changes?.length ? entry.changes : entry.changes_en || []
+}
 const assetSize = ref(0)
 const checkError = ref('')
 const actionError = ref('')

@@ -112,6 +112,7 @@ async function openDb() {
   try { await dbPromise.exec('ALTER TABLE events ADD COLUMN reminder_day INTEGER NOT NULL DEFAULT 0'); } catch (error) {}
   try { await dbPromise.exec('ALTER TABLE events ADD COLUMN reminder_time TEXT NOT NULL DEFAULT \'09:00\''); } catch (error) {}
   await dbPromise.exec('CREATE INDEX IF NOT EXISTS idx_events_start ON events(start_at)');
+  await dbPromise.exec('CREATE TABLE IF NOT EXISTS event_completions (event_id TEXT NOT NULL, occurrence_id TEXT NOT NULL, completed_at TEXT NOT NULL, PRIMARY KEY (event_id, occurrence_id))');
   await dbPromise.exec('CREATE TABLE IF NOT EXISTS holiday_cache (year INTEGER PRIMARY KEY, data TEXT NOT NULL, fetched_at TEXT NOT NULL)');
   return dbPromise;
 }
@@ -490,13 +491,49 @@ export async function eventList(payload) {
 
   const db = await openDb();
   const rows = (await db.query('SELECT * FROM events ORDER BY start_at ASC')).rows || [];
+  const completedRows = (await db.query('SELECT event_id, occurrence_id FROM event_completions')).rows || [];
+  const completedSet = {};
+  for (const item of completedRows) completedSet[item.event_id + '|' + item.occurrence_id] = true;
   const items = [];
   for (const row of rows) {
     const occurrences = occurrencesInRange(row, rangeStart, rangeEnd);
-    for (const occurrence of occurrences) items.push(occurrence);
+    for (const occurrence of occurrences) {
+      occurrence.completed = !!completedSet[occurrence.id + '|' + occurrence.occurrence_id];
+      items.push(occurrence);
+    }
   }
   sortOccurrences(items);
   return { success: true, items: items };
+}
+
+export async function eventSetCompleted(payload) {
+  payload = payload || {};
+  const id = String(payload.id || '').trim();
+  const occurrenceId = String(payload.occurrence_id || '').trim();
+  if (!id) fail('缺少日程 ID', 'INVALID_ID');
+  if (!occurrenceId) fail('缺少日程实例 ID', 'INVALID_OCCURRENCE');
+  const db = await openDb();
+  const rows = (await db.query('SELECT * FROM events WHERE id = ?', [id])).rows || [];
+  if (!rows.length) fail('日程不存在', 'NOT_FOUND');
+  const dateText = occurrenceId.split('|')[0];
+  const date = parseDateOnly(dateText);
+  if (!date) fail('日程实例无效', 'INVALID_OCCURRENCE');
+  const rangeStart = startOfDay(date);
+  const rangeEnd = addDays(rangeStart, 1);
+  const match = occurrencesInRange(rows[0], rangeStart, rangeEnd).find(function (item) {
+    return item.occurrence_id === occurrenceId;
+  });
+  if (!match) fail('日程实例不存在', 'NOT_FOUND');
+  const completed = payload.completed === true;
+  if (completed) {
+    await db.exec(
+      'INSERT INTO event_completions (event_id, occurrence_id, completed_at) VALUES (?, ?, ?) ON CONFLICT(event_id, occurrence_id) DO UPDATE SET completed_at = excluded.completed_at',
+      [id, occurrenceId, nowText()]
+    );
+  } else {
+    await db.exec('DELETE FROM event_completions WHERE event_id = ? AND occurrence_id = ?', [id, occurrenceId]);
+  }
+  return { success: true, id: id, occurrence_id: occurrenceId, completed: completed };
 }
 
 export async function eventGet(payload) {
@@ -531,6 +568,7 @@ export async function eventSave(payload) {
         event.reminder_minutes, event.reminder_day, event.reminder_time, event.location, event.description, updatedAt, event.id
       ]
     );
+    await db.exec('DELETE FROM event_completions WHERE event_id = ?', [event.id]);
   } else {
     await db.exec(
       'INSERT INTO events (id, title, start_at, duration_minutes, all_day, repeat_rule, reminder_minutes, reminder_day, reminder_time, location, description, created_at, updated_at, last_reminded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, \'\')',
@@ -549,6 +587,7 @@ export async function eventDelete(payload) {
   if (!id) fail('缺少日程 ID', 'INVALID_ID');
   const db = await openDb();
   await db.exec('DELETE FROM events WHERE id = ?', [id]);
+  await db.exec('DELETE FROM event_completions WHERE event_id = ?', [id]);
   return { success: true };
 }
 

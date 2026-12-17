@@ -1,0 +1,464 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Today</title>
+<style>
+  :root {
+    --bg: #ffffff;
+    --text: #1f2937;
+    --muted: #6b7280;
+    --faint: #9ca3af;
+    --line: rgba(0, 0, 0, 0.07);
+    --hover: rgba(2, 132, 199, 0.08);
+    --accent: #0284c7;
+    --accent-soft: rgba(2, 132, 199, 0.12);
+    --danger: #dc2626;
+    --danger-soft: rgba(220, 38, 38, 0.1);
+  }
+  :root[data-theme="dark"] {
+    --bg: #1b2029;
+    --text: #f3f4f6;
+    --muted: #9ca3af;
+    --faint: #6b7280;
+    --line: rgba(255, 255, 255, 0.08);
+    --hover: rgba(56, 189, 248, 0.12);
+    --accent: #38bdf8;
+    --accent-soft: rgba(56, 189, 248, 0.16);
+    --danger: #f87171;
+    --danger-soft: rgba(248, 113, 113, 0.14);
+  }
+  :root[data-theme="ink"] {
+    --bg: #ffffff;
+    --text: #000000;
+    --muted: #333333;
+    --faint: #666666;
+    --line: #000000;
+    --hover: #eeeeee;
+    --accent: #000000;
+    --accent-soft: #e6e6e6;
+    --danger: #000000;
+    --danger-soft: #f0f0f0;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    overflow: hidden;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .card {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+    padding: 9px 8px 6px;
+  }
+  .head {
+    flex: 0 0 auto;
+    padding: 0 2px 6px;
+  }
+  .title-row {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 6px;
+  }
+  .title {
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: 0.01em;
+    white-space: nowrap;
+  }
+  .date {
+    overflow: hidden;
+    color: var(--muted);
+    font-size: 10px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .summary {
+    margin-top: 3px;
+    color: var(--muted);
+    font-size: 10px;
+    font-variant-numeric: tabular-nums;
+  }
+  .error {
+    flex: 0 0 auto;
+    margin: 0 0 5px;
+    padding: 4px 7px;
+    border-radius: 6px;
+    background: var(--danger-soft);
+    color: var(--danger);
+    font-size: 10px;
+    line-height: 1.35;
+  }
+  .list {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    gap: 3px;
+    min-height: 0;
+    overflow-x: hidden;
+    overflow-y: auto;
+    padding-right: 1px;
+  }
+  .list::-webkit-scrollbar { width: 4px; }
+  .list::-webkit-scrollbar-thumb {
+    border-radius: 4px;
+    background: var(--line);
+  }
+  .item {
+    display: flex;
+    align-items: flex-start;
+    width: 100%;
+    gap: 7px;
+    padding: 6px 5px;
+    border: 0;
+    border-radius: 7px;
+    background: transparent;
+    color: inherit;
+    text-align: left;
+    cursor: pointer;
+    transition: background 0.12s ease;
+  }
+  .item:hover { background: var(--hover); }
+  .item:active { transform: scale(0.99); }
+  .item[disabled] { cursor: progress; opacity: 0.65; }
+  .check {
+    display: flex;
+    flex: 0 0 15px;
+    align-items: center;
+    justify-content: center;
+    width: 15px;
+    height: 15px;
+    margin-top: 1px;
+    border: 1.5px solid var(--faint);
+    border-radius: 5px;
+    color: #ffffff;
+    font-size: 10px;
+    font-weight: 700;
+    line-height: 1;
+    transition: background 0.12s ease, border-color 0.12s ease;
+  }
+  .item.completed .check {
+    border-color: var(--accent);
+    background: var(--accent);
+  }
+  :root[data-theme="ink"] .item.completed .check { color: #ffffff; }
+  .info {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    gap: 1px;
+    min-width: 0;
+  }
+  .line {
+    display: flex;
+    align-items: baseline;
+    gap: 5px;
+    min-width: 0;
+  }
+  .time {
+    flex: 0 0 auto;
+    color: var(--accent);
+    font-size: 10px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+  .time.all-day { color: var(--danger); }
+  .item-title {
+    overflow: hidden;
+    font-size: 11.5px;
+    font-weight: 500;
+    line-height: 1.35;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .item.completed .time { color: var(--faint); }
+  .item.completed .item-title {
+    color: var(--faint);
+    text-decoration: line-through;
+  }
+  .meta {
+    overflow: hidden;
+    color: var(--muted);
+    font-size: 10px;
+    line-height: 1.3;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .item.completed .meta { color: var(--faint); }
+  .state {
+    display: flex;
+    flex: 1 1 auto;
+    align-items: center;
+    justify-content: center;
+    padding: 10px 6px;
+    color: var(--muted);
+    font-size: 11px;
+    line-height: 1.5;
+    text-align: center;
+  }
+</style>
+</head>
+<body>
+  <div class="card">
+    <div class="head">
+      <div class="title-row">
+        <span class="title" id="title"></span>
+        <span class="date" id="dateLabel"></span>
+      </div>
+      <div class="summary" id="summary"></div>
+    </div>
+    <div class="error" id="errorBar" hidden></div>
+    <div class="list" id="list"></div>
+  </div>
+  <script>
+    (function () {
+      'use strict';
+      var params = new URLSearchParams(location.search);
+      var lang = params.get('lang') === 'en' ? 'en' : 'zh';
+      var theme = params.get('theme');
+      if (theme !== 'dark' && theme !== 'ink') theme = 'light';
+      document.documentElement.lang = lang === 'en' ? 'en' : 'zh-CN';
+      document.documentElement.dataset.theme = theme;
+
+      var text = {
+        zh: {
+          title: '今日事项',
+          summary: function (done, total) { return total ? '已完成 ' + done + ' / ' + total : '0 项'; },
+          allDay: '全天',
+          empty: '今天没有事项',
+          loading: '正在加载…',
+          loadFailed: '事项加载失败，点击重试',
+          actionFailed: '操作失败，请重试',
+          unavailable: '日程应用暂不可用',
+          markDone: '标记完成',
+          markUndo: '取消完成'
+        },
+        en: {
+          title: 'Today',
+          summary: function (done, total) { return total ? done + ' of ' + total + ' done' : '0 items'; },
+          allDay: 'All day',
+          empty: 'No events today',
+          loading: 'Loading…',
+          loadFailed: 'Failed to load. Tap to retry',
+          actionFailed: 'Action failed. Try again',
+          unavailable: 'Schedule is unavailable',
+          markDone: 'Mark as done',
+          markUndo: 'Mark as not done'
+        }
+      }[lang];
+
+      var titleEl = document.getElementById('title');
+      var dateEl = document.getElementById('dateLabel');
+      var summaryEl = document.getElementById('summary');
+      var errorEl = document.getElementById('errorBar');
+      var listEl = document.getElementById('list');
+      var items = [];
+      var loading = false;
+      var loaded = false;
+      var loadError = false;
+      var pending = {};
+      var errorTimer = null;
+
+      titleEl.textContent = text.title;
+
+      function pad(value) { return value < 10 ? '0' + value : String(value); }
+      function todayKey() {
+        var now = new Date();
+        return now.getFullYear() + '-' + pad(now.getMonth() + 1) + '-' + pad(now.getDate());
+      }
+      function dateLabel() {
+        var now = new Date();
+        try {
+          return now.toLocaleDateString(lang === 'en' ? 'en-US' : 'zh-CN', { month: 'short', day: 'numeric', weekday: 'short' });
+        } catch (error) {
+          return now.getMonth() + 1 + '/' + now.getDate();
+        }
+      }
+      dateEl.textContent = dateLabel();
+
+      function showError(message) {
+        if (!message) {
+          errorEl.hidden = true;
+          errorEl.textContent = '';
+          return;
+        }
+        errorEl.textContent = message;
+        errorEl.hidden = false;
+        if (errorTimer) clearTimeout(errorTimer);
+        errorTimer = setTimeout(function () { errorEl.hidden = true; }, 3200);
+      }
+
+      function updateSummary() {
+        var done = 0;
+        for (var i = 0; i < items.length; i += 1) if (items[i].completed) done += 1;
+        summaryEl.textContent = text.summary(done, items.length);
+      }
+
+      function render() {
+        updateSummary();
+        listEl.innerHTML = '';
+        if (!loaded && loading && !items.length) {
+          var loadingEl = document.createElement('div');
+          loadingEl.className = 'state';
+          loadingEl.textContent = text.loading;
+          listEl.appendChild(loadingEl);
+          return;
+        }
+        if (loadError && !items.length) {
+          var errorButton = document.createElement('button');
+          errorButton.type = 'button';
+          errorButton.className = 'state';
+          errorButton.style.border = '0';
+          errorButton.style.background = 'transparent';
+          errorButton.style.cursor = 'pointer';
+          errorButton.textContent = text.loadFailed;
+          errorButton.addEventListener('click', function () { load(); });
+          listEl.appendChild(errorButton);
+          return;
+        }
+        if (!items.length) {
+          var emptyEl = document.createElement('div');
+          emptyEl.className = 'state';
+          emptyEl.textContent = text.empty;
+          listEl.appendChild(emptyEl);
+          return;
+        }
+        for (var index = 0; index < items.length; index += 1) {
+          listEl.appendChild(renderItem(items[index], index));
+        }
+      }
+
+      function renderItem(item, index) {
+        var button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'item' + (item.completed ? ' completed' : '');
+        button.dataset.index = String(index);
+        button.disabled = !!pending[index];
+        button.title = item.completed ? text.markUndo : text.markDone;
+        button.setAttribute('aria-pressed', item.completed ? 'true' : 'false');
+
+        var check = document.createElement('span');
+        check.className = 'check';
+        check.setAttribute('aria-hidden', 'true');
+        check.textContent = item.completed ? '✓' : '';
+
+        var info = document.createElement('span');
+        info.className = 'info';
+
+        var line = document.createElement('span');
+        line.className = 'line';
+        var time = document.createElement('span');
+        time.className = 'time' + (item.all_day ? ' all-day' : '');
+        time.textContent = item.all_day ? text.allDay : (item.time || '');
+        var name = document.createElement('span');
+        name.className = 'item-title';
+        name.textContent = item.title || '';
+        line.appendChild(time);
+        line.appendChild(name);
+        info.appendChild(line);
+
+        if (item.location) {
+          var meta = document.createElement('span');
+          meta.className = 'meta';
+          meta.textContent = item.location;
+          info.appendChild(meta);
+        }
+
+        button.appendChild(check);
+        button.appendChild(info);
+        button.addEventListener('click', function () { toggleItem(index); });
+        return button;
+      }
+
+      function load() {
+        if (loading) return;
+        loading = true;
+        if (!loaded) render();
+        var today = todayKey();
+        var bridge = window.bf;
+        if (!bridge || typeof bridge.call !== 'function') {
+          loading = false;
+          loaded = true;
+          loadError = true;
+          render();
+          return;
+        }
+        bridge.call('eventList', { start: today, end: today }).then(function (result) {
+          var list = result && Array.isArray(result.items) ? result.items : [];
+          items = list.map(function (entry) {
+            return {
+              id: entry.id,
+              occurrence_id: entry.occurrence_id,
+              title: entry.title,
+              time: entry.time,
+              all_day: !!entry.all_day,
+              location: entry.location || '',
+              completed: !!entry.completed
+            };
+          });
+          loading = false;
+          loaded = true;
+          loadError = false;
+          pending = {};
+          showError('');
+          render();
+        }).catch(function (error) {
+          loading = false;
+          loaded = true;
+          loadError = true;
+          showError(error && error.fail_code === 'NOT_LOGGED_IN' ? text.unavailable : '');
+          render();
+        });
+      }
+
+      function toggleItem(index) {
+        var item = items[index];
+        if (!item || pending[index]) return;
+        var next = !item.completed;
+        var previous = item.completed;
+        pending[index] = true;
+        item.completed = next;
+        render();
+        window.bf.call('eventSetCompleted', {
+          id: item.id,
+          occurrence_id: item.occurrence_id,
+          completed: next
+        }).then(function (result) {
+          pending[index] = false;
+          item.completed = result && typeof result.completed === 'boolean' ? result.completed : next;
+          render();
+        }).catch(function () {
+          pending[index] = false;
+          item.completed = previous;
+          render();
+          showError(text.actionFailed);
+        });
+      }
+
+      window.addEventListener('message', function (event) {
+        if (event.origin !== location.origin) return;
+        if (event.data && event.data.type === 'bf-widget-refresh') load();
+      });
+      document.addEventListener('visibilitychange', function () {
+        if (document.visibilityState === 'visible') load();
+      });
+      setInterval(function () {
+        dateEl.textContent = dateLabel();
+        load();
+      }, 60000);
+
+      load();
+    })();
+  </script>
+</body>
+</html>

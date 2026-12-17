@@ -125,14 +125,14 @@ function goCenter(): void {
   position: relative;
 }
 .bell-btn {
-  width: 40px;
-  height: 40px;
+  width: var(--bell-btn-size, 40px);
+  height: var(--bell-btn-size, 40px);
   display: flex;
   align-items: center;
   justify-content: center;
   box-sizing: border-box;
-  background: var(--action-btn-bg, var(--el-fill-color-light));
-  border-radius: 10px;
+  background: var(--bell-btn-bg, var(--action-btn-bg, var(--el-fill-color-light)));
+  border-radius: var(--bell-btn-radius, 10px);
   cursor: pointer;
   color: var(--text-secondary, var(--el-text-color-regular));
   position: relative;
@@ -157,7 +157,8 @@ function goCenter(): void {
 }
 .bell-panel {
   position: absolute;
-  top: 48px;
+  top: var(--bell-panel-top, 48px);
+  bottom: var(--bell-panel-bottom, auto);
   right: 0;
   width: min(360px, calc(100vw - 24px));
   background: var(--el-bg-color);

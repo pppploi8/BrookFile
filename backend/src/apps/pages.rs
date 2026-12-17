@@ -71,7 +71,11 @@ pub fn resolve(record: &AppRecord, relative: &str) -> Option<String> {
 }
 
 pub fn inject_sdk(html: &str, app_id: &str, app_name: &str, version: &str, revision: u64, tunnels: &[(String, String)]) -> String {
-    inject_sdk_at(html, app_id, app_name, version, revision, tunnels, "/api/apps")
+    inject_sdk_inner(html, app_id, app_name, version, revision, tunnels, "/api/apps", "http")
+}
+
+pub fn inject_widget_sdk(html: &str, app_id: &str, app_name: &str, version: &str, revision: u64, tunnels: &[(String, String)]) -> String {
+    inject_sdk_inner(html, app_id, app_name, version, revision, tunnels, "/api/apps", "widget")
 }
 
 pub fn inject_sdk_at(
@@ -83,6 +87,19 @@ pub fn inject_sdk_at(
     tunnels: &[(String, String)],
     api_base: &str,
 ) -> String {
+    inject_sdk_inner(html, app_id, app_name, version, revision, tunnels, api_base, "http")
+}
+
+fn inject_sdk_inner(
+    html: &str,
+    app_id: &str,
+    app_name: &str,
+    version: &str,
+    revision: u64,
+    tunnels: &[(String, String)],
+    api_base: &str,
+    mode: &str,
+) -> String {
     let tunnel_json = serde_json::to_string(
         &tunnels
             .iter()
@@ -91,13 +108,14 @@ pub fn inject_sdk_at(
     )
     .unwrap_or_else(|_| "[]".to_string());
     let config = format!(
-        "<script>window.BF_APP={{id:{},appId:{},name:{},version:{},revision:{},api:{},tunnels:{}}};</script>",
+        "<script>window.BF_APP={{id:{},appId:{},name:{},version:{},revision:{},api:{},mode:{},tunnels:{}}};</script>",
         serde_json::to_string(app_id).unwrap_or_else(|_| "\"\"".to_string()),
         serde_json::to_string(app_id).unwrap_or_else(|_| "\"\"".to_string()),
         serde_json::to_string(app_name).unwrap_or_else(|_| "\"\"".to_string()),
         serde_json::to_string(version).unwrap_or_else(|_| "\"\"".to_string()),
         revision,
         serde_json::to_string(api_base).unwrap_or_else(|_| "\"/api/apps\"".to_string()),
+        serde_json::to_string(mode).unwrap_or_else(|_| "\"http\"".to_string()),
         tunnel_json,
     );
     let mut sdk_hasher = std::collections::hash_map::DefaultHasher::new();

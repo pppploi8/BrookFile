@@ -3,6 +3,30 @@ use std::collections::HashSet;
 use std::path::Path;
 
 pub const APP_API_VERSION: u32 = 1;
+pub const MAX_SVG_ICON_BYTES: usize = 64 * 1024;
+pub const MAX_IMAGE_ICON_BYTES: usize = 512 * 1024;
+
+pub fn icon_extension(path: &str) -> Option<&'static str> {
+    let lower = path.to_ascii_lowercase();
+    if lower.ends_with(".svg") {
+        Some("svg")
+    } else if lower.ends_with(".png") {
+        Some("png")
+    } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+        Some("jpg")
+    } else if lower.ends_with(".webp") {
+        Some("webp")
+    } else if lower.ends_with(".gif") {
+        Some("gif")
+    } else {
+        None
+    }
+}
+
+pub fn icon_max_bytes(path: &str) -> Option<usize> {
+    let ext = icon_extension(path)?;
+    Some(if ext == "svg" { MAX_SVG_ICON_BYTES } else { MAX_IMAGE_ICON_BYTES })
+}
 
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]
 pub struct TunnelDecl {
@@ -118,6 +142,52 @@ pub struct ProgramDecl {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct WidgetDecl {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub entry: String,
+    #[serde(default)]
+    pub settings: String,
+    #[serde(default)]
+    pub width: u32,
+    #[serde(default)]
+    pub height: u32,
+    #[serde(default)]
+    pub min_width: Option<u32>,
+    #[serde(default)]
+    pub min_height: Option<u32>,
+    #[serde(default)]
+    pub max_width: Option<u32>,
+    #[serde(default)]
+    pub max_height: Option<u32>,
+    #[serde(default)]
+    pub actions: Vec<String>,
+}
+
+impl WidgetDecl {
+    pub fn min_width(&self) -> u32 {
+        self.min_width.unwrap_or(1)
+    }
+
+    pub fn min_height(&self) -> u32 {
+        self.min_height.unwrap_or(1)
+    }
+
+    pub fn max_width(&self) -> u32 {
+        self.max_width.unwrap_or(8)
+    }
+
+    pub fn max_height(&self) -> u32 {
+        self.max_height.unwrap_or(8)
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
 pub struct Permissions {
     #[serde(default)]
     pub notify: bool,
@@ -148,6 +218,8 @@ pub struct Manifest {
     pub dirs: Vec<DirDecl>,
     #[serde(default)]
     pub programs: Vec<ProgramDecl>,
+    #[serde(default)]
+    pub widgets: Vec<WidgetDecl>,
     #[serde(default)]
     pub entry: EntryDecl,
     #[serde(default)]
@@ -246,10 +318,14 @@ impl Manifest {
         }
         if self.icon.trim().is_empty() {
             errors.push("icon 必填".to_string());
-        } else if !relative_ok(&self.icon) || !self.icon.to_ascii_lowercase().ends_with(".svg") {
-            errors.push("icon 必须是包内 SVG 相对路径".to_string());
+        } else if !relative_ok(&self.icon) || icon_extension(&self.icon).is_none() {
+            errors.push("icon 必须是包内 SVG 或 PNG/JPEG/WebP/GIF 相对路径".to_string());
         } else if !app_dir.join(&self.icon).is_file() {
             errors.push(format!("icon 不存在：{}", self.icon));
+        } else if let (Some(max), Ok(meta)) = (icon_max_bytes(&self.icon), std::fs::metadata(app_dir.join(&self.icon))) {
+            if meta.len() as usize > max {
+                errors.push(format!("icon 文件过大：{}", self.icon));
+            }
         }
         if self.form == "static" {
             if self.page.is_empty() {
@@ -454,6 +530,63 @@ impl Manifest {
             }
             if item.description.trim().is_empty() || item.description.chars().count() > 120 {
                 errors.push(format!("exports.description 必填且不超过 120 字：{}", item.name));
+            }
+        }
+
+        if self.widgets.len() > 16 {
+            errors.push("widgets 最多 16 项".to_string());
+        }
+        let mut widget_ids: HashSet<String> = HashSet::new();
+        for widget in &self.widgets {
+            if !valid_key(&widget.id) {
+                errors.push(format!("widgets.id 非法：{}", widget.id));
+            }
+            if !widget_ids.insert(widget.id.clone()) {
+                errors.push(format!("widgets.id 重复：{}", widget.id));
+            }
+            if widget.name.trim().is_empty() || widget.name.chars().count() > 32 {
+                errors.push(format!("widgets.name 必填且不超过 32 字：{}", widget.id));
+            }
+            if widget.description.chars().count() > 120 {
+                errors.push(format!("widgets.description 不超过 120 字：{}", widget.id));
+            }
+            if !relative_ok(&widget.entry) {
+                errors.push(format!("widgets.entry 必须是包内相对路径：{}", widget.id));
+            } else if !app_dir.join(&widget.entry).is_file() {
+                errors.push(format!("widgets.entry 不存在：{}", widget.entry));
+            }
+            if !widget.settings.is_empty() {
+                if !relative_ok(&widget.settings) {
+                    errors.push(format!("widgets.settings 必须是包内相对路径：{}", widget.id));
+                } else if !app_dir.join(&widget.settings).is_file() {
+                    errors.push(format!("widgets.settings 不存在：{}", widget.settings));
+                }
+            }
+            let size_ok = (1..=8).contains(&widget.width) && (1..=8).contains(&widget.height);
+            if !size_ok {
+                errors.push(format!("widgets 宽高必须在 1-8 之间：{}", widget.id));
+                continue;
+            }
+            let min_w = widget.min_width();
+            let min_h = widget.min_height();
+            let max_w = widget.max_width();
+            let max_h = widget.max_height();
+            if min_w < 1 || max_w > 8 || min_w > widget.width || widget.width > max_w {
+                errors.push(format!("widgets 宽度范围非法：{}", widget.id));
+            }
+            if min_h < 1 || max_h > 8 || min_h > widget.height || widget.height > max_h {
+                errors.push(format!("widgets 高度范围非法：{}", widget.id));
+            }
+            if widget.actions.len() > 16 {
+                errors.push(format!("widgets.actions 最多 16 项：{}", widget.id));
+            }
+            let mut action_names: HashSet<String> = HashSet::new();
+            for action in &widget.actions {
+                if !valid_identifier(action) {
+                    errors.push(format!("widgets.actions 必须是合法函数名：{}:{}", widget.id, action));
+                } else if !action_names.insert(action.clone()) {
+                    errors.push(format!("widgets.actions 重复：{}:{}", widget.id, action));
+                }
             }
         }
 

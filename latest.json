@@ -1,9 +1,27 @@
 {
   "schema": 1,
-  "version": "0.2.5",
-  "published_at": "2026-12-16T06:04:43Z",
-  "release_url": "https://github.com/pppploi8/BrookFile/releases/tag/v0.2.5",
+  "version": "0.2.6",
+  "published_at": "2026-12-17T03:18:38Z",
+  "release_url": "https://github.com/pppploi8/BrookFile/releases/tag/v0.2.6",
   "changelog": [
+    {
+      "version": "0.2.6",
+      "date": "2026-12-17",
+      "changes": [
+        "全新的 PC 端和移动端首页上线，带来全新的首页布局与交互体验",
+        "首页新增「今日事项」「快速记录」「下载进度」小部件，支持添加、拖动、缩放、移除和独立设置",
+        "应用图标支持 PNG/JPG/WebP/GIF 图片，管理员可上传并替换",
+        "文件管理新增批量复制文件和文件夹",
+        "新增 macOS Apple Silicon（M 系列）版本"
+      ],
+      "changes_en": [
+        "Brand-new PC and mobile homepages with a fresh layout and interaction experience",
+        "Added Today's Events, Quick Note, and Download Progress widgets to the homepage, with support for adding, dragging, resizing, removing, and individual settings",
+        "App icons now support PNG/JPG/WebP/GIF images, and admins can upload replacements",
+        "Added batch copying for files and folders in file management",
+        "Added a macOS Apple Silicon (M-series) build"
+      ]
+    },
     {
       "version": "0.2.5",
       "date": "2026-12-16",
@@ -12,41 +30,55 @@
         "全新首页启动器与应用多标签页工作区",
         "新增内置「视频」应用",
         "优化界面布局与应用运行能力"
+      ],
+      "changes_en": [
+        "Added online system updates",
+        "New home launcher and multi-tab app workspace",
+        "Added the built-in Videos app",
+        "Improved interface layout and app runtime"
       ]
     }
   ],
   "platforms": {
     "linux-x86-64": {
       "asset": "brookfile_linux_x86-64.tar.gz",
-      "url": "https://github.com/pppploi8/BrookFile/releases/download/v0.2.5/brookfile_linux_x86-64.tar.gz",
+      "url": "https://github.com/pppploi8/BrookFile/releases/download/v0.2.6/brookfile_linux_x86-64.tar.gz",
       "binary": "brookfile_linux_x86-64",
       "updater": "update",
-      "size": 29437086,
-      "sha256": "5859cbf6179264a28511dbbd20175011487139930c182ff7163bf2e74b8c6f02"
+      "size": 29648799,
+      "sha256": "d7da88272845bcac05fe24648c7bcd9c4f8a75d4492cb8ec0439895e2fcf449e"
     },
     "linux-aarch64": {
       "asset": "brookfile_linux_aarch64.tar.gz",
-      "url": "https://github.com/pppploi8/BrookFile/releases/download/v0.2.5/brookfile_linux_aarch64.tar.gz",
+      "url": "https://github.com/pppploi8/BrookFile/releases/download/v0.2.6/brookfile_linux_aarch64.tar.gz",
       "binary": "brookfile_linux_aarch64",
       "updater": "update",
-      "size": 28560648,
-      "sha256": "7054f2a0bf33a63b4a9a16ead650e02bc9bc74884b95f56d1c8516656bde8697"
+      "size": 28746640,
+      "sha256": "1dbaf42c92adf05654c6e0f4037d7af24e9513ae109b47e9ddc8cd90034bc487"
     },
     "linux-armv7-a5": {
       "asset": "brookfile_linux_armv7_a5.tar.gz",
-      "url": "https://github.com/pppploi8/BrookFile/releases/download/v0.2.5/brookfile_linux_armv7_a5.tar.gz",
+      "url": "https://github.com/pppploi8/BrookFile/releases/download/v0.2.6/brookfile_linux_armv7_a5.tar.gz",
       "binary": "brookfile_linux_armv7_a5",
       "updater": "update",
-      "size": 28190208,
-      "sha256": "cee827dd9531c4347134e9cf5ab7b0ef653f32603334f23fa6fe0b555245dc09"
+      "size": 28390738,
+      "sha256": "c2478bb20a9e08ce0dbdbf38eaccece4f73f9a3312a7c3ba65cba6c218f9a6e1"
     },
     "windows-x86-64": {
       "asset": "brookfile_windows_x86-64.zip",
-      "url": "https://github.com/pppploi8/BrookFile/releases/download/v0.2.5/brookfile_windows_x86-64.zip",
+      "url": "https://github.com/pppploi8/BrookFile/releases/download/v0.2.6/brookfile_windows_x86-64.zip",
       "binary": "brookfile_windows_x86-64.exe",
       "updater": "update.exe",
-      "size": 28316192,
-      "sha256": "38c9c215be80b7dc30e9277aa943b19718eac60caa186afdd025b857dfd6ef88"
+      "size": 28532215,
+      "sha256": "6a5204b2e4bfcc016f7c895bc938b12a9d583d0edf525645d61814e5c31587c0"
+    },
+    "macos-aarch64": {
+      "asset": "brookfile_macos_aarch64.tar.gz",
+      "url": "https://github.com/pppploi8/BrookFile/releases/download/v0.2.6/brookfile_macos_aarch64.tar.gz",
+      "binary": "brookfile_macos_aarch64",
+      "updater": "update",
+      "size": 28313795,
+      "sha256": "f5612d0d902db737f8b91c5f517d8f187a2b7dda615178fe6b7e2b21adabef3d"
     }
   }
 }

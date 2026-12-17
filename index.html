@@ -1502,10 +1502,24 @@ cd .\brookfile
   <script id="manifest-fallback" type="application/json">
 {
   "schema": 1,
-  "version": "0.2.6",
+  "version": "0.2.7",
   "published_at": "2026-12-17",
-  "release_url": "https://github.com/pppploi8/BrookFile/releases/tag/v0.2.6",
+  "release_url": "https://github.com/pppploi8/BrookFile/releases/tag/v0.2.7",
   "changelog": [
+    {
+      "version": "0.2.7",
+      "date": "2026-12-17",
+      "changes": [
+        "重做电子书应用，移除本地整本缓存，TXT、EPUB、PDF 均改为在线按需加载，并在应用窗口内打开",
+        "电子书 TXT 导入支持自动识别 GBK、UTF-16、UTF-8 等编码并生成章节索引",
+        "PC 首页右键菜单新增「桌面设置」，支持切换单击/双击打开、Windows/Mac 桌面风格，并整合背景图设置"
+      ],
+      "changes_en": [
+        "Rebuilt the Ebooks app: removed full local caching, TXT, EPUB, and PDF books now load on demand online, and the app opens inside the app window",
+        "TXT import in Ebooks now auto-detects GBK, UTF-16, UTF-8, and other encodings and generates a chapter index",
+        "Added Desktop settings to the PC home right-click menu, with single/double-click opening, Windows/Mac desktop styles, and integrated background image settings"
+      ]
+    },
     {
       "version": "0.2.6",
       "date": "2026-12-17",
@@ -1544,31 +1558,31 @@ cd .\brookfile
   "platforms": {
     "linux-x86-64": {
       "asset": "brookfile_linux_x86-64.tar.gz",
-      "url": "https://github.com/pppploi8/BrookFile/releases/download/v0.2.6/brookfile_linux_x86-64.tar.gz",
+      "url": "https://github.com/pppploi8/BrookFile/releases/download/v0.2.7/brookfile_linux_x86-64.tar.gz",
       "binary": "brookfile_linux_x86-64",
       "updater": "update"
     },
     "linux-aarch64": {
       "asset": "brookfile_linux_aarch64.tar.gz",
-      "url": "https://github.com/pppploi8/BrookFile/releases/download/v0.2.6/brookfile_linux_aarch64.tar.gz",
+      "url": "https://github.com/pppploi8/BrookFile/releases/download/v0.2.7/brookfile_linux_aarch64.tar.gz",
       "binary": "brookfile_linux_aarch64",
       "updater": "update"
     },
     "linux-armv7-a5": {
       "asset": "brookfile_linux_armv7_a5.tar.gz",
-      "url": "https://github.com/pppploi8/BrookFile/releases/download/v0.2.6/brookfile_linux_armv7_a5.tar.gz",
+      "url": "https://github.com/pppploi8/BrookFile/releases/download/v0.2.7/brookfile_linux_armv7_a5.tar.gz",
       "binary": "brookfile_linux_armv7_a5",
       "updater": "update"
     },
     "windows-x86-64": {
       "asset": "brookfile_windows_x86-64.zip",
-      "url": "https://github.com/pppploi8/BrookFile/releases/download/v0.2.6/brookfile_windows_x86-64.zip",
+      "url": "https://github.com/pppploi8/BrookFile/releases/download/v0.2.7/brookfile_windows_x86-64.zip",
       "binary": "brookfile_windows_x86-64.exe",
       "updater": "update.exe"
     },
     "macos-aarch64": {
       "asset": "brookfile_macos_aarch64.tar.gz",
-      "url": "https://github.com/pppploi8/BrookFile/releases/download/v0.2.6/brookfile_macos_aarch64.tar.gz",
+      "url": "https://github.com/pppploi8/BrookFile/releases/download/v0.2.7/brookfile_macos_aarch64.tar.gz",
       "binary": "brookfile_macos_aarch64",
       "updater": "update"
     }

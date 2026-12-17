@@ -305,6 +305,15 @@ pub struct AccessDirInput {
     permission: String,
 }
 
+fn access_fail(code: &str, field: &str, path: &str) -> HttpResponse {
+    HttpResponse::Ok().json(json!({
+        "success": false,
+        "fail_code": code,
+        "field": field,
+        "path": path,
+    }))
+}
+
 fn validate_memory_dir(root: &str, raw: Option<&str>) -> Result<Option<String>, String> {
     let raw = match raw {
         Some(value) => value,
@@ -346,7 +355,10 @@ pub async fn access_get(http_req: HttpRequest, state: web::Data<AppState>) -> Ht
         .flatten()
         .and_then(|u| u.root_path);
     ok(json!({
-        "dirs": dirs.iter().map(|d| json!({ "path": d.path, "permission": d.permission })).collect::<Vec<_>>(),
+        "dirs": dirs.iter().map(|d| json!({
+            "path": if d.path.trim_matches('/').is_empty() { "/".to_string() } else { d.path.clone() },
+            "permission": d.permission,
+        })).collect::<Vec<_>>(),
         "memoryDir": memory_dir,
         "root": root,
     }))
@@ -379,20 +391,17 @@ pub async fn access_save(
     for input in &body.dirs {
         let norm = match AccessScope::normalize_rel(&input.path) {
             Ok(v) => v,
-            Err(code) => return fail_response(&code),
+            Err(code) => return access_fail(&code, "dirs", &input.path),
         };
         if !seen.insert(norm.clone()) {
-            return fail_response("DIR_DUPLICATED");
+            return access_fail("DIR_DUPLICATED", "dirs", &input.path);
         }
         if !matches!(input.permission.as_str(), "readonly" | "readwrite" | "all") {
-            return fail_response("PARAM_INVALID");
+            return access_fail("PARAM_INVALID", "dirs", &input.path);
         }
         let target = PathBuf::from(&root).join(&norm);
-        if norm.is_empty() {
-            return fail_response("PATH_INVALID");
-        }
         if !target.is_dir() {
-            return fail_response("PATH_NOT_FOUND");
+            return access_fail("PATH_NOT_FOUND", "dirs", &input.path);
         }
         dirs.push(crate::models::AiUserDir {
             path: norm,
@@ -402,7 +411,13 @@ pub async fn access_save(
 
     let memory_dir = match validate_memory_dir(&root, body.memory_dir.as_deref()) {
         Ok(value) => value,
-        Err(code) => return fail_response(&code),
+        Err(code) => {
+            return access_fail(
+                &code,
+                "memory_dir",
+                body.memory_dir.as_deref().unwrap_or(""),
+            );
+        }
     };
 
     if let Err(e) = state.ai.models.dir_model.replace_all(&user_id, &dirs) {
@@ -607,7 +622,7 @@ pub async fn apps_list(http_req: HttpRequest, state: web::Data<AppState>) -> Htt
             "imports": record.manifest.imports.clone(),
             "dirReady": dir_ready,
             "programReady": program_ready,
-            "settingsReady": dir_ready && program_ready,
+            "settingsReady": dir_ready,
         }));
     }
 
@@ -632,6 +647,21 @@ pub async fn apps_enable(
     };
     if state.apps.status_of(&body.id) != "active" {
         return fail_response("APP_NOT_AVAILABLE");
+    }
+    if body.enabled {
+        let Some(record) = registry::load(&body.id) else {
+            return fail_response("APP_NOT_AVAILABLE");
+        };
+        let bindings = state.ai.models.binding_model.list(&user_id, &body.id).unwrap_or_default();
+        let dir_ready = record
+            .manifest
+            .dirs
+            .iter()
+            .filter(|d| d.required)
+            .all(|d| bindings.iter().any(|b| b.dir_key == d.key && !b.path.trim().is_empty()));
+        if !dir_ready {
+            return fail_response("APP_NO_DATA_DIR");
+        }
     }
     match state.apps.set_enabled(&user_id, &body.id, body.enabled) {
         Ok(_) => {
@@ -779,6 +809,49 @@ pub async fn launcher_widgets(http_req: HttpRequest, state: web::Data<AppState>)
         }
     }
     ok(json!({ "items": items }))
+}
+
+#[derive(Deserialize)]
+pub struct LauncherSettingsRequest {
+    #[serde(default)]
+    open_mode: String,
+    #[serde(default)]
+    appearance: String,
+}
+
+pub async fn launcher_settings_get(
+    http_req: HttpRequest,
+    state: web::Data<AppState>,
+) -> HttpResponse {
+    let user_id = match get_current_user_id(&http_req, &state) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    match state.ai.models.launcher_model.get_desktop_settings(&user_id) {
+        Ok((open_mode, appearance)) => ok(json!({ "openMode": open_mode, "appearance": appearance })),
+        Err(e) => crate::handlers::response::internal_error_response("/api/ai/launcher/settings/get", &e),
+    }
+}
+
+pub async fn launcher_settings_save(
+    http_req: HttpRequest,
+    state: web::Data<AppState>,
+    body: web::Json<LauncherSettingsRequest>,
+) -> HttpResponse {
+    let user_id = match get_current_user_id(&http_req, &state) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    if !matches!(body.open_mode.as_str(), "double" | "single") {
+        return fail_response("INVALID_SETTINGS");
+    }
+    if !matches!(body.appearance.as_str(), "windows" | "mac") {
+        return fail_response("INVALID_SETTINGS");
+    }
+    match state.ai.models.launcher_model.save_desktop_settings(&user_id, &body.open_mode, &body.appearance) {
+        Ok(_) => ok(json!({ "ok": true })),
+        Err(e) => crate::handlers::response::internal_error_response("/api/ai/launcher/settings/save", &e),
+    }
 }
 
 #[derive(Deserialize)]

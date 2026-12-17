@@ -163,9 +163,11 @@ TTL 到期只把 `running` 置 0，不删除包、绑定、日志或用户数据
 | pc_layout | TEXT | NOT NULL DEFAULT '' | PC 端首页布局 JSON（条目顺序、文件夹与应用归属、文件夹名称） |
 | mobile_layout | TEXT | NOT NULL DEFAULT '' | 移动端首页布局 JSON |
 | background_image | TEXT | NOT NULL DEFAULT '' | 当前用户选中的共享桌面背景 data URL，空串表示使用默认背景 |
+| open_mode | TEXT | NOT NULL DEFAULT 'double' | PC 桌面图标打开模式：`double` 双击打开（默认）或 `single` 单击打开 |
+| appearance | TEXT | NOT NULL DEFAULT 'windows' | PC 桌面外观样式：`windows` 当前风格（默认）或 `mac` Dock 风格多任务栏 |
 | updated_at | TIMESTAMP | DEFAULT CURRENT_TIMESTAMP | 更新时间 |
 
-每位用户一条记录，PC 与移动端分别覆盖保存各自的布局，当前选中的桌面背景也按用户独立保存。版本 16 升级时会将旧版 `layout` 同时复制到 `pc_layout` 和 `mobile_layout`；版本 17 增加 `background_image` 列；版本 19 将桌面背景图片列表改为全用户共享的 `app_launcher_backgrounds` 表，并把历史图片并入共享表；同时新增全用户共享的 `app_launcher_icons` 图标库与按用户保存的 `app_launcher_icon_overrides` 表。
+每位用户一条记录，PC 与移动端分别覆盖保存各自的布局，当前选中的桌面背景也按用户独立保存。版本 16 升级时会将旧版 `layout` 同时复制到 `pc_layout` 和 `mobile_layout`；版本 17 增加 `background_image` 列；版本 19 将桌面背景图片列表改为全用户共享的 `app_launcher_backgrounds` 表，并把历史图片并入共享表；同时新增全用户共享的 `app_launcher_icons` 图标库与按用户保存的 `app_launcher_icon_overrides` 表；版本 20 增加 PC 桌面设置列 `open_mode` 与 `appearance`。
 
 ## 桌面背景共享表 (app_launcher_backgrounds)
 

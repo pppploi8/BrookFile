@@ -1,10 +1,12 @@
-import { fs, sqlite, log, fileRef, uploadRef, hash, background, push } from 'bf';
+import { fs, sqlite, text, log, fileRef, uploadRef, hash, background, push } from 'bf';
 
 const META_KEY = 'library';
 const BOOKS_KEY = 'books';
 const DB_PATH = '.brookfile/metadata.db';
 const BOOK_EXT = ['.epub', '.pdf', '.txt'];
 const MAX_SCAN = 1200;
+const TXT_INDEX_VERSION = 2;
+const TXT_SAMPLE_BYTES = 64 * 1024;
 
 function bad(message, code) {
   const err = new Error(message);
@@ -66,6 +68,7 @@ async function openDb() {
   try { await db.exec("ALTER TABLE books ADD COLUMN scan_status TEXT DEFAULT 'pending'"); } catch (e) {}
   try { await db.exec("ALTER TABLE books ADD COLUMN txt_encoding TEXT"); } catch (e) {}
   try { await db.exec("ALTER TABLE books ADD COLUMN txt_cache_filename TEXT"); } catch (e) {}
+  try { await db.exec("ALTER TABLE books ADD COLUMN txt_index_version INTEGER DEFAULT 0"); } catch (e) {}
   await db.exec("CREATE TABLE IF NOT EXISTS reading_progress (book_id TEXT PRIMARY KEY, position REAL, page INTEGER, cfi TEXT, updated_at TEXT)");
   await db.exec("CREATE TABLE IF NOT EXISTS category (id TEXT PRIMARY KEY, name TEXT NOT NULL, sort_order INTEGER DEFAULT 0)");
   await db.exec("CREATE TABLE IF NOT EXISTS chapter_index (book_id TEXT NOT NULL, chapter_no INTEGER NOT NULL, title TEXT, location TEXT NOT NULL, hard_split INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(book_id, chapter_no))");
@@ -81,6 +84,214 @@ function directStat(key, path) {
 async function bookRow(db, bookId) {
   const rows = (await db.query('SELECT * FROM books WHERE id = ?', [String(bookId || '')])).rows || [];
   return rows[0] || null;
+}
+
+function servedBookPath(row) {
+  if (row.format === 'txt' && row.txt_cache_filename) {
+    const cache = '.brookfile/cache/' + row.txt_cache_filename;
+    if (directStat(META_KEY, cache)) return { key: META_KEY, path: cache };
+  }
+  return { key: BOOKS_KEY, path: row.path };
+}
+
+function utf8ByteLength(text) {
+  let bytes = 0;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code < 0x80) bytes += 1;
+    else if (code < 0x800) bytes += 2;
+    else if (code >= 0xD800 && code <= 0xDBFF && i + 1 < text.length) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xDC00 && next <= 0xDFFF) { bytes += 4; i++; continue; }
+      bytes += 3;
+    } else bytes += 3;
+  }
+  return bytes;
+}
+
+function normalizeEncoding(value) {
+  const raw = String(value || '').trim().toLowerCase().replace(/_/g, '-');
+  if (!raw || raw === 'utf8' || raw === 'utf-8') return 'utf-8';
+  if (raw === 'gbk' || raw === 'gb2312' || raw === 'gb-2312' || raw === 'gb18030') return 'gb18030';
+  return raw;
+}
+
+function detectTxtEncoding(path) {
+  try {
+    const stream = fs.createReadStream(BOOKS_KEY, path, { encoding: 'base64', highWaterMark: TXT_SAMPLE_BYTES });
+    const sample = stream.read();
+    stream.close();
+    if (!sample) return 'utf-8';
+    return normalizeEncoding(text.detectEncoding(sample));
+  } catch (e) {
+    log.warn('检测 TXT 编码失败 ' + path + ': ' + (e && e.message ? e.message : e));
+    return 'utf-8';
+  }
+}
+
+function txtHeadingTitle(line, lineByteOffset) {
+  let value = lineByteOffset === 0 ? line.replace(/^\uFEFF/, '') : line;
+  value = value.replace(/\r$/, '');
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 100) return '';
+  if (trimmed.charAt(0) !== '第' && !trimmed.startsWith('Chapter') && !trimmed.startsWith('CHAPTER')) return '';
+  if (/^[ \t]*第[零一二三四五六七八九十百千万两0-9]+[章回节卷](?:[\s:：、.．\-]|$)/.test(value)) return trimmed.slice(0, 120);
+  if (/^[ \t]*(?:Chapter|CHAPTER)\s+\d+(?:[\s:：.．\-]|$)/.test(value)) return trimmed.slice(0, 120);
+  return '';
+}
+
+async function rebuildTxtIndex(db, row, encoding) {
+  const target = servedBookPath(row);
+  const enc = target.key === META_KEY ? 'utf-8' : normalizeEncoding(encoding || row.txt_encoding || 'utf-8');
+  const stream = fs.createReadStream(target.key, target.path, { encoding: enc, highWaterMark: 256 * 1024 });
+  const MAX_PENDING_CHARS = 64 * 1024;
+  const headings = [];
+  const hard = [];
+  let pending = '';
+  let pendingStart = 0;
+  let pendingCont = false;
+  let restBase = 0;
+  let charTotal = 0;
+  let hardStartByte = 0;
+  let hardStartChar = 0;
+  const utf8 = enc === 'utf-8';
+  const rawByteLength = utf8
+    ? function (value) { return utf8ByteLength(value); }
+    : function (value) { return text.byteLengths([value], enc)[0] || 0; };
+
+  function recordHard(startByte) {
+    if (headings.length) return;
+    if (charTotal - hardStartChar >= 6000 && startByte > hardStartByte) {
+      const endChar = charTotal;
+      hard.push({ title: '段落 ' + (hardStartChar + 1) + '-' + endChar, location: hardStartByte });
+      hardStartByte = startByte;
+      hardStartChar = charTotal;
+    }
+  }
+
+  function scanHeading(clean, startByte) {
+    const c0 = clean.charCodeAt(0);
+    if (c0 === 0x7B2C || c0 === 32 || c0 === 9 || c0 === 67 || c0 === 99 || (startByte === 0 && c0 === 0xFEFF)) {
+      const title = txtHeadingTitle(clean, startByte);
+      if (title) {
+        headings.push({ title, location: startByte });
+        if (headings.length === 1) hard.length = 0;
+      }
+    }
+  }
+
+  function scanLine(line, startByte, allowHeading) {
+    const clean = line.endsWith('\r') ? line.slice(0, -1) : line;
+    if (allowHeading) scanHeading(clean, startByte);
+    recordHard(startByte);
+    charTotal += clean.length + 1;
+  }
+
+  function scanFragment(fragment, startByte, allowHeading) {
+    if (allowHeading) scanHeading(fragment, startByte);
+    recordHard(startByte);
+    charTotal += fragment.length;
+  }
+
+  let chunk;
+  while ((chunk = stream.read()) !== null) {
+    const chunkBytes = stream.bytesRead - restBase;
+    if (!chunk) {
+      restBase += chunkBytes;
+      continue;
+    }
+    const parts = chunk.split('\n');
+    const trailing = parts.pop();
+    const lineBytes = !utf8 && parts.length
+      ? text.byteLengths(parts.map(function (part) { return part + '\n'; }), enc)
+      : null;
+    let restByte = restBase;
+    for (let i = 0; i < parts.length; i++) {
+      const seg = parts[i];
+      const continued = pendingCont || pending.length > 0;
+      const fullLine = pending + seg;
+      const lineStart = continued ? pendingStart : restByte;
+      scanLine(fullLine, lineStart, !pendingCont);
+      restByte += utf8 ? utf8ByteLength(seg) + 1 : lineBytes[i];
+      pending = '';
+      pendingCont = false;
+      pendingStart = restByte;
+    }
+    if (trailing) {
+      if (!pending && !pendingCont) pendingStart = restByte;
+      const combined = pending + trailing;
+      if (combined.length > MAX_PENDING_CHARS) {
+        let offset = 0;
+        let fragStart = pendingStart;
+        while (combined.length - offset > MAX_PENDING_CHARS) {
+          let cut = offset + MAX_PENDING_CHARS;
+          const code = combined.charCodeAt(cut - 1);
+          if (code >= 0xD800 && code <= 0xDBFF) cut -= 1;
+          const fragment = combined.slice(offset, cut);
+          scanFragment(fragment, fragStart, !pendingCont);
+          fragStart += rawByteLength(fragment);
+          pendingCont = true;
+          offset = cut;
+        }
+        pending = combined.slice(offset);
+        pendingStart = fragStart;
+      } else {
+        pending = combined;
+      }
+    }
+    restBase += chunkBytes;
+  }
+  if (pending) scanLine(pending, pendingStart, !pendingCont);
+
+  let chapters = headings;
+  let hardSplit = 0;
+  if (!chapters.length) {
+    if (hard.length) {
+      const lastEnd = Math.max(hardStartChar + 1, charTotal);
+      hard.push({ title: '段落 ' + (hardStartChar + 1) + '-' + lastEnd, location: hardStartByte });
+    } else {
+      hard.push({ title: '全文', location: 0 });
+    }
+    chapters = hard;
+    hardSplit = 1;
+  }
+  await db.exec('DELETE FROM chapter_index WHERE book_id = ?', [row.id]);
+  const BATCH = 100;
+  for (let base = 0; base < chapters.length; base += BATCH) {
+    const part = chapters.slice(base, base + BATCH);
+    const placeholders = part.map(() => '(?, ?, ?, ?, ?)').join(',');
+    const params = [];
+    for (let j = 0; j < part.length; j++) {
+      const item = part[j];
+      params.push(row.id, base + j + 1, item.title, String(item.location), hardSplit);
+    }
+    await db.exec('INSERT INTO chapter_index (book_id, chapter_no, title, location, hard_split) VALUES ' + placeholders, params);
+  }
+  await db.exec('UPDATE books SET txt_index_version = ? WHERE id = ?', [TXT_INDEX_VERSION, row.id]);
+  return chapters.length;
+}
+
+async function ensureTxtIndex(db, row) {
+  if (!row || row.format !== 'txt') return;
+  const version = asNumber(row.txt_index_version, 0);
+  let encoding = normalizeEncoding(row.txt_encoding || '');
+  if (version < TXT_INDEX_VERSION || !row.txt_encoding) {
+    encoding = detectTxtEncoding(row.path);
+    await db.exec('UPDATE books SET txt_encoding = ? WHERE id = ?', [encoding, row.id]);
+    row.txt_encoding = encoding;
+    if (version < TXT_INDEX_VERSION) {
+      await db.exec('DELETE FROM chapter_index WHERE book_id = ?', [row.id]);
+    }
+  } else {
+    const rows = (await db.query('SELECT chapter_no FROM chapter_index WHERE book_id = ? LIMIT 1', [row.id])).rows || [];
+    if (rows.length) return;
+  }
+  try {
+    await rebuildTxtIndex(db, row, encoding);
+    row.txt_index_version = TXT_INDEX_VERSION;
+  } catch (e) {
+    log.warn('生成 TXT 索引失败 ' + row.path + ': ' + (e && e.message ? e.message : e));
+  }
 }
 
 function shelfItem(row) {
@@ -105,6 +316,7 @@ function shelfItem(row) {
     cfi: row.cfi || '',
     coverPath: coverFile ? '.brookfile/previews/' + coverFile : '',
     has_preview: !!row.preview_filename,
+    txt_encoding: (row.format || formatOf(row.path)) === 'txt' ? normalizeEncoding(row.txt_encoding || 'utf-8') : '',
     available: !!stat && stat.type === 'file'
   };
 }
@@ -134,7 +346,7 @@ export async function browse(payload) {
 export async function listBooks() {
   const db = await openDb();
   const page = await db.query(
-    "SELECT b.id, b.path, b.title, b.author, b.format, b.file_size, b.added_at, b.updated_at, b.category_id, b.sha256, b.cover_path, b.preview_filename, b.scan_status, COALESCE(p.position, 0) AS position, COALESCE(p.page, 0) AS page, p.cfi, p.updated_at AS progress_at FROM books b LEFT JOIN reading_progress p ON p.book_id = b.id ORDER BY COALESCE(b.added_at, '') DESC"
+    "SELECT b.id, b.path, b.title, b.author, b.format, b.file_size, b.added_at, b.updated_at, b.category_id, b.sha256, b.cover_path, b.preview_filename, b.scan_status, b.txt_encoding, COALESCE(p.position, 0) AS position, COALESCE(p.page, 0) AS page, p.cfi, p.updated_at AS progress_at FROM books b LEFT JOIN reading_progress p ON p.book_id = b.id ORDER BY COALESCE(b.added_at, '') DESC"
   );
   const rows = page.rows || [];
   const books = rows.map(shelfItem);
@@ -180,9 +392,10 @@ export async function shelfAdd(payload) {
     }
     const id = makeBookId(path);
     const title = titleOf(base(path));
+    const txtEncoding = format === 'txt' ? detectTxtEncoding(path) : null;
     await db.exec(
-      "INSERT INTO books (id, path, title, author, format, file_size, added_at, updated_at, category_id, scan_status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 'pending')",
-      [id, path, title, '', format, stat.size || 0, nowSql(), nowSql()]
+      "INSERT INTO books (id, path, title, author, format, file_size, added_at, updated_at, category_id, scan_status, txt_encoding) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 'pending', ?)",
+      [id, path, title, '', format, stat.size || 0, nowSql(), nowSql(), txtEncoding]
     );
     added.push({ id, title, format });
     scanIds.push(id);
@@ -209,7 +422,15 @@ export async function scanBooks(payload) {
       const result = hash.file(BOOKS_KEY, row.path);
       const total = ids.length;
       completed += 1;
-      await db.exec("UPDATE books SET sha256 = ?, file_size = ?, scan_status = 'ready', updated_at = ? WHERE id = ?", [result.hash, result.size, nowSql(), id]);
+      let txtEncoding = row.txt_encoding;
+      if (row.format === 'txt') {
+        txtEncoding = normalizeEncoding(row.txt_encoding || detectTxtEncoding(row.path));
+        await db.exec("UPDATE books SET sha256 = ?, file_size = ?, scan_status = 'ready', updated_at = ?, txt_encoding = ? WHERE id = ?", [result.hash, result.size, nowSql(), txtEncoding, id]);
+        await db.exec('UPDATE books SET txt_index_version = 0 WHERE id = ?', [id]);
+        try { await rebuildTxtIndex(db, Object.assign({}, row, { sha256: result.hash, file_size: result.size, txt_encoding: txtEncoding }), txtEncoding); } catch (e) { log.warn('生成 TXT 索引失败 ' + row.path + ': ' + (e && e.message ? e.message : e)); }
+      } else {
+        await db.exec("UPDATE books SET sha256 = ?, file_size = ?, scan_status = 'ready', updated_at = ? WHERE id = ?", [result.hash, result.size, nowSql(), id]);
+      }
       push.send({ job_id: payload.job_id, progress: { total, completed, failed, current_book: row.title || base(row.path) } });
     } catch (e) {
       failed += 1;
@@ -294,7 +515,14 @@ export async function shelfRelink(payload) {
   const stat = directStat(BOOKS_KEY, newPath);
   if (!stat || stat.type !== 'file') bad('文件不存在', 'FILE_NOT_FOUND');
   const result = hash.file(BOOKS_KEY, newPath);
-  await db.exec("UPDATE books SET path = ?, file_size = ?, sha256 = ?, scan_status = 'ready', updated_at = ? WHERE id = ?", [newPath, result.size, result.hash, nowSql(), id]);
+  if (row.format === 'txt') {
+    const txtEncoding = detectTxtEncoding(newPath);
+    await db.exec("UPDATE books SET path = ?, file_size = ?, sha256 = ?, scan_status = 'ready', updated_at = ?, txt_encoding = ? WHERE id = ?", [newPath, result.size, result.hash, nowSql(), txtEncoding, id]);
+    await db.exec('UPDATE books SET txt_index_version = 0 WHERE id = ?', [id]);
+    await db.exec('DELETE FROM chapter_index WHERE book_id = ?', [id]);
+  } else {
+    await db.exec("UPDATE books SET path = ?, file_size = ?, sha256 = ?, scan_status = 'ready', updated_at = ? WHERE id = ?", [newPath, result.size, result.hash, nowSql(), id]);
+  }
   return { ok: true, path: newPath };
 }
 
@@ -303,6 +531,7 @@ export async function bookMeta(payload) {
   const id = String(payload.bookId || '');
   const row = id ? await bookRow(db, id) : null;
   if (!row) bad('书籍不存在', 'BOOK_NOT_FOUND');
+  await ensureTxtIndex(db, row);
   const item = shelfItem(row);
   const stat = directStat(BOOKS_KEY, row.path);
   let sourceStatus = 'file_not_found';
@@ -316,9 +545,12 @@ export async function bookMeta(payload) {
     }
   }
   const chapterRows = (await db.query('SELECT chapter_no, title, location, hard_split FROM chapter_index WHERE book_id = ? ORDER BY chapter_no', [id])).rows || [];
+  const served = servedBookPath(row);
+  const servedStat = directStat(served.key, served.path);
+  const servedEncoding = row.format === 'txt' ? (served.key === META_KEY ? 'utf-8' : normalizeEncoding(row.txt_encoding || 'utf-8')) : item.txt_encoding;
   return {
     success: true,
-    book: Object.assign({}, item, { source_path: row.path, scan_status: row.scan_status || 'ready' }),
+    book: Object.assign({}, item, { txt_encoding: servedEncoding, source_path: row.path, scan_status: row.scan_status || 'ready', read_size: servedStat ? asNumber(servedStat.size, item.size) : item.size }),
     chapters: chapterRows.map(function (c) {
       return { chapter_no: c.chapter_no, title: c.title, location: String(c.location), hard_split: !!c.hard_split };
     }),
@@ -331,14 +563,10 @@ export async function downloadBook(payload) {
   const id = String(payload.bookId || '');
   const row = id ? await bookRow(db, id) : null;
   if (!row) bad('书籍不存在', 'BOOK_NOT_FOUND');
-  let path = row.path;
-  if (row.format === 'txt' && row.txt_cache_filename) {
-    const cache = '.brookfile/cache/' + row.txt_cache_filename;
-    if (directStat(META_KEY, cache)) path = cache;
-  }
-  if (!directStat(BOOKS_KEY, path) && !directStat(META_KEY, path)) bad('源文件不存在', 'FILE_NOT_FOUND');
-  const key = path.startsWith('.brookfile/') ? META_KEY : BOOKS_KEY;
-  return fileRef(key, path, { name: base(row.path), mime: row.format === 'txt' ? 'text/plain; charset=utf-8' : mimeOf(row.path) });
+  const served = servedBookPath(row);
+  if (!directStat(served.key, served.path)) bad('源文件不存在', 'FILE_NOT_FOUND');
+  const charset = served.key === META_KEY ? 'utf-8' : normalizeEncoding(row.txt_encoding || 'utf-8');
+  return fileRef(served.key, served.path, { name: base(row.path), mime: row.format === 'txt' ? 'text/plain; charset=' + charset : mimeOf(row.path) });
 }
 
 export async function previewGet(payload) {

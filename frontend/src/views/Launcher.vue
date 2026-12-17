@@ -1,7 +1,10 @@
 <template>
   <div
       class="launcher"
-      :class="{ 'launcher--pc': launcherPlatform === 'pc' }"
+      :class="{
+        'launcher--pc': launcherPlatform === 'pc',
+        'launcher--mac': launcherPlatform === 'pc' && desktopStore.appearance === 'mac',
+      }"
       @click="onLauncherClick"
       @contextmenu.prevent="onBlankContextMenu"
       @pointerdown="onLauncherPointerDown"
@@ -285,8 +288,8 @@
           </template>
         </template>
         <template v-else>
-          <div v-if="launcherPlatform === 'pc'" class="ctx-item" @click="openBackgroundDialog">
-            {{ t('launcher.setBackground') }}
+          <div v-if="launcherPlatform === 'pc'" class="ctx-item" @click="openDesktopSettings">
+            {{ t('launcher.desktopSettings') }}
           </div>
           <div class="ctx-item" @click="openWidgetDialog">
             {{ t('launcher.addWidget') }}
@@ -313,50 +316,138 @@
       @change="onIconFileChange"
     />
 
-    <el-dialog v-model="backgroundDialogOpen" :title="t('launcher.setBackground')" width="560px" class="background-dialog" append-to-body>
-      <div class="background-dialog-body">
-        <div class="background-dialog-toolbar">
-          <el-button type="primary" :icon="Upload" :loading="backgroundUploading" @click="openBackgroundPicker">
-            {{ t('launcher.uploadBackground') }}
-          </el-button>
-          <span class="background-dialog-hint">{{ t('launcher.uploadBackgroundHint') }}</span>
-        </div>
-        <div class="background-grid">
-          <button
-            type="button"
-            class="background-card background-default"
-            :class="{ active: !desktopStore.backgroundImage }"
-            @click="useDefaultBackground"
-          >
-            <span class="background-default-label">{{ t('launcher.defaultBackground') }}</span>
-            <span v-if="!desktopStore.backgroundImage" class="background-check">
-              <el-icon><Check /></el-icon>
-            </span>
-          </button>
-          <div v-for="(image, index) in desktopStore.backgroundImages" :key="index" class="background-card-wrap">
+    <el-dialog v-model="backgroundDialogOpen" :title="t('launcher.desktopSettings')" width="620px" class="background-dialog desktop-settings-dialog" append-to-body>
+      <div class="background-dialog-body desktop-settings-body">
+        <section class="desktop-setting-section">
+          <div class="desktop-setting-head">
+            <div class="desktop-setting-title">{{ t('launcher.openMode') }}</div>
+            <div class="desktop-setting-hint">{{ t('launcher.openModeHint') }}</div>
+          </div>
+          <div class="open-mode-options">
             <button
               type="button"
-              class="background-card"
-              :class="{ active: desktopStore.backgroundImage === image }"
-              @click="useBackgroundImage(image)"
+              class="open-mode-option"
+              :class="{ active: desktopSettingsForm.openMode === 'double' }"
+              @click="desktopSettingsForm.openMode = 'double'"
             >
-              <img :src="image" alt="" />
-              <span v-if="desktopStore.backgroundImage === image" class="background-check">
+              <span class="open-mode-radio"></span>
+              <span>{{ t('launcher.openModeDouble') }}</span>
+            </button>
+            <button
+              type="button"
+              class="open-mode-option"
+              :class="{ active: desktopSettingsForm.openMode === 'single' }"
+              @click="desktopSettingsForm.openMode = 'single'"
+            >
+              <span class="open-mode-radio"></span>
+              <span>{{ t('launcher.openModeSingle') }}</span>
+            </button>
+          </div>
+        </section>
+
+        <section class="desktop-setting-section">
+          <div class="desktop-setting-head">
+            <div class="desktop-setting-title">{{ t('launcher.appearance') }}</div>
+            <div class="desktop-setting-hint">{{ t('launcher.appearanceHint') }}</div>
+          </div>
+          <div class="appearance-options">
+            <button
+              type="button"
+              class="appearance-option"
+              :class="{ active: desktopSettingsForm.appearance === 'windows' }"
+              @click="desktopSettingsForm.appearance = 'windows'"
+            >
+              <div class="appearance-preview appearance-preview--windows" aria-hidden="true">
+                <span class="preview-tile t1"></span>
+                <span class="preview-tile t2"></span>
+                <span class="preview-tile t3"></span>
+                <span class="preview-taskbar"><i></i><i></i><i></i></span>
+              </div>
+              <div class="appearance-option-info">
+                <div class="appearance-option-name">{{ t('launcher.appearanceWindows') }}</div>
+                <div class="appearance-option-desc">{{ t('launcher.appearanceWindowsHint') }}</div>
+              </div>
+              <span v-if="desktopSettingsForm.appearance === 'windows'" class="background-check appearance-option-check">
                 <el-icon><Check /></el-icon>
               </span>
             </button>
             <button
               type="button"
-              class="background-delete"
-              :title="t('launcher.deleteBackground')"
-              :aria-label="t('launcher.deleteBackground')"
-              @click.stop="removeBackgroundImage(image)"
+              class="appearance-option"
+              :class="{ active: desktopSettingsForm.appearance === 'mac' }"
+              @click="desktopSettingsForm.appearance = 'mac'"
             >
-              <el-icon><Delete /></el-icon>
+              <div class="appearance-preview appearance-preview--mac" aria-hidden="true">
+                <span class="preview-tile t1"></span>
+                <span class="preview-tile t2"></span>
+                <span class="preview-dock"><i></i><i></i><i></i></span>
+              </div>
+              <div class="appearance-option-info">
+                <div class="appearance-option-name">{{ t('launcher.appearanceMac') }}</div>
+                <div class="appearance-option-desc">{{ t('launcher.appearanceMacHint') }}</div>
+              </div>
+              <span v-if="desktopSettingsForm.appearance === 'mac'" class="background-check appearance-option-check">
+                <el-icon><Check /></el-icon>
+              </span>
             </button>
           </div>
-        </div>
+        </section>
+
+        <section class="desktop-setting-section">
+          <div class="desktop-setting-head">
+            <div class="desktop-setting-title">{{ t('launcher.backgroundSettings') }}</div>
+          </div>
+          <div class="background-dialog-toolbar">
+            <el-button type="primary" :icon="Upload" :loading="backgroundUploading" @click="openBackgroundPicker">
+              {{ t('launcher.uploadBackground') }}
+            </el-button>
+            <span class="background-dialog-hint">{{ t('launcher.uploadBackgroundHint') }}</span>
+          </div>
+          <div class="background-grid">
+            <button
+              type="button"
+              class="background-card background-default"
+              :class="{ active: !desktopStore.backgroundImage }"
+              @click="useDefaultBackground"
+            >
+              <span class="background-default-label">{{ t('launcher.defaultBackground') }}</span>
+              <span v-if="!desktopStore.backgroundImage" class="background-check">
+                <el-icon><Check /></el-icon>
+              </span>
+            </button>
+            <div v-for="(image, index) in desktopStore.backgroundImages" :key="index" class="background-card-wrap">
+              <button
+                type="button"
+                class="background-card"
+                :class="{ active: desktopStore.backgroundImage === image }"
+                @click="useBackgroundImage(image)"
+              >
+                <img :src="image" alt="" />
+                <span v-if="desktopStore.backgroundImage === image" class="background-check">
+                  <el-icon><Check /></el-icon>
+                </span>
+              </button>
+              <button
+                type="button"
+                class="background-delete"
+                :title="t('launcher.deleteBackground')"
+                :aria-label="t('launcher.deleteBackground')"
+                @click.stop="removeBackgroundImage(image)"
+              >
+                <el-icon><Delete /></el-icon>
+              </button>
+            </div>
+          </div>
+        </section>
       </div>
+      <template #footer>
+        <div class="desktop-settings-footer">
+          <el-button @click="backgroundDialogOpen = false">{{ t('common.cancel') }}</el-button>
+          <el-button type="primary" :loading="desktopSettingsSaving" @click="saveDesktopSettings">
+            {{ t('common.save') }}
+          </el-button>
+        </div>
+      </template>
     </el-dialog>
 
     <el-dialog v-model="iconDialogOpen" :title="iconDialogTitle" width="520px" class="icon-dialog" append-to-body>
@@ -548,6 +639,11 @@ const desktopStore = useDesktopStore()
 const backgroundInput = ref<HTMLInputElement | null>(null)
 const backgroundDialogOpen = ref(false)
 const backgroundUploading = ref(false)
+const desktopSettingsForm = reactive<{ openMode: 'double' | 'single'; appearance: 'windows' | 'mac' }>({
+  openMode: 'double',
+  appearance: 'windows',
+})
+const desktopSettingsSaving = ref(false)
 const iconInput = ref<HTMLInputElement | null>(null)
 const iconDialogOpen = ref(false)
 const iconUploading = ref(false)
@@ -1063,6 +1159,13 @@ function onEntryClick(entry: Entry, event?: MouseEvent): void {
       openEntry(entry)
       return
     }
+    if (desktopStore.openMode === 'single') {
+      closeMenu()
+      selectedKeys.value = []
+      selectionAnchorKey.value = ''
+      openEntry(entry)
+      return
+    }
     selectedKeys.value = [key]
     selectionAnchorKey.value = key
     return
@@ -1074,6 +1177,7 @@ function onEntryClick(entry: Entry, event?: MouseEvent): void {
 
 function onEntryDoubleClick(entry: Entry): void {
   if (launcherPlatform !== 'pc' || entry.type !== 'item') return
+  if (desktopStore.openMode !== 'double') return
   selectedKeys.value = []
   selectionAnchorKey.value = ''
   openEntry(entry)
@@ -1245,10 +1349,26 @@ function onBlankContextMenu(event: MouseEvent): void {
   showMenuAt(event.clientX, event.clientY, 92)
 }
 
-function openBackgroundDialog(): void {
+function openDesktopSettings(): void {
   closeMenu()
+  desktopSettingsForm.openMode = desktopStore.openMode
+  desktopSettingsForm.appearance = desktopStore.appearance
   backgroundDialogOpen.value = true
   void desktopStore.refreshBackground()
+  void desktopStore.refreshSettings()
+}
+
+async function saveDesktopSettings(): Promise<void> {
+  if (desktopSettingsSaving.value) return
+  desktopSettingsSaving.value = true
+  try {
+    await desktopStore.saveDesktopSettings(desktopSettingsForm.openMode, desktopSettingsForm.appearance)
+    backgroundDialogOpen.value = false
+    ElMessage.success({ __key: 'launcher.desktopSettingsSaved' })
+  } catch {
+  } finally {
+    desktopSettingsSaving.value = false
+  }
 }
 
 async function refreshWidgetCatalog(): Promise<void> {
@@ -2870,6 +2990,218 @@ onMounted(async () => {
   background: var(--el-color-primary);
   color: #fff;
   font-size: 13px;
+}
+.desktop-settings-body {
+  max-height: min(70vh, 680px);
+  overflow-y: auto;
+  padding-right: 4px;
+}
+.desktop-setting-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--el-border-color-lighter);
+}
+.desktop-setting-section:last-child {
+  padding-bottom: 0;
+  border-bottom: none;
+}
+.desktop-setting-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.desktop-setting-title {
+  color: var(--el-text-color-primary);
+  font-size: 14px;
+  font-weight: 600;
+}
+.desktop-setting-hint {
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+}
+.open-mode-options {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.open-mode-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 38px;
+  padding: 0 16px;
+  border: 1px solid var(--el-border-color);
+  border-radius: 10px;
+  background: var(--el-fill-color-lighter);
+  color: var(--el-text-color-regular);
+  font-size: 13px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+.open-mode-option:hover {
+  border-color: var(--el-color-primary-light-5);
+}
+.open-mode-option.active {
+  border-color: var(--el-color-primary);
+  background: var(--el-color-primary-light-9);
+  color: var(--el-color-primary);
+  font-weight: 600;
+}
+.open-mode-radio {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 1.5px solid var(--el-text-color-placeholder);
+  box-sizing: border-box;
+  transition: border-color 0.15s ease, border-width 0.15s ease;
+}
+.open-mode-option.active .open-mode-radio {
+  border: 4px solid var(--el-color-primary);
+}
+.appearance-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.appearance-option {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1.5px solid var(--el-border-color);
+  border-radius: 12px;
+  background: var(--el-fill-color-lighter);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
+}
+.appearance-option:hover {
+  border-color: var(--el-color-primary-light-5);
+}
+.appearance-option.active {
+  border-color: var(--el-color-primary);
+  background: var(--el-color-primary-light-9);
+  box-shadow: 0 0 0 2px var(--el-color-primary-light-8);
+}
+.appearance-preview {
+  position: relative;
+  height: 96px;
+  border-radius: 8px;
+  overflow: hidden;
+  background: radial-gradient(circle at 18% 18%, #e6f1ff 0%, transparent 42%), linear-gradient(135deg, #a9c4e2 0%, #d0e0f0 100%);
+}
+.appearance-preview--mac {
+  background: linear-gradient(135deg, #7c3aed 0%, #3b82f6 48%, #ec4899 100%);
+}
+.preview-tile {
+  position: absolute;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.84);
+  box-shadow: 0 2px 5px rgba(15, 23, 42, 0.18);
+}
+.preview-tile.t1 {
+  left: 12px;
+  top: 12px;
+}
+.preview-tile.t2 {
+  left: 40px;
+  top: 12px;
+}
+.preview-tile.t3 {
+  left: 12px;
+  top: 40px;
+}
+.preview-taskbar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 16px;
+  background: rgba(255, 255, 255, 0.68);
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 8px;
+}
+.preview-taskbar i {
+  width: 18px;
+  height: 6px;
+  border-radius: 2px;
+  background: rgba(30, 64, 175, 0.28);
+}
+.preview-dock {
+  position: absolute;
+  left: 50%;
+  bottom: 8px;
+  transform: translateX(-50%);
+  display: flex;
+  gap: 5px;
+  padding: 5px 8px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.28);
+  border: 1px solid rgba(255, 255, 255, 0.42);
+  backdrop-filter: blur(6px);
+  box-shadow: 0 4px 10px rgba(15, 23, 42, 0.2);
+}
+.preview-dock i {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.92);
+}
+.appearance-option-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.appearance-option-name {
+  color: var(--el-text-color-primary);
+  font-size: 14px;
+  font-weight: 600;
+}
+.appearance-option-desc {
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+}
+.appearance-option-check {
+  top: 14px;
+  right: 14px;
+  width: 20px;
+  height: 20px;
+}
+.desktop-settings-body .background-grid {
+  max-height: 220px;
+}
+.desktop-settings-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.launcher--pc.launcher--mac .tile {
+  background: rgba(255, 255, 255, 0.24);
+  border: 1px solid rgba(255, 255, 255, 0.4);
+  backdrop-filter: blur(14px);
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.16);
+}
+.launcher--pc.launcher--mac .cell-label {
+  color: #fff;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.6);
+}
+.home-container.ink .launcher--pc.launcher--mac .tile {
+  background: var(--el-fill-color-light);
+  border-color: var(--el-border-color-lighter);
+  box-shadow: none;
+}
+.home-container.ink .launcher--pc.launcher--mac .cell-label {
+  color: var(--el-text-color-primary);
+  text-shadow: none;
 }
 :global(.background-dialog) {
   max-width: calc(100vw - 32px);

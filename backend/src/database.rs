@@ -2,7 +2,7 @@ use r2d2_sqlite::SqliteConnectionManager;
 
 pub type Pool = r2d2::Pool<SqliteConnectionManager>;
 
-const SCHEMA_VERSION: i32 = 19;
+const SCHEMA_VERSION: i32 = 20;
 
 pub struct Database {
     pub pool: Pool,
@@ -424,6 +424,38 @@ impl Database {
             Self::upgrade_launcher_background_shared_v19(conn)?;
         }
 
+        if from < 20 {
+            Self::upgrade_launcher_settings_v20(conn)?;
+        }
+
+        Ok(())
+    }
+
+    /// 20：PC 桌面设置（打开模式、外观样式）。
+    fn upgrade_launcher_settings_v20(conn: &r2d2::PooledConnection<SqliteConnectionManager>) -> Result<(), Box<dyn std::error::Error>> {
+        let mut stmt = conn.prepare("PRAGMA table_info(app_launcher_layouts)")?;
+        let columns = stmt
+            .query_map([], |row| row.get::<_, String>(1))?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(stmt);
+
+        if columns.is_empty() {
+            Self::create_launcher_layout_table(conn)?;
+            return Ok(());
+        }
+
+        if !columns.iter().any(|name| name == "open_mode") {
+            conn.execute(
+                "ALTER TABLE app_launcher_layouts ADD COLUMN open_mode TEXT NOT NULL DEFAULT 'double'",
+                [],
+            )?;
+        }
+        if !columns.iter().any(|name| name == "appearance") {
+            conn.execute(
+                "ALTER TABLE app_launcher_layouts ADD COLUMN appearance TEXT NOT NULL DEFAULT 'windows'",
+                [],
+            )?;
+        }
         Ok(())
     }
 
@@ -435,6 +467,8 @@ impl Database {
                 pc_layout TEXT NOT NULL DEFAULT '',
                 mobile_layout TEXT NOT NULL DEFAULT '',
                 background_image TEXT NOT NULL DEFAULT '',
+                open_mode TEXT NOT NULL DEFAULT 'double',
+                appearance TEXT NOT NULL DEFAULT 'windows',
                 updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )",
             [],
@@ -944,6 +978,8 @@ impl Database {
                 pc_layout TEXT NOT NULL DEFAULT '',
                 mobile_layout TEXT NOT NULL DEFAULT '',
                 background_image TEXT NOT NULL DEFAULT '',
+                open_mode TEXT NOT NULL DEFAULT 'double',
+                appearance TEXT NOT NULL DEFAULT 'windows',
                 updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )",
             [],

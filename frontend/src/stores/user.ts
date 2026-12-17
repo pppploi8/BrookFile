@@ -1,6 +1,8 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import type { UserInfo, SystemInfoResponse } from '@/api/system'
+import { useAppTabsStore } from '@/stores/appTabs'
+import { useAppRunnerStore } from '@/stores/appRunner'
 
 export const useUserStore = defineStore('user', () => {
   const user = ref<UserInfo | null>(null)
@@ -45,6 +47,10 @@ export const useUserStore = defineStore('user', () => {
     loggedIn.value = false
     user.value = null
     avatarBlob.value = null
+    useAppTabsStore().clear()
+    const runnerStore = useAppRunnerStore()
+    runnerStore.deactivate()
+    runnerStore.closeFullscreen()
   }
 
   function setInitialized(status: boolean) {

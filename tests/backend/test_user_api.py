@@ -57,8 +57,42 @@ def test_user_api(session, root_path):
     assert data['success'] is False
     assert data['fail_code'] == 'PASSWORD_EMPTY'
 
-    # --- create user: success ---
+    # --- create user: missing root_path ---
     workdir = os.path.dirname(root_path)
+    resp = session.post(f'{BASE_URL}/api/user/create', json={
+        'username': 'user1',
+        'password': 'pass12345'
+    })
+    data = resp.json()
+    assert data['success'] is False
+    assert data['fail_code'] == 'ROOT_PATH_EMPTY'
+
+    # --- create user: root_path does not exist ---
+    missing_root = os.path.join(workdir, 'missing_user_root')
+    resp = session.post(f'{BASE_URL}/api/user/create', json={
+        'username': 'user1',
+        'password': 'pass12345',
+        'root_path': missing_root
+    })
+    data = resp.json()
+    assert data['success'] is False
+    assert data['fail_code'] == 'ROOT_PATH_NOT_FOUND'
+
+    # --- create user: root_path is a file ---
+    file_root = os.path.join(workdir, 'not_a_dir_root')
+    with open(file_root, 'w') as f:
+        f.write('x')
+    resp = session.post(f'{BASE_URL}/api/user/create', json={
+        'username': 'user1',
+        'password': 'pass12345',
+        'root_path': file_root
+    })
+    data = resp.json()
+    assert data['success'] is False
+    assert data['fail_code'] == 'NOT_A_DIRECTORY'
+    os.remove(file_root)
+
+    # --- create user: success ---
     user_root = os.path.join(workdir, 'user1_data')
     user_recycle = os.path.join(workdir, 'user1_recycle')
     os.makedirs(user_root)
@@ -209,9 +243,12 @@ def test_user_api(session, root_path):
 
     # --- create user with expire_at (past) ---
     expired_time = (datetime.now(timezone.utc) - timedelta(minutes=1)).strftime('%Y-%m-%dT%H:%M:%SZ')
+    expiring_root = os.path.join(workdir, 'expiring_user_data')
+    os.makedirs(expiring_root, exist_ok=True)
     resp = session.post(f'{BASE_URL}/api/user/create', json={
         'username': 'expiring_user',
         'password': 'test12345',
+        'root_path': expiring_root,
         'expire_at': expired_time
     })
     assert resp.json()['success'] is True
@@ -443,9 +480,12 @@ def test_user_api(session, root_path):
         'username': 'admin',
         'password': 'newpass123'
     })
+    backup_test_root = os.path.join(os.path.dirname(root_path), 'backup_test_user_data')
+    os.makedirs(backup_test_root, exist_ok=True)
     resp = session.post(f'{BASE_URL}/api/user/create', json={
         'username': 'backup_test_user',
-        'password': 'test12345'
+        'password': 'test12345',
+        'root_path': backup_test_root
     })
     assert resp.json()['success'] is True
     resp = session.post(f'{BASE_URL}/api/user/list')
@@ -484,9 +524,12 @@ def test_user_api(session, root_path):
     assert resp.json()['success'] is True
 
     # create new user and verify backup rules are gone
+    backup_verify_root = os.path.join(os.path.dirname(root_path), 'backup_verify_user_data')
+    os.makedirs(backup_verify_root, exist_ok=True)
     resp = session.post(f'{BASE_URL}/api/user/create', json={
         'username': 'backup_verify_user',
-        'password': 'test12345'
+        'password': 'test12345',
+        'root_path': backup_verify_root
     })
     session.post(f'{BASE_URL}/api/auth/logout')
     session.post(f'{BASE_URL}/api/auth/login', json={

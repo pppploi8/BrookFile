@@ -410,18 +410,37 @@ pub async fn create_user(
         }
     }
 
-    let root_path = req.root_path.clone().unwrap_or_default();
-    if root_path.contains("..") || (!root_path.is_empty() && !Path::new(&root_path).is_absolute()) {
+    let root_path = req.root_path.as_deref().unwrap_or("").trim().to_string();
+    if root_path.is_empty() {
+        return HttpResponse::Ok().json(ApiResponse {
+            success: false,
+            fail_code: Some("ROOT_PATH_EMPTY".to_string()),
+        });
+    }
+    if root_path.contains("..") || !Path::new(&root_path).is_absolute() {
         return HttpResponse::Ok().json(ApiResponse {
             success: false,
             fail_code: Some("PATH_INVALID".to_string()),
+        });
+    }
+    let root_path_obj = Path::new(&root_path);
+    if !root_path_obj.exists() {
+        return HttpResponse::Ok().json(ApiResponse {
+            success: false,
+            fail_code: Some("ROOT_PATH_NOT_FOUND".to_string()),
+        });
+    }
+    if !root_path_obj.is_dir() {
+        return HttpResponse::Ok().json(ApiResponse {
+            success: false,
+            fail_code: Some("NOT_A_DIRECTORY".to_string()),
         });
     }
     let recycle_bin_path = req.recycle_bin_path.as_deref().filter(|s| !s.trim().is_empty());
     let is_admin = req.is_admin.unwrap_or(false);
 
     if let Some(rbp) = recycle_bin_path {
-        if !root_path.is_empty() && is_recycle_bin_path_under_root(rbp, &root_path) {
+        if is_recycle_bin_path_under_root(rbp, &root_path) {
             return HttpResponse::Ok().json(ApiResponse {
                 success: false,
                 fail_code: Some("RECYCLE_BIN_PATH_INVALID".to_string()),

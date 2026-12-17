@@ -1,6 +1,7 @@
 import { reactive, ref } from 'vue'
 import { chapterLabel } from '../chapters'
 import { chapterCoord, parseCoord } from '../coord'
+import { RangeReader } from '../rangeReader'
 import { removeBookmarkSynced, toggleBookmarkSynced } from '../persistence'
 import type {
   ChapterItem,
@@ -32,6 +33,13 @@ const LS_THEME = LS_PREFIX + 'theme'
 const LS_LINE_SPACING = LS_PREFIX + 'lineSpacing'
 const LS_READING_WIDTH = LS_PREFIX + 'readingWidth'
 const LS_READING_AUTO = LS_PREFIX + 'readingAuto'
+
+function normalizeTextEncoding(value?: string): string {
+  const raw = String(value || '').trim().toLowerCase()
+  if (!raw || raw === 'utf8' || raw === 'utf-8') return 'utf-8'
+  if (raw === 'gbk' || raw === 'gb2312' || raw === 'gb18030') return 'gb18030'
+  return raw
+}
 
 // 可选字体族（第一个为默认）。
 const FONT_FAMILIES = [
@@ -72,13 +80,22 @@ interface PagePos {
   col: number
 }
 
+interface ChapterData {
+  text: string
+  body: string
+  bodyStart: number
+}
+
+const CHAPTER_CACHE_LIMIT = 6
+
 // TXT 渲染引擎：
 // 滚动+单页：以「章」为最小渲染单元，仅渲染当前章 ± 缓冲章（IntersectionObserver 懒加载）。
 // 翻页模式：每章按视口尺寸切成固定大小的页（CSS 多列），页序跨章连续，翻页即翻页而非翻章；
 //   双页对开显示左右两张连续页，章节边界处右页即下一章首页。
 // 滚动+双页：与翻页双页相同的连续页序，按「左页+右页」组成对开屏，对开屏纵向堆叠滚动，
 //   屏内容沿页链按需精确推进（顺序滚动均摊 O(1)），屏数用估算法生成滚动结构。
-// 文本以 UTF-8 解码，章节 location 为字符偏移；进度按当前字符偏移计算，内容坐标形如 "chapterNo:charOffset"。
+// 文本按书籍编码按章按需解码（每块 128KB，跨块按需拼接），章节 location 为文件原编码下的字节偏移；
+// 进度按字节区间估算，内容坐标仍为 "chapterNo:章内字符偏移"，旧进度/书签保持兼容。
 export class TxtEngine implements ReaderEngine {
   readonly format = 'txt' as const
   readonly state: ReaderState = reactive({
@@ -99,12 +116,16 @@ export class TxtEngine implements ReaderEngine {
   readonly actions: ReaderAction[]
 
   private opts: EngineOptions
-  private text = ''
+  private reader!: RangeReader
+  private encoding = 'utf-8'
+  private decoder: TextDecoder | null = null
+  private totalBytes = 0
   private chapters: ChapterItem[] = []
-  // 各章起始字符偏移（与 chapters 一一对应，首章强制为 0）。
+  // 各章在文件中的字节起始/结束偏移（与 chapters 一一对应，首章强制为 0）。
   private chapterStarts: number[] = []
-  // 各章正文起点（跳过与标题重复的原始标题行）；章节边界仍以 chapterStarts 为准。
-  private bodyStarts: number[] = []
+  private chapterEnds: number[] = []
+  private chapterCache = new Map<number, ChapterData>()
+  private loadingChapters = new Map<number, Promise<ChapterData>>()
 
   private scrollEl: HTMLElement | null = null
   private contentEl: HTMLElement | null = null
@@ -118,7 +139,7 @@ export class TxtEngine implements ReaderEngine {
   private spreadEls: HTMLElement[] = []
   private currentSpread = 0
   private currentChapter = 0
-  // 当前阅读位置的字符偏移，用于进度与内容坐标。
+  // 当前阅读位置的章内相对字符偏移，用于进度与内容坐标。
   private currentOffset = 0
 
   private renderedSpreads = new Set<number>()
@@ -141,7 +162,7 @@ export class TxtEngine implements ReaderEngine {
   private measurerClip: HTMLElement | null = null
   private pageCountCache = new Map<number, number>()
   private curCol = 0
-  // 当前页首字符的绝对偏移，用于改字号/改版面/改视口后重新定位。
+  // 当前页首字符的章内相对偏移，用于改字号/改版面/改视口后重新定位。
   private anchorOffset = 0
   private resizeObserver: ResizeObserver | null = null
   private resizeTimer = 0
@@ -167,6 +188,7 @@ export class TxtEngine implements ReaderEngine {
 
   constructor(opts: EngineOptions) {
     this.opts = opts
+    this.encoding = normalizeTextEncoding(opts.encoding)
     this.loadSettings()
     // 窄屏下内容区宽度被视口封顶，宽度调节与适应宽度没有效果，不提供这组按钮。
     const narrow = window.innerWidth <= 768
@@ -212,10 +234,13 @@ export class TxtEngine implements ReaderEngine {
     this.resizeObserver.observe(container)
 
     try {
-      const buf = await this.opts.getSource()
+      this.reader = new RangeReader(this.opts.source, 24)
+      if (this.reader.size <= 0) await this.reader.block(0)
       if (this.destroyed) return
-      this.text = new TextDecoder().decode(buf)
+      this.totalBytes = this.reader.size
       this.normalizeChapters(this.opts.chapters)
+      await this.ensureChapter(0)
+      if (this.destroyed) return
       this.state.total = this.chapters.length
       this.buildToc()
       this.rebuildScrollDom()
@@ -233,9 +258,9 @@ export class TxtEngine implements ReaderEngine {
     }
   }
 
-  // ---- 章节归一化 ----
+  // ---- 章节归一化与按需加载 ----
 
-  // 将后端章节按 chapter_no 排序，解析 location 为字符偏移并保证单调递增、
+  // 将后端章节按 chapter_no 排序，解析 location 为文件原编码下的字节偏移并保证单调递增、
   // 首章从 0 开始（避免丢失正文前的内容）。无章节时退化为单章覆盖全文。
   private normalizeChapters(input: ChapterItem[] | undefined): void {
     const list = input && input.length > 0
@@ -244,46 +269,162 @@ export class TxtEngine implements ReaderEngine {
     list.sort((a, b) => a.chapter_no - b.chapter_no)
     this.chapters = list
     this.chapterStarts = []
-    this.bodyStarts = []
+    this.chapterEnds = []
     let prev = 0
     for (let i = 0; i < list.length; i++) {
       let s = parseInt(list[i]!.location, 10)
       if (isNaN(s)) s = i === 0 ? 0 : prev
       if (i === 0) s = 0
-      s = Math.max(0, Math.min(s, this.text.length))
-      if (i > 0 && s <= prev) s = Math.min(prev + 1, this.text.length)
+      s = Math.max(0, Math.min(s, this.totalBytes))
+      if (i > 0 && s <= prev) s = Math.min(prev + 1, this.totalBytes)
       this.chapterStarts.push(s)
       prev = s
-      // 正文起点跳过与章节标题重复的原始标题行（标题已由样式节点渲染，避免出现两次）
-      const label = this.chapters[i]?.title?.trim()
-      let body = s
-      if (label) {
-        const p = this.text.indexOf(label, s)
-        if (p >= 0 && p - s <= 120) {
-          const lineStart = this.text.lastIndexOf('\n', p) + 1
-          const nl = this.text.indexOf('\n', p)
-          const lineEnd = nl >= 0 ? nl : this.text.length
-          if (this.text.substring(lineStart, lineEnd).trim() === label) {
-            body = nl >= 0 ? nl + 1 : this.text.length
-          }
-        }
-      }
-      this.bodyStarts.push(body)
+    }
+    for (let i = 0; i < this.chapterStarts.length; i++) {
+      const end = i + 1 < this.chapterStarts.length ? this.chapterStarts[i + 1]! : this.totalBytes
+      this.chapterEnds.push(Math.max(this.chapterStarts[i]!, end))
     }
   }
 
+  private putChapter(ci: number, data: ChapterData): void {
+    this.chapterCache.delete(ci)
+    this.chapterCache.set(ci, data)
+    while (this.chapterCache.size > CHAPTER_CACHE_LIMIT) {
+      const oldest = this.chapterCache.keys().next().value
+      if (oldest === undefined || oldest === ci) break
+      this.chapterCache.delete(oldest)
+      this.pageCountCache.delete(oldest)
+    }
+  }
+
+  private decodeBytes(bytes: Uint8Array): string {
+    if (!this.decoder) {
+      try {
+        this.decoder = new TextDecoder(this.encoding)
+      } catch {
+        this.decoder = new TextDecoder('utf-8')
+      }
+    }
+    return this.decoder.decode(bytes)
+  }
+
+  private async ensureChapter(ci: number): Promise<ChapterData> {
+    const cached = this.chapterCache.get(ci)
+    if (cached) {
+      this.chapterCache.delete(ci)
+      this.chapterCache.set(ci, cached)
+      return cached
+    }
+    const pending = this.loadingChapters.get(ci)
+    if (pending) return pending
+    const task = (async (): Promise<ChapterData> => {
+      const start = this.chapterStarts[ci] ?? 0
+      const end = this.chapterEnds[ci] ?? start
+      if (end <= start) {
+        const empty: ChapterData = { text: '', body: '', bodyStart: 0 }
+        if (!this.destroyed) this.putChapter(ci, empty)
+        return empty
+      }
+      const bytes = await this.reader.read(start, end)
+      let full = this.decodeBytes(bytes)
+      if (start === 0 && full.charCodeAt(0) === 0xfeff) full = full.slice(1)
+      let bodyStart = 0
+      const label = this.chapters[ci]?.title?.trim()
+      if (label) {
+        const p = full.indexOf(label)
+        if (p >= 0 && p <= 120) {
+          const lineStart = full.lastIndexOf('\n', p) + 1
+          const nl = full.indexOf('\n', p)
+          const lineEnd = nl >= 0 ? nl : full.length
+          if (full.substring(lineStart, lineEnd).trim() === label) {
+            bodyStart = nl >= 0 ? nl + 1 : full.length
+          }
+        }
+      }
+      const data: ChapterData = { text: full, body: full.slice(bodyStart), bodyStart }
+      if (!this.destroyed) this.putChapter(ci, data)
+      return data
+    })().finally(() => {
+      this.loadingChapters.delete(ci)
+    })
+    this.loadingChapters.set(ci, task)
+    return task
+  }
+
+  private requestChapter(ci: number): void {
+    if (ci < 0 || ci >= this.chapters.length) return
+    if (this.chapterCache.has(ci) || this.loadingChapters.has(ci)) return
+    void this.ensureChapter(ci).then(() => {
+      if (!this.destroyed) this.onChapterLoaded(ci)
+    }).catch((e: unknown) => {
+      if (!this.destroyed && !this.state.ready) {
+        this.state.error = e instanceof Error ? e.message : 'TXT_LOAD_FAILED'
+      }
+    })
+  }
+
+  private onChapterLoaded(ci: number): void {
+    if (this.destroyed || !this.chapterCache.has(ci)) return
+    this.pageCountCache.delete(ci)
+    if (this.turnMode === 'paginated') {
+      if (!this.pm || this.chapters.length === 0) return
+      const cur = Math.min(this.currentChapter, this.chapters.length - 1)
+      const next = this.advancePage(cur, this.curCol, 1)
+      if (ci === cur || (this.layout === 'double' && next.ch === ci)) {
+        this.showPage(cur, Math.min(this.curCol, this.pageCount(cur) - 1))
+      }
+      return
+    }
+    if (this.isScrollDouble()) {
+      for (const idx of Array.from(this.renderedSpreads)) {
+        const p = this.slabPages[idx]
+        if (!p) continue
+        if (p.l.ch === ci || p.r.ch === ci) {
+          const el = this.spreadEls[idx]
+          if (el) {
+            this.renderedSpreads.delete(idx)
+            this.renderSlab(idx, el)
+          }
+        }
+      }
+      return
+    }
+    for (const idx of Array.from(this.renderedSpreads)) {
+      if (this.spreads[idx]?.includes(ci)) {
+        const el = this.spreadEls[idx]
+        if (el) {
+          this.renderedSpreads.delete(idx)
+          this.renderSpread(idx, true)
+        }
+      }
+    }
+    this.setPlaceholders()
+  }
+
   private chapterLength(ci: number): number {
-    const start = this.bodyStarts[ci] ?? 0
-    const end = ci + 1 < this.chapterStarts.length ? this.chapterStarts[ci + 1]! : this.text.length
-    return Math.max(0, end - start)
+    if (ci < 0 || ci >= this.chapters.length) return 0
+    const data = this.chapterCache.get(ci)
+    if (data) return data.body.length
+    const start = this.chapterStarts[ci] ?? 0
+    const end = this.chapterEnds[ci] ?? start
+    const bytes = Math.max(0, end - start)
+    return bytes > 0 ? Math.max(1, Math.round(bytes / 3)) : 0
   }
 
   private chapterText(ci: number): string {
-    const start = this.bodyStarts[ci] ?? 0
-    const end = ci + 1 < this.chapterStarts.length ? this.chapterStarts[ci + 1]! : this.text.length
-    const a = Math.min(start, this.text.length)
-    const b = Math.min(Math.max(end, a), this.text.length)
-    return this.text.substring(a, b)
+    const data = this.chapterCache.get(ci)
+    if (data) return data.body
+    this.requestChapter(ci)
+    return ''
+  }
+
+  private chapterProgress(ci: number, relChars: number): number {
+    if (this.totalBytes <= 0) return 0
+    const start = this.chapterStarts[ci] ?? 0
+    const end = this.chapterEnds[ci] ?? start
+    const len = Math.max(1, this.chapterLength(ci))
+    const frac = Math.min(1, Math.max(0, relChars / len))
+    return Math.min(1, Math.max(0, (start + frac * Math.max(0, end - start)) / this.totalBytes))
   }
 
   private chapterLabel(ci: number): string {
@@ -416,18 +557,25 @@ export class TxtEngine implements ReaderEngine {
     return Math.max(1, Math.ceil(pages / 2) + 1)
   }
 
-  // 实测第一章页数后按字数等比缩放估算各章页数（避免字符宽度经验值导致的累计偏差）。
-  private estimatePageCount(ci: number): number {
+  // 按字号/行宽估算未加载章节的页数；已加载章节以实测为准。
+  private estimatePageCountByChars(ci: number): number {
     const pm = this.pm!
     const len = this.chapterLength(ci)
-    const len0 = this.chapterLength(0)
-    if (len0 > 0) {
-      return Math.max(1, Math.round((this.pageCount(0) * len) / len0))
-    }
+    if (len <= 0) return 1
     const charsPerLine = Math.max(8, Math.floor(pm.clipW / (this.fontSize * 0.6)))
     const lines = Math.ceil(len / charsPerLine)
     const estH = (lines + 2) * this.fontSize * this.lineSpacing
     return Math.max(1, Math.ceil(estH / pm.clipH))
+  }
+
+  // 实测第一章页数后按字数等比缩放估算各章页数（避免字符宽度经验值导致的累计偏差）。
+  private estimatePageCount(ci: number): number {
+    const len = this.chapterLength(ci)
+    const len0 = this.chapterLength(0)
+    if (len0 > 0 && this.chapterCache.has(0)) {
+      return Math.max(1, Math.round((this.pageCount(0) * len) / len0))
+    }
+    return this.estimatePageCountByChars(ci)
   }
 
   // 沿页链精确推进到第 k 个对开屏（ advances 缓存章页数，顺序访问均摊 O(1)）。
@@ -537,7 +685,7 @@ export class TxtEngine implements ReaderEngine {
       this.computePageMetrics()
       this.ensurePageArea()
       const ch = Math.min(this.currentChapter, this.chapters.length - 1)
-      const rel = Math.max(0, this.currentOffset - (this.bodyStarts[ch] ?? 0))
+      const rel = Math.max(0, this.currentOffset)
       this.showPage(ch, this.columnForOffset(ch, rel))
     }
   }
@@ -569,7 +717,7 @@ export class TxtEngine implements ReaderEngine {
     if (this.turnMode === 'paginated') {
       this.computePageMetrics()
       this.ensurePageArea()
-      const rel = Math.max(0, this.anchorOffset - (this.bodyStarts[this.currentChapter] ?? 0))
+      const rel = Math.max(0, this.anchorOffset)
       this.showPage(this.currentChapter, this.columnForOffset(this.currentChapter, rel))
       return
     }
@@ -585,11 +733,16 @@ export class TxtEngine implements ReaderEngine {
     this.updateNav()
   }
 
+  refreshPaginatedLayout(): void {
+    if (this.destroyed || this.turnMode !== 'paginated') return
+    this.repaginateAtAnchor()
+  }
+
   // 由当前阅读位置（章节 + 锚点偏移）反推滚动单页/对开屏的索引。
   private locateCurrentSpread(): number {
     const ch = Math.min(this.currentChapter, this.chapters.length - 1)
     if (this.isScrollDouble()) {
-      const rel = Math.max(0, this.anchorOffset - (this.bodyStarts[ch] ?? 0))
+      const rel = Math.max(0, this.anchorOffset)
       return this.slabIndexForPos(ch, this.columnForOffset(ch, rel))
     }
     return this.spreadIndexForChapter(ch)
@@ -667,7 +820,7 @@ export class TxtEngine implements ReaderEngine {
     } else {
       this.renderChapterInto(clipR, p.r.ch, p.r.col)
     }
-    this.anchorOffset = (this.bodyStarts[p.l.ch] ?? 0) + this.offsetForColumn(innerL, p.l.ch, p.l.col)
+    this.anchorOffset = this.offsetForColumn(innerL, p.l.ch, p.l.col)
     for (const idx of Array.from(this.renderedSpreads)) {
       if (Math.abs(idx - k) > SLAB_KEEP) {
         const far = this.spreadEls[idx]
@@ -842,6 +995,7 @@ export class TxtEngine implements ReaderEngine {
     const cached = this.pageCountCache.get(ch)
     if (cached !== undefined) return cached
     if (!this.pm || this.chapters.length === 0) return 1
+    if (!this.chapterCache.has(ch)) return this.estimatePageCountByChars(ch)
     this.ensureMeasurer()
     const inner = this.renderChapterInto(this.measurerClip!, ch, 0)
     const cols = Math.max(1, Math.round((inner.scrollWidth + SPREAD_GAP) / this.pm.pitch))
@@ -930,6 +1084,11 @@ export class TxtEngine implements ReaderEngine {
     if (!this.pm) return 0
     const rel = Math.min(Math.max(0, relOffset), this.chapterLength(ch))
     if (rel <= 0) return 0
+    if (!this.chapterCache.has(ch)) {
+      const len = Math.max(1, this.chapterLength(ch))
+      const pc = this.pageCount(ch)
+      return Math.min(pc - 1, Math.floor((rel / len) * pc))
+    }
     this.ensureMeasurer()
     const inner = this.renderChapterInto(this.measurerClip!, ch, 0)
     return Math.min(this.columnOfChar(inner, ch, rel), this.pageCount(ch) - 1)
@@ -955,14 +1114,13 @@ export class TxtEngine implements ReaderEngine {
     this.currentChapter = c
     this.curCol = x
     this.currentSpread = this.spreadIndexForChapter(c)
-    this.anchorOffset = (this.bodyStarts[c] ?? 0) + this.offsetForColumn(innerL, c, x)
+    this.anchorOffset = this.offsetForColumn(innerL, c, x)
 
-    const start = this.bodyStarts[c] ?? 0
     const len = this.chapterLength(c)
     const pc = this.pageCount(c)
-    this.currentOffset = Math.min(this.text.length, start + Math.floor((len * x) / pc))
+    this.currentOffset = Math.min(len, Math.floor((len * x) / pc))
     this.updateLocationLabel(c)
-    this.state.progress = this.text.length > 0 ? this.currentOffset / this.text.length : 0
+    this.state.progress = this.chapterProgress(c, this.currentOffset)
     this.state.canPrev = !(c === 0 && x === 0)
     this.state.canNext = !(c === this.chapters.length - 1 && x === pc - 1)
   }
@@ -970,7 +1128,7 @@ export class TxtEngine implements ReaderEngine {
   private repaginateAtAnchor(): void {
     this.computePageMetrics()
     this.ensurePageArea()
-    const rel = Math.max(0, this.anchorOffset - (this.bodyStarts[this.currentChapter] ?? 0))
+    const rel = Math.max(0, this.anchorOffset)
     this.showPage(this.currentChapter, this.columnForOffset(this.currentChapter, rel))
   }
 
@@ -1149,7 +1307,7 @@ export class TxtEngine implements ReaderEngine {
     if (this.chapters.length === 0) return null
     const ci = Math.min(this.currentChapter, this.chapters.length - 1)
     const no = this.chapters[ci]?.chapter_no ?? ci + 1
-    const rel = Math.max(0, this.currentOffset - (this.bodyStarts[ci] ?? 0))
+    const rel = Math.max(0, this.currentOffset)
     return chapterCoord(no, rel)
   }
 
@@ -1343,14 +1501,13 @@ export class TxtEngine implements ReaderEngine {
     if (!spread) return
     const ci = spread[0]!
     this.currentChapter = ci
-    const start = this.bodyStarts[ci] ?? 0
     const len = this.chapterLength(ci)
     const rel = exactRel !== undefined
       ? Math.min(len, Math.max(0, exactRel))
       : Math.min(len, Math.max(0, frac * len))
-    this.currentOffset = Math.min(this.text.length, Math.round(start + rel))
+    this.currentOffset = Math.round(rel)
     this.updateLocationLabel(ci)
-    this.state.progress = this.text.length > 0 ? this.currentOffset / this.text.length : 0
+    this.state.progress = this.chapterProgress(ci, this.currentOffset)
   }
 
   private setCurrentSlab(k: number, frac: number): void {
@@ -1360,12 +1517,11 @@ export class TxtEngine implements ReaderEngine {
     this.currentSpread = k
     this.currentChapter = p.l.ch
     this.curCol = p.l.col
-    const start = this.bodyStarts[p.l.ch] ?? 0
     const len = this.chapterLength(p.l.ch)
     const pc = this.pageCount(p.l.ch)
-    this.currentOffset = Math.min(this.text.length, start + Math.floor((len * (p.l.col + frac)) / pc))
+    this.currentOffset = Math.min(len, Math.floor((len * (p.l.col + frac)) / pc))
     this.updateLocationLabel(p.l.ch)
-    this.state.progress = this.text.length > 0 ? this.currentOffset / this.text.length : 0
+    this.state.progress = this.chapterProgress(p.l.ch, this.currentOffset)
   }
 
   private updateLocationLabel(ci: number): void {
@@ -1373,7 +1529,7 @@ export class TxtEngine implements ReaderEngine {
     if (this.chapters.length > 1) {
       this.state.locationLabel = `${no} / ${this.chapters.length}`
     } else {
-      this.state.locationLabel = `${this.currentOffset} / ${this.text.length}`
+      this.state.locationLabel = `${this.currentOffset} / ${this.chapterLength(ci)}`
     }
     this.updateBookmarkedFlag()
   }
@@ -1501,5 +1657,9 @@ export class TxtEngine implements ReaderEngine {
     this.measurerEl = null
     this.measurerClip = null
     this.slabPages = []
+    this.chapterCache.clear()
+    this.loadingChapters.clear()
+    this.pageCountCache.clear()
+    this.reader?.clear()
   }
 }

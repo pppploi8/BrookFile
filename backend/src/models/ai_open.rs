@@ -1114,6 +1114,31 @@ impl AppLauncherModel {
         Ok(())
     }
 
+    pub fn get_desktop_settings(&self, user_id: &str) -> Result<(String, String), String> {
+        let conn = self.pool.get().map_err(|e| e.to_string())?;
+        let result = conn.query_row(
+            "SELECT open_mode, appearance FROM app_launcher_layouts WHERE user_id = ?1",
+            params![user_id],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        );
+        match result {
+            Ok((open_mode, appearance)) => Ok((open_mode, appearance)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(("double".to_string(), "windows".to_string())),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    pub fn save_desktop_settings(&self, user_id: &str, open_mode: &str, appearance: &str) -> Result<(), String> {
+        let conn = self.pool.get().map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO app_launcher_layouts (user_id, open_mode, appearance, updated_at) VALUES (?1, ?2, ?3, CURRENT_TIMESTAMP)
+             ON CONFLICT(user_id) DO UPDATE SET open_mode = excluded.open_mode, appearance = excluded.appearance, updated_at = CURRENT_TIMESTAMP",
+            params![user_id, open_mode, appearance],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
     fn load_icons(conn: &rusqlite::Connection) -> Result<Vec<String>, String> {
         let mut stmt = conn
             .prepare("SELECT icon FROM app_launcher_icons ORDER BY id ASC")

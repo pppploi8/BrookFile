@@ -144,7 +144,9 @@
 - 下载：`fileRef(key, path, { name, mime })` → `{ "__bfFile": { key, path, name, mime } }`。接口直接返回文件流（`X-BF-File: 1`），支持大文件。
 - 上传：`uploadRef(key, path, { name, create })` → `{ "__bfUpload": { key, path, name, create } }`。接口不写文件，只签发一次性上传票据，返回 `{ "__bfUpload": { token, name } }`。
 
-页面应使用 `bf.file(method, payload, options)` 下载、`bf.save(method, fileOrBlob, payload)` 上传，不直接请求文件字节接口。`bf.file` 的 `options` 支持 `onProgress(loaded, total)`、`onRetry(attempt, error)`、`signal`、`retry`、`retryDelay`、`expectedSize`；需要进度、取消或重试时使用流式下载，失败后按 `retryDelay`（默认 1000ms）带 `Range` 从已接收字节继续。文件响应会带 `Content-Length` 和 `Accept-Ranges: bytes`；请求带 `Range` 时返回 `206 Partial Content` 和 `Content-Range`，不可满足的范围返回 `416`。
+页面应使用 `bf.file(method, payload, options)` 下载、`bf.save(method, fileOrBlob, payload)` 上传，不直接请求文件字节接口。`bf.file` 的 `options` 支持 `onProgress(loaded, total)`、`onRetry(attempt, error)`、`signal`、`retry`、`retryDelay`、`expectedSize`；需要进度、取消或重试时使用流式下载，失败后按 `retryDelay`（默认 1000ms）带 `Range` 从已接收字节继续。
+
+需要按区间/流式读取文件片段时使用 `bf.openFile(method, payload, options)`（`options` 支持 `expectedSize`、`signal`、`retry`、`timeout`），返回句柄：`size` 为文件总字节数（首次响应后更新），`read(start, length, options)` 请求 `Range: bytes=start-(start+length-1)` 并返回 `{ data: ArrayBuffer, offset, total }`（完整 206 响应，length 超出文件尾时服务端按文件长度截短），`stream({ start, chunkSize })` 返回异步迭代器逐块读取；`method` 必须返回 `fileRef`。小部件桥接模式不支持文件区间读取。文件响应会带 `Content-Length` 和 `Accept-Ranges: bytes`；请求带 `Range` 时返回 `206 Partial Content`、`Content-Range` 与 `X-BF-File: 1`，不可满足的范围返回 `416`，范围非法返回 `APP_RANGE_INVALID`，服务端忽略范围返回 `APP_RANGE_UNSUPPORTED`。
 
 ### `POST /api/skill/app/call`
 
@@ -268,13 +270,15 @@ curl -X POST https://<BrookFile 地址>/api/open/v1/apps/<app_id>/<method> \
 - 自制应用的入口 URL 是 `/api/apps/{app_id}/site/v{revision}/`，`revision` 存在 `meta.json`，由服务端在管理员接受更新时递增。版本路径下的非 HTML 资源使用 `public,max-age=31536000,immutable`；旧的 `/site/` 路径会重定向到当前版本路径。
 - 自制应用的资源引用应使用相对路径或 `bf.site(path)`，不要写死 `/api/apps/{app_id}/site/assets/...`，否则更新后仍可能命中旧路径。
 
-页面里的 `bf` 提供 `call(method, payload)`、`file(method, payload)`、`save(method, fileOrBlob, payload)`、`onPush(handler)`、`channel(name)`、`tunnel(name)`、`app`、`setTheme`、`onTheme`、`chrome`。`bf.file` 返回 `Blob`；`bf.save` 先调用脚本方法取得上传票据，再把文件以 `multipart/form-data` 直接流式写入 Rust，文件内容不经过 QuickJS。`bf.app` 为 `{ id, appId, name, version, revision, api, mode, tunnels }`，`mode` 为 `http`（普通应用页面）或 `widget`（首页小部件与设置页）；`bf.site(path)` 返回当前应用带 revision 的静态资源地址；`bf.tunnel(name)` 对 `http` 返回 `{ url(path), request(path, init) }`，对 `ws`/`tcp` 返回 `{ connect() }`。`bf.channel(name)` 支持 `send`、`onmessage`、`onopen`、`onclose`、`onpeers` 属性与指数退避重连。
+页面里的 `bf` 提供 `call(method, payload)`、`file(method, payload)`、`openFile(method, payload, options)`、`save(method, fileOrBlob, payload)`、`onPush(handler)`、`channel(name)`、`tunnel(name)`、`app`、`setTheme`、`onTheme`、`chrome`。`bf.file` 返回 `Blob`；`bf.openFile` 返回按区间读取文件的句柄（见「应用调用」）；`bf.save` 先调用脚本方法取得上传票据，再把文件以 `multipart/form-data` 直接流式写入 Rust，文件内容不经过 QuickJS。`bf.app` 为 `{ id, appId, name, version, revision, api, mode, tunnels }`，`mode` 为 `http`（普通应用页面）或 `widget`（首页小部件与设置页）；`bf.site(path)` 返回当前应用带 revision 的静态资源地址；`bf.tunnel(name)` 对 `http` 返回 `{ url(path), request(path, init) }`，对 `ws`/`tcp` 返回 `{ connect() }`。`bf.channel(name)` 支持 `send`、`onmessage`、`onopen`、`onclose`、`onpeers` 属性与指数退避重连。
 
 `bf.theme()` 返回当前主题 `light` / `dark` / `ink`；`bf.onTheme(handler)` 注册后立即以当前主题回调一次，运行中主题切换时再次回调。宿主打开应用时在 iframe URL 带 `?theme=light|dark|ink`，运行中通过 `bf:theme` `postMessage` 同步；应用可直接用 `html.dark` / `html.ink` 选择器适配，也可订阅 `bf.onTheme` 手动切换样式。
 
-`bf.chrome` 用于修改宿主应用工具栏：`available` 表示当前是否嵌在宿主中；`setTitle(title)` 修改标题；`hideTitle()` / `showTitle()` 隐藏或显示宿主标题栏（全屏模式为 `AiAppRunner` 顶部工具栏，局部模式为 `Home` 顶部标题栏），`isTitleVisible()` 返回最近一次设置的状态；`setActions([{ id, label, icon }])` 设置最多 6 个扩展按钮，`addAction(action)` 追加一个，`removeAction(id)` 删除一个，`clearActions()` 清空；`icon` 可选 `back`、`refresh`、`folder`、`star`、`bookmark`、`toc`、`fullscreen`、`notes`、`settings`、`document`、`plus`、`edit`、`delete`、`lock`、`key`、`search`；`onAction(handler)` 监听按钮点击，返回取消监听函数。`onBeforeClose(handler)` 注册关闭前拦截，`handler` 返回 `true` 表示允许关闭、`false` 表示取消，异步返回也支持；未注册时宿主直接关闭。
+`bf.chrome` 用于修改宿主应用工具栏：`available` 表示当前是否嵌在宿主中；`setTitle(title)` 修改标题；`hideTitle()` / `showTitle()` 隐藏或显示宿主标题栏（全屏模式为 `AiAppRunner` 顶部工具栏，局部模式为 `Home` 顶部标题栏），`isTitleVisible()` 返回最近一次设置的状态；`setTitleOverlay(enabled)` 让标题栏改为覆盖在应用内容之上、不占据布局高度，显隐不改变 iframe 尺寸，`isTitleOverlay()` 返回当前状态，`onInset(handler)` 立即回调并持续推送顶栏高度（用于应用自行预留顶部留白），返回取消监听函数；`setActions([{ id, label, icon }])` 设置最多 6 个扩展按钮，`addAction(action)` 追加一个，`removeAction(id)` 删除一个，`clearActions()` 清空；`icon` 可选 `back`、`refresh`、`folder`、`star`、`bookmark`、`toc`、`fullscreen`、`notes`、`settings`、`document`、`plus`、`edit`、`delete`、`lock`、`key`、`search`；`onAction(handler)` 监听按钮点击，返回取消监听函数。`onBeforeClose(handler)` 注册关闭前拦截，`handler` 返回 `true` 表示允许关闭、`false` 表示取消，异步返回也支持；未注册时宿主直接关闭。
 
-`bf.chrome.enterFullscreen()`、`exitFullscreen()`、`toggleFullscreen()`、`isFullscreen()` 与 `onFullscreenChange(handler)` 由宿主执行全屏：全屏对象是包含标题栏与关闭按钮的整个 runner 容器，`iframe` 不直接调用浏览器 Fullscreen API。宿主通过 `bf:chrome-title`、`bf:chrome-title-visible`、`bf:chrome-actions`、`bf:chrome-action`、`bf:chrome-close-request`、`bf:chrome-close-response`、`bf:chrome-fullscreen`、`bf:fullscreen-state` 消息通信，按钮显示在工具栏最右侧。标题栏默认显示；调用 `hideTitle()` 后隐藏并让出空间，`showTitle()` 恢复。移动端工具栏按钮只显示图标、不显示按钮文字，标题文本仍显示。
+`bf.openFile(method, payload, { expectedSize, signal, retry, timeout })` 返回 `{ size, read(start, length, { signal, retry, timeout }), stream({ start, chunkSize, signal }) }`。`read` 发起带 `Range` 头的请求并返回 `{ data, offset, total }`；`stream` 从 `start` 起以 `chunkSize`（默认 131072 字节）为块异步迭代 `{ offset, data, total }`。每次调用仍走 POST 方法，响应不进入 JSON，直接按二进制返回指定字节区间。
+
+`bf.chrome.enterFullscreen()`、`exitFullscreen()`、`toggleFullscreen()`、`isFullscreen()` 与 `onFullscreenChange(handler)` 由宿主执行全屏：全屏对象是包含标题栏与关闭按钮的整个 runner 容器，`iframe` 不直接调用浏览器 Fullscreen API。宿主通过 `bf:chrome-title`、`bf:chrome-title-visible`、`bf:chrome-actions`、`bf:chrome-action`、`bf:chrome-close-request`、`bf:chrome-close-response`、`bf:chrome-fullscreen`、`bf:fullscreen-state` 消息通信，按钮显示在工具栏最右侧。标题栏默认显示；调用 `hideTitle()` 后隐藏并让出空间（开启 `setTitleOverlay(true)` 时改为覆盖层，隐藏只改变可见性、不改变内容区尺寸），`showTitle()` 恢复。移动端工具栏按钮只显示图标、不显示按钮文字，标题文本仍显示。
 
 ## 调试模式（dev）
 
@@ -316,7 +320,7 @@ dev 页面注入的 `BF_APP.api` 为 `/api/dev-apps`，因此 `bf.call`、`bf.fi
 
 ### 文件下载
 
-脚本返回 `fileRef` 后，`POST /api/apps/{app_id}/{method}` 直接返回文件流，`Content-Type` 取自描述，附带 `X-BF-File: 1`、`Content-Length` 和 `Accept-Ranges: bytes`。Rust 校验目录绑定和越界后异步读取文件，文件内容不进入 QuickJS。请求带 `Range: bytes=start-` 时返回 `206 Partial Content` 和 `Content-Range: bytes start-end/total`，支持中断后从已下载位置继续。
+脚本返回 `fileRef` 后，`POST /api/apps/{app_id}/{method}` 直接返回文件流，`Content-Type` 取自描述，附带 `X-BF-File: 1`、`Content-Length` 和 `Accept-Ranges: bytes`。Rust 校验目录绑定和越界后异步读取文件，文件内容不进入 QuickJS。请求带单区间 `Range: bytes=start-end`、`bytes=start-` 或 `bytes=-suffix` 时返回 `206 Partial Content` 和 `Content-Range: bytes start-end/total`，越界范围返回 `416`，多区间按第一段处理。页面可用 `bf.openFile` 按 128KB 等固定块大小按需读取。
 
 ### 文件上传
 
@@ -351,7 +355,7 @@ dev 页面注入的 `BF_APP.api` 为 `/api/dev-apps`，因此 `bf.call`、`bf.fi
 import { fs, sqlite, text, http, notify, push, log, channel, background, config, ws, udp, dirs, process, fileRef, uploadRef } from 'bf';
 ```
 
-- `fs(key)`：返回绑定目录句柄，方法 `list(path)`、`stat`、`read(path, encoding)`、`write`、`mkdir`、`remove`、`delete`、`purge`、`rename`；也支持 `fs.list(key, path)` 静态写法。`remove`/`delete` 没有永久删除参数：用户开启回收站时移入回收站，关闭时彻底删除，应用不需要也不能选择删除方式。`purge` 是应用数据缓存的永删除入口，只对 `data` 目录内的单个文件生效（`E_DENY` 拒绝其他 key 和目录），删除后不进回收站、不可恢复，文件已不存在时返回 `missing: true`。大文件不要用 `read` 返回给页面。
+- `fs(key)`：返回绑定目录句柄，方法 `list(path)`、`stat`、`read(path, encoding)`、`createReadStream(path, { encoding, highWaterMark, start, end })`、`write`、`mkdir`、`remove`、`delete`、`purge`、`rename`；也支持 `fs.list(key, path)`、`fs.createReadStream(key, path, options)` 静态写法。`createReadStream` 以有界块流式读取文件（`highWaterMark` 限制在 1KB–1MB，默认 256KB），返回 `{ read(), close(), bytesRead, lastBytes }` 并支持 `for await`/`Symbol.asyncIterator`；`read()` 按 Node.js 风格返回下一个字符串块或 `null`，`encoding` 支持 WHATWG 编码名（如 `utf8`、`gb18030`、`big5`、`utf-16le`、`shift_jis`，非 UTF-8 编码同样按原始字节边界截断块），`encoding: 'base64'` 返回 Base64 原始字节块，文件内容不会整本读入 QuickJS；`bytesRead`/`lastBytes` 记录累计及最近一次读取消费的原始字节数。底层宿主操作为 `fs.readRange`（参数 `{ key, path, offset, length, encoding }`，返回 `{ data, consumed, eof, total }`）。`remove`/`delete` 没有永久删除参数：用户开启回收站时移入回收站，关闭时彻底删除，应用不需要也不能选择删除方式。`purge` 是应用数据缓存的永删除入口，只对 `data` 目录内的单个文件生效（`E_DENY` 拒绝其他 key 和目录），删除后不进回收站、不可恢复，文件已不存在时返回 `missing: true`。大文件不要用 `read` 返回给页面。
 - `dirs.path(key, relative?)`：把绑定目录 key 和相对路径解析成真实操作系统绝对路径，返回字符串。`relative` 不能是绝对路径、不能包含 `..` 或 NUL；不存在的输出文件按已存在的父目录解析。用于给命令行程序传路径参数。
 - `process.run(key, args?, options?)`：按 `app.json.programs` 声明的 key 启动程序并等待退出，返回 `{ exitCode, stdout, stderr, timedOut, durationMs }`。需要 `permissions.process`。`options.timeoutMs` 默认 10000，最大 60000；`options.maxOutputBytes` 默认 256 KB，最大 1 MB；`options.cwd` 可以是绑定目录绝对路径或 `{ key, path }`，必须落在应用绑定目录内，不传时默认第一个已绑定目录。
 - `process.start(key, args?, options?)`：按声明的 key 启动常驻进程，返回 `{ id, pid }`。`options.capture` 默认 `false`，为 `true` 时缓冲 stdout/stderr；`options.stdin` 默认 `false`，为 `true` 时才可写入；`options.maxBufferBytes` 默认 256 KB，最大 4 MB；`options.cwd` 规则同 `process.run`。
@@ -361,7 +365,7 @@ import { fs, sqlite, text, http, notify, push, log, channel, background, config,
 - `fileRef(key, path, { name, mime })`：返回下载文件描述，由 Rust 直接流式输出。
 - `uploadRef(key, path, { name, create })`：返回上传目标描述，由 Rust 签发票据并流式落盘。
 - `sqlite.open(key, path)`：在绑定目录打开 SQLite，返回 `Database`（`exec`、`query`、`transaction`、`close`）。
-- `text.encode/decode/tokenize`：文本编码与分词。
+- `text.encode/decode/detectEncoding/byteLengths/tokenize`：文本处理。`decode(value, encoding?)` 解码 Base64 字节（默认 `utf8`）；`detectEncoding(value)` 根据 Base64 字节内容自动检测编码并返回编码名（如 `utf-8`、`gb18030`、`big5`、`utf-16le`、`shift_jis`）；`byteLengths(values, encoding?)` 批量计算字符串在指定编码下的原始字节长度，返回长度数组；`tokenize` 分词。
 - `http.request(options)`：受限 HTTP 请求。`url` 只支持 `http/https`；`method` 默认 `GET`；`headers` 为对象；`body` 为字符串或 JSON；`retries` 为网络错误重试次数（0–20，默认 0），`retryDelayMs` 为每次重试间隔（默认 150ms，最大 5000ms）；返回 `{ status, headers, body }`。
 - `notify.send({ title, body, level })`：发通知给当前用户，需 `permissions.notify`。
 - `udp.send({ host, port, data, encoding?, broadcast? })`：发送 UDP 数据包，需 `permissions.udp`。`encoding` 支持 `utf8` / `hex` / `base64`，默认 `utf8`；`broadcast: true` 开启广播，可发往 `255.255.255.255`；单次上限 4096 字节；返回 `{ bytes, host, port }`。WOL 魔术包为 6 字节 `ff` 加目标 MAC 重复 16 次，发往广播地址的 9 或 7 端口。

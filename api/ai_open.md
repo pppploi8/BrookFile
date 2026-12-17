@@ -14,25 +14,27 @@
 
 | 接口 | 请求 | 说明 |
 | --- | --- | --- |
-| `/api/ai/access/get` | `{}` | `{ dirs: [{ path, permission }], memoryDir }` |
-| `/api/ai/access/save` | `{ dirs, memory_dir }` | 保存目录授权；记忆目录独立于目录授权，只需位于用户根目录内；不存在返回 `PATH_NOT_FOUND`，越界返回 `PATH_INVALID` |
+| `/api/ai/access/get` | `{}` | `{ dirs: [{ path, permission }], memoryDir }`；用户根目录授权以 `"/"` 表示 |
+| `/api/ai/access/save` | `{ dirs, memory_dir }` | 保存目录授权，支持根目录 `"/"`；记忆目录独立于目录授权，只需位于用户根目录内；路径不存在返回 `PATH_NOT_FOUND`，越界或格式无效返回 `PATH_INVALID`，重复返回 `DIR_DUPLICATED`，同时附带 `field`（`dirs` / `memory_dir`）与出错路径 `path` |
 | `/api/ai/device/info` | `{ code }` | `{ clientName, expiresIn }`；设备码不存在或过期返回 `DEVICE_CODE_EXPIRED` |
 | `/api/ai/device/authorize` | `{ code, client_name, validity_days }` | 批准设备码并签发令牌；目录权限复用当前账号的 `/api/ai/access/save` 配置 |
 | `/api/ai/device/authorize_reject` | `{ code }` | 拒绝设备码，客户端轮询得到 `rejected` |
 
-权限三档：`readonly` 只读、`readwrite` 可写、`all` 可删除。路径都相对用户根目录，最长前缀匹配；软链接逃逸会被拒绝。检查顺序为先权限、后路径。
+权限三档：`readonly` 只读、`readwrite` 可写、`all` 可删除。路径都相对用户根目录，根目录 `"/"` 可单独授权，最长前缀匹配；软链接逃逸会被拒绝。检查顺序为先权限、后路径。
 
 ## 用户应用
 
 | 接口 | 请求 | 说明 |
 | --- | --- | --- |
-| `/api/ai/apps/list` | `{}` | `{ items, prefs }`；只返回已上架应用，并带当前用户的绑定、启用状态、日志摘要以及 `exports` / `imports`、`programNeeds`、`dirReady`、`programReady`、`settingsReady` 声明 |
-| `/api/ai/apps/enable` | `{ id, enabled }` | 启用/停用；启用时触发 `onStart` 和后台脚本，停用时触发 `onStop`，并停止该用户在该应用下启动的常驻进程 |
+| `/api/ai/apps/list` | `{}` | `{ items, prefs }`；只返回已上架应用，并带当前用户的绑定、启用状态、日志摘要以及 `exports` / `imports`、`programNeeds`、`dirReady`、`programReady`、`settingsReady` 声明；`settingsReady` 仅表示 required 目录已绑定，程序可留空走自动查找 |
+| `/api/ai/apps/enable` | `{ id, enabled }` | 启用/停用；启用前要求所有 required 目录已绑定（否则返回 `APP_NO_DATA_DIR`），程序项不阻塞启用；启用时触发 `onStart` 和后台脚本，停用时触发 `onStop`，并停止该用户在该应用下启动的常驻进程 |
 | `/api/ai/apps/order` | `{ items: [appId] }` | 保存应用排序 |
 | `/api/ai/launcher/get` | `{ platform }` | `{ layout }`；`platform` 为 `pc`（缺省）或 `mobile`，返回对应端首页布局 JSON 字符串，未保存过返回空串；非法值返回 `INVALID_PLATFORM` |
 | `/api/ai/launcher/save` | `{ platform, layout }` | 按端整份覆盖保存首页布局，`platform` 缺省按 `pc`，非法返回 `INVALID_PLATFORM`；`layout` 超过 64KB 返回 `LAYOUT_TOO_LARGE` |
 | `/api/ai/launcher/widgets/list` | `{}` | 返回当前用户可添加的小部件目录 `{ items }`：只包含已上架、已启用且 required 目录已绑定的应用所声明的小部件；每项含 `id`、`appId`、`widgetId`、`name`、`description`、`appName`、`iconUrl`（复用应用图标，小部件不单独上传图标）、`entryUrl`、`settingsUrl`（未声明设置页时为 `null`）、`width`、`height`、`minWidth`、`minHeight`、`maxWidth`、`maxHeight`、`actions` |
 | `/api/ai/launcher/background/get` | `{}` | 返回当前登录用户的桌面背景状态 `{ image, images }`：`images` 为全用户共享的已上传背景 data URL 列表；`image` 为当前用户选中的背景，未设置或其图片已被删除时为空串（降级为默认背景） |
+| `/api/ai/launcher/settings/get` | `{}` | 返回当前登录用户的 PC 桌面设置 `{ openMode, appearance }`：`openMode` 为 `double`（默认，双击打开）或 `single`；`appearance` 为 `windows`（默认，当前任务栏风格）或 `mac`（Dock 风格多任务栏） |
+| `/api/ai/launcher/settings/save` | `{ open_mode, appearance }` | 保存当前登录用户的 PC 桌面设置；`open_mode` 可选 `double` / `single`，`appearance` 可选 `windows` / `mac`，非法值返回 `INVALID_SETTINGS` |
 | `/api/ai/launcher/background/upload` | `{ image }` | 向全用户共享背景列表追加一张图片并返回 `{ images }`；`image` 为图片 data URL（PNG/JPEG/WebP/GIF），超过长度上限返回 `BACKGROUND_TOO_LARGE`，格式非法返回 `INVALID_BACKGROUND_IMAGE` |
 | `/api/ai/launcher/background/delete` | `{ image }` | 从全用户共享背景列表删除指定图片，同时将所有选中该图片的用户背景清空（降级默认背景），返回当前用户的 `{ image, images }`；空值返回 `INVALID_BACKGROUND_IMAGE`，超长返回 `BACKGROUND_TOO_LARGE` |
 | `/api/ai/launcher/background/save` | `{ image }` | 保存当前登录用户选中的桌面背景，`image` 为空串表示切换默认背景，非空时必须是共享列表中的 data URL（否则返回 `INVALID_BACKGROUND_IMAGE`）；超过长度上限返回 `BACKGROUND_TOO_LARGE`，格式非法返回 `INVALID_BACKGROUND_IMAGE` |
@@ -46,7 +48,7 @@
 
 首页布局 JSON 的 `items` 除应用、文件夹外支持小部件条目 `{ "type": "widget", "id", "appId", "widgetId", "w", "h", "x?", "y?" }`：PC 布局保存绝对格坐标 `x/y`（相对桌面内容区左上角 `0,0`），可覆盖应用图标并由用户拖动、按整格缩放；移动端布局按数组顺序在 4 列网格中流式排布。尺寸 `w/h` 统一为占用格数。PC 布局中的小部件实例与坐标只保存在 `pc_layout`，移动端实例保存在 `mobile_layout`，互不影响。
 
-内置应用 `notes`、`passwords`、`ebooks`、`schedule`、`downloads` 随发布包的 `builtin-apps/*.tar` 提供，启动时建立索引并上架；所有应用（包括内置应用）首次出现时默认停用，用户完成目录/程序设置后手动启用。管理员删除内置应用返回 `BUILTIN_APP_PROTECTED`，下架/重新上架不受限。
+内置应用 `notes`、`passwords`、`ebooks`、`schedule`、`downloads` 随发布包的 `builtin-apps/*.tar` 提供，启动时建立索引并上架；所有应用（包括内置应用）首次出现时默认停用，用户完成必需目录设置后手动启用；程序项允许留空并在运行时自动查找。管理员删除内置应用返回 `BUILTIN_APP_PROTECTED`，下架/重新上架不受限。
 
 ## 开放接口密钥
 

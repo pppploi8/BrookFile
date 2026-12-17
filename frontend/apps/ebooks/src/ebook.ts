@@ -21,6 +21,7 @@ export interface ShelfBook {
   added_at: string
   scan_status: ScanStatus
   has_preview: boolean
+  txt_encoding?: string
 }
 
 export interface ShelfCategory {
@@ -91,6 +92,7 @@ export interface CategoryAddResponse extends ApiResponse {
 export interface BookMetaResponse extends ApiResponse {
   book: ShelfBook & {
     source_path: string
+    read_size?: number
   }
   chapters: ChapterItem[]
   source_status: SourceStatus
@@ -261,25 +263,6 @@ export async function ebookBookMeta(bookId: string): Promise<BookMetaResponse> {
   const result = await invoke('bookMeta', { bookId })
   if (result && result.book) result.book = normalizeBook(result.book)
   return result
-}
-
-export interface EbookDownloadOptions {
-  onProgress?: (loaded: number, total: number) => void
-  onRetry?: (attempt: number, error: unknown) => void
-  signal?: AbortSignal
-  expectedSize?: number
-}
-
-export async function ebookBookDownload(bookId: string, options: EbookDownloadOptions = {}): Promise<ArrayBuffer> {
-  const blob: Blob = await BF.file('downloadBook', { bookId }, {
-    onProgress: options.onProgress,
-    onRetry: options.onRetry,
-    signal: options.signal,
-    retry: true,
-    retryDelay: 1000,
-    expectedSize: options.expectedSize,
-  })
-  return blob.arrayBuffer()
 }
 
 export async function ebookPreviewGet(bookId: string): Promise<Blob> {

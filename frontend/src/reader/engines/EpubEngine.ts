@@ -1,5 +1,7 @@
 import ePub, { type Book, type Location, type NavItem, type Rendition } from 'epubjs'
 import { reactive, ref } from 'vue'
+import { RangeReader } from '../rangeReader'
+import { LazyZip } from '../lazyZip'
 import { removeBookmarkSynced, toggleBookmarkSynced } from '../persistence'
 import type {
   EngineOptions,
@@ -66,9 +68,12 @@ export class EpubEngine implements ReaderEngine {
 
   private opts: EngineOptions
   private book: Book | null = null
+  private zip: LazyZip | null = null
   private rendition: Rendition | null = null
   private container: HTMLElement | null = null
   private stageEl: HTMLElement | null = null
+  private blobUrls = new Map<string, string>()
+  private pendingBlobs = new Map<string, Promise<string>>()
 
   private turnMode: PageTurnMode = 'scroll'
   private layout: PageLayout = 'single'
@@ -76,7 +81,6 @@ export class EpubEngine implements ReaderEngine {
   // 当前阅读位置的 CFI，作为进度与内容坐标。
   private currentCfi: string | null = null
   private spineLength = 0
-  private locationsReady = false
 
   // 模式切换需销毁并重建 rendition，用链式串行化避免并发重建。
   private recreateChain: Promise<void> = Promise.resolve()
@@ -84,6 +88,8 @@ export class EpubEngine implements ReaderEngine {
   private turnChain: Promise<void> = Promise.resolve()
 
   private destroyed = false
+  // 尺寸变化恢复位置时给锚点块加的临时分栏断点，避免重排后落到上一页
+  private anchorBreakEls: HTMLElement[] = []
 
   // 阅读设置（构造时从 localStorage 载入）。
   private fontFamily = FONT_FAMILIES[0]!
@@ -121,15 +127,20 @@ export class EpubEngine implements ReaderEngine {
     this.container = container
     this.container.style.padding = '0'
     try {
-      const buf = await this.opts.getSource()
-      if (this.destroyed) return
-      this.book = ePub(buf)
-      // book.ready 解析后 spine/manifest/navigation 均就绪；rendition.display 的内部队列会等待 book.opened（资源替换）完成
+      this.zip = new LazyZip(new RangeReader(this.opts.source, 32))
+      await this.zip.init()
+      if (this.destroyed || !this.zip) return
+      this.book = ePub('/__bf_virtual__', {
+        replacements: 'none',
+        requestMethod: (url: string, type?: string) => this.requestFromZip(url, type),
+      } as any)
+      await this.book.opened
       await this.book.ready
       if (this.destroyed || !this.book) return
       this.spineLength = this.book.packaging.spine.length
       this.state.total = this.spineLength
       this.buildToc()
+      this.book.spine.hooks.content.register((doc: Document, section: { url: string }) => this.rewriteChapterResources(doc, section))
       this.createStage(container)
       const rendition = this.createRendition()
       if (!rendition) return
@@ -137,10 +148,180 @@ export class EpubEngine implements ReaderEngine {
       if (this.destroyed) return
       this.state.loading = false
       this.state.ready = true
-      void this.generateLocations()
     } catch (e: unknown) {
       this.state.loading = false
       this.state.error = e instanceof Error ? e.message : 'EPUB_LOAD_FAILED'
+    }
+  }
+
+  // ---- 按需 ZIP / 资源读取 ----
+
+  private static extOf(path: string): string {
+    const m = /\.([a-zA-Z0-9]+)$/.exec(path.split('?')[0]!.split('#')[0]!)
+    return m ? m[1]!.toLowerCase() : ''
+  }
+
+  private static mimeOf(ext: string): string {
+    const mime: Record<string, string> = {
+      png: 'image/png',
+      jpg: 'image/jpeg',
+      jpeg: 'image/jpeg',
+      gif: 'image/gif',
+      webp: 'image/webp',
+      svg: 'image/svg+xml',
+      css: 'text/css',
+      xhtml: 'application/xhtml+xml',
+      html: 'text/html',
+      woff: 'font/woff',
+      woff2: 'font/woff2',
+      ttf: 'font/ttf',
+      otf: 'font/otf',
+    }
+    return mime[ext] || 'application/octet-stream'
+  }
+
+  private normalizeZipPath(url: string): string {
+    let s = String(url || '').split('#')[0]!.split('?')[0]!
+    try {
+      const u = new URL(s, window.location.href)
+      s = u.pathname
+    } catch {
+      // 保留原始路径
+    }
+    try { s = decodeURIComponent(s) } catch { /* keep */ }
+    s = s.replace(/^\/+/, '')
+    const prefix = '__bf_virtual__/'
+    if (s.startsWith(prefix)) s = s.slice(prefix.length)
+    else if (s === '__bf_virtual__') s = ''
+    return s
+  }
+
+  private zipEntryPath(url: string): string {
+    const direct = this.normalizeZipPath(url)
+    if (this.zip?.has(direct)) return direct
+    const parts = direct.split('/')
+    while (parts.length > 1) {
+      parts.shift()
+      const candidate = parts.join('/')
+      if (this.zip?.has(candidate)) return candidate
+    }
+    return direct
+  }
+
+  private async requestFromZip(url: string, type?: string): Promise<any> {
+    if (!this.zip) throw new Error('EPUB_NOT_READY')
+    const path = this.zipEntryPath(url)
+    const ext = EpubEngine.extOf(path)
+    const t = type || ext
+    const bytes = await this.zip.readEntry(path)
+    if (t === 'blob') {
+      const copy = new Uint8Array(bytes.byteLength)
+      copy.set(bytes)
+      return new Blob([copy.buffer as ArrayBuffer], { type: EpubEngine.mimeOf(ext) })
+    }
+    const text = new TextDecoder('utf-8').decode(bytes)
+    if (t === 'json') return JSON.parse(text)
+    if (t === 'xhtml') return new DOMParser().parseFromString(text, 'application/xhtml+xml')
+    if (t === 'html' || t === 'htm') return new DOMParser().parseFromString(text, 'text/html')
+    if (t === 'xml' || t === 'opf' || t === 'ncx') return new DOMParser().parseFromString(text, 'text/xml')
+    return text
+  }
+
+  private resolveAsset(basePath: string, rel: string): string | null {
+    const raw = String(rel || '').trim()
+    if (!raw || /^(data:|https?:|blob:|mailto:|tel:|javascript:|#)/i.test(raw)) return null
+    const clean = raw.split('#')[0]!.split('?')[0]!
+    let parts: string[]
+    if (clean.startsWith('/')) {
+      parts = []
+    } else {
+      parts = basePath.split('/')
+      parts.pop()
+    }
+    try {
+      const decoded = decodeURIComponent(clean)
+      for (const seg of decoded.split('/')) {
+        if (!seg || seg === '.') continue
+        if (seg === '..') parts.pop()
+        else parts.push(seg)
+      }
+    } catch {
+      return null
+    }
+    const result = parts.join('/')
+    return result || null
+  }
+
+  private async rewriteCssText(cssPath: string, css: string): Promise<string> {
+    const re = /\burl\(\s*(['"]?)([^'")]+)\1\s*\)/gi
+    const matches = [...css.matchAll(re)]
+    let out = css
+    for (const m of matches) {
+      const rel = m[2]!
+      const assetPath = this.resolveAsset(cssPath, rel)
+      if (!assetPath) continue
+      try {
+        const blobUrl = await this.assetBlobUrl(assetPath)
+        out = out.split(m[0]!).join(`url("${blobUrl}")`)
+      } catch {
+        // 缺失资源保留原始引用
+      }
+    }
+    return out
+  }
+
+  private assetBlobUrl(path: string): Promise<string> {
+    const existing = this.blobUrls.get(path)
+    if (existing) return Promise.resolve(existing)
+    const pending = this.pendingBlobs.get(path)
+    if (pending) return pending
+    const task = (async () => {
+      if (!this.zip) throw new Error('EPUB_NOT_READY')
+      const bytes = await this.zip.readEntry(path)
+      const ext = EpubEngine.extOf(path)
+      let content: Uint8Array | string = bytes
+      if (ext === 'css') {
+        content = new TextEncoder().encode(await this.rewriteCssText(path, new TextDecoder('utf-8').decode(bytes)))
+      }
+      const url = URL.createObjectURL(new Blob([content as BlobPart], { type: EpubEngine.mimeOf(ext) }))
+      this.blobUrls.set(path, url)
+      return url
+    })().finally(() => {
+      this.pendingBlobs.delete(path)
+    })
+    this.pendingBlobs.set(path, task)
+    return task
+  }
+
+  private async rewriteChapterResources(doc: Document, section: { url: string }): Promise<void> {
+    const secPath = this.zipEntryPath(section.url)
+    for (const link of [...doc.querySelectorAll('link[rel~="stylesheet"][href]')]) {
+      const assetPath = this.resolveAsset(secPath, link.getAttribute('href') || '')
+      if (!assetPath) continue
+      try { link.setAttribute('href', await this.assetBlobUrl(assetPath)) } catch { /* ignore */ }
+    }
+    for (const img of [...doc.querySelectorAll('img[src]')]) {
+      const assetPath = this.resolveAsset(secPath, img.getAttribute('src') || '')
+      if (!assetPath) continue
+      try { img.setAttribute('src', await this.assetBlobUrl(assetPath)) } catch { /* ignore */ }
+    }
+    for (const image of [...doc.querySelectorAll('image')]) {
+      const href = image.getAttribute('href') || image.getAttributeNS('http://www.w3.org/1999/xlink', 'href') || ''
+      const assetPath = this.resolveAsset(secPath, href)
+      if (!assetPath) continue
+      try {
+        const blobUrl = await this.assetBlobUrl(assetPath)
+        image.setAttributeNS('http://www.w3.org/1999/xlink', 'xlink:href', blobUrl)
+        image.setAttribute('href', blobUrl)
+      } catch { /* ignore */ }
+    }
+    for (const style of [...doc.querySelectorAll('style')]) {
+      const text = style.textContent || ''
+      if (!text.includes('url(')) continue
+      try {
+        const rewritten = await this.rewriteCssText(secPath, text)
+        style.textContent = rewritten
+      } catch { /* ignore */ }
     }
   }
 
@@ -180,6 +361,7 @@ export class EpubEngine implements ReaderEngine {
   private async recreateRendition(): Promise<void> {
     if (!this.book || !this.stageEl) return
     const cfi = this.currentCfi
+    this.clearLayoutAnchor()
     try {
       if (this.rendition) {
         this.rendition.off('relocated', this.onRelocated)
@@ -210,15 +392,298 @@ export class EpubEngine implements ReaderEngine {
   }
 
   setPageLayout(layout: PageLayout): void {
-    // double+scroll 不被 epubjs 支持：滚动模式下忽略双页请求，保持单页
-    if (layout === 'double' && this.turnMode === 'scroll') {
-      this.state.layout = 'single'
-      return
+    // double+scroll 不被 epubjs 支持：滚动模式下选双页时自动切到翻页模式
+    const switchToPaginated = layout === 'double' && this.turnMode === 'scroll'
+    if (layout === this.layout && !switchToPaginated) return
+    if (switchToPaginated) {
+      this.turnMode = 'paginated'
+      this.state.turnMode = 'paginated'
     }
-    if (layout === this.layout) return
     this.layout = layout
     this.state.layout = layout
     this.scheduleRecreate()
+  }
+
+  clearLayoutAnchor(): void {
+    const els = this.anchorBreakEls
+    this.anchorBreakEls = []
+    for (const el of els) {
+      if (el.isConnected) el.style.removeProperty('break-before')
+    }
+  }
+
+  private nodeCfi(rendition: Rendition, doc: Document, node: Node): string | null {
+    const contentsList = rendition.getContents() as unknown as {
+      document?: Document
+      cfiFromNode?: (node: Node) => string
+    }[]
+    const match = contentsList.find((c) => c.document === doc)
+    return match?.cfiFromNode?.(node) ?? null
+  }
+
+  private inRightColumn(el: HTMLElement, doc: Document): boolean {
+    if (this.layout !== 'double' || !this.stageEl) return false
+    const frame = doc.defaultView?.frameElement as HTMLElement | null
+    if (!frame) return false
+    const fr = frame.getBoundingClientRect()
+    const sr = this.stageEl.getBoundingClientRect()
+    const er = el.getBoundingClientRect()
+    return fr.left + er.left - sr.left > this.stageEl.clientWidth / 2 - 4
+  }
+
+  private async displayAnchorBlock(
+    rendition: Rendition,
+    doc: Document,
+    el: HTMLElement,
+    initialCoord: string,
+  ): Promise<void> {
+    await rendition.display(initialCoord)
+    if (this.destroyed || this.rendition !== rendition) return
+    if (!this.inRightColumn(el, doc)) return
+    const spacer = doc.createElement('div')
+    spacer.style.cssText = 'break-before:column;height:1px;margin:0;padding:0;overflow:hidden'
+    el.parentNode?.insertBefore(spacer, el)
+    this.anchorBreakEls.push(spacer)
+    const next = this.nodeCfi(rendition, doc, el)
+    if (next) await rendition.display(next)
+  }
+
+  preparePaginatedLayout(): unknown {
+    if (this.destroyed || this.turnMode !== 'paginated') return null
+    const anchor = this.captureVisibleAnchor()
+    if (anchor) return anchor
+    const loc = this.rendition?.currentLocation() as unknown as { start?: { index?: number, cfi?: string } } | undefined
+    return {
+      sectionIndex: loc?.start?.index ?? 0,
+      textIndex: -1,
+      snippet: '',
+      cfi: this.currentCfi || loc?.start?.cfi || null,
+    }
+  }
+
+  async refreshPaginatedLayout(anchor?: unknown): Promise<void> {
+    if (this.destroyed || this.turnMode !== 'paginated') return
+    const rendition = this.rendition
+    if (!rendition) return
+    this.clearLayoutAnchor()
+    const origDisplay = rendition.display
+    let suppress = true
+    const wrapped = function (this: Rendition, ...args: Parameters<Rendition['display']>) {
+      if (suppress) return Promise.resolve()
+      return origDisplay.apply(this, args)
+    }
+    rendition.display = wrapped as Rendition['display']
+    try {
+      ;(rendition as unknown as { resize: () => void }).resize()
+    } finally {
+      suppress = false
+      rendition.display = origDisplay
+    }
+    if (!(rendition.getContents() as unknown as unknown[]).length) {
+      const a = anchor && typeof anchor === 'object'
+        ? anchor as { sectionIndex?: number, href?: string }
+        : null
+      const index = typeof a?.sectionIndex === 'number' ? a.sectionIndex : 0
+      const section = this.book?.spine?.get(index) as unknown as { href?: string } | null
+      const href = a?.href || section?.href
+      if (href) await rendition.display(href)
+    }
+    let coord = this.resolveAnchor(anchor)
+    if (!coord) coord = this.resolveAnchor({ cfi: this.currentCfi })
+    if (!coord) {
+      const loc = rendition.currentLocation() as unknown as { start?: { cfi?: string } } | undefined
+      coord = loc?.start?.cfi ?? null
+    }
+    if (!coord) return
+    await this.restorePaginatedCoord(coord)
+  }
+
+  private resolveAnchor(anchor: unknown): string | null {
+    const rendition = this.rendition
+    if (!rendition || !anchor || typeof anchor !== 'object') return null
+    const a = anchor as { sectionIndex?: number, textIndex?: number, snippet?: string, cfi?: string | null }
+    const contentsList = rendition.getContents() as unknown as {
+      document?: Document
+      sectionIndex?: number
+      cfiFromRange?: (range: Range) => string
+    }[]
+    if (!contentsList.length) return a.cfi ?? null
+    const pick = (list: typeof contentsList) => {
+      if (typeof a.sectionIndex === 'number') {
+        const same = list.find((c) => c.sectionIndex === a.sectionIndex)
+        if (same) return same
+      }
+      return list[0]
+    }
+    const contents = pick(contentsList)
+    const doc = contents?.document
+    if (!doc || !doc.body || typeof contents.cfiFromRange !== 'function') return a.cfi ?? null
+    const textIndex = typeof a.textIndex === 'number' ? a.textIndex : -1
+    const snippet = a.snippet || ''
+    let node: Text | null = null
+    let offset = 0
+    if (textIndex >= 0) {
+      const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT)
+      let pos = 0
+      let n: Node | null
+      while ((n = walker.nextNode())) {
+        const t = n as Text
+        const len = t.data.length
+        if (textIndex < pos + len) {
+          node = t
+          offset = textIndex - pos
+          break
+        }
+        pos += len
+      }
+    }
+    if ((!node || (snippet && node.data.slice(offset, offset + snippet.length) !== snippet)) && snippet) {
+      const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT)
+      let n: Node | null
+      while ((n = walker.nextNode())) {
+        const t = n as Text
+        const idx = t.data.indexOf(snippet)
+        if (idx >= 0) {
+          node = t
+          offset = idx
+          break
+        }
+      }
+    }
+    if (!node) return a.cfi ?? null
+    const range = doc.createRange()
+    range.setStart(node, offset)
+    range.setEnd(node, offset)
+    const cfi = contents.cfiFromRange(range)
+    return cfi
+  }
+
+  // 当前可见页首在章节正文中的字符位置与片段，用于重排后重新定位。
+  private captureVisibleAnchor(): { sectionIndex: number, textIndex: number, snippet: string } | null {
+    const rendition = this.rendition
+    if (!rendition || !this.stageEl) return null
+    const contentsList = rendition.getContents() as unknown as {
+      document?: Document
+      sectionIndex?: number
+    }[]
+    const stageW = this.stageEl.clientWidth || window.innerWidth
+    const colW = stageW / (this.layout === 'double' ? 2 : 1)
+    for (const contents of contentsList) {
+      const doc = contents.document
+      const frame = doc?.defaultView?.frameElement as HTMLElement | null
+      if (!doc || !doc.body || !frame) continue
+      const fr = frame.getBoundingClientRect()
+      const visLeft = Math.max(0, -fr.left)
+      const visTop = Math.max(0, -fr.top)
+      const visRight = visLeft + stageW
+      const visBottom = visTop + fr.height
+      const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT)
+      const range = doc.createRange()
+      let best: { node: Text, offset: number, top: number, left: number, textIndex: number } | null = null
+      let textPos = 0
+      let node: Node | null
+      while ((node = walker.nextNode())) {
+        const text = node as Text
+        const data = text.data
+        const startPos = textPos
+        textPos += data.length
+        if (!data.trim()) continue
+        const last = data.length - 1
+        range.setStart(text, last)
+        range.setEnd(text, last + 1)
+        const lastRect = range.getBoundingClientRect()
+        if (lastRect.right <= visLeft) continue
+        let lo = 0
+        let hi = last
+        let found = -1
+        while (lo <= hi) {
+          const mid = (lo + hi) >> 1
+          range.setStart(text, mid)
+          range.setEnd(text, mid + 1)
+          const r = range.getBoundingClientRect()
+          if (r.width === 0 && r.height === 0) { lo = mid + 1; continue }
+          if (r.right > visLeft) { found = mid; hi = mid - 1 } else { lo = mid + 1 }
+        }
+        if (found < 0) continue
+        range.setStart(text, found)
+        range.setEnd(text, found + 1)
+        const r = range.getBoundingClientRect()
+        if (r.width === 0 || r.height === 0) continue
+        if (r.right <= visLeft || r.left >= visRight || r.bottom <= visTop || r.top >= visBottom) continue
+        const offX = r.left - visLeft
+        if (offX < 0 || offX >= colW) continue
+        if (!best || r.top < best.top - 2 || (Math.abs(r.top - best.top) <= 2 && r.left < best.left)) {
+          best = { node: text, offset: found, top: r.top, left: r.left, textIndex: startPos + found }
+        }
+      }
+      if (!best) continue
+      return {
+        sectionIndex: typeof contents.sectionIndex === 'number' ? contents.sectionIndex : 0,
+        textIndex: best.textIndex,
+        snippet: best.node.data.slice(best.offset, best.offset + 32),
+      }
+    }
+    return null
+  }
+
+  private async restorePaginatedCoord(coord: string): Promise<void> {
+    const rendition = this.rendition
+    if (!rendition) return
+    try {
+      await rendition.display(coord)
+      if (this.destroyed || this.rendition !== rendition || this.turnMode !== 'paginated') return
+      const range = rendition.getRange(coord)
+      const start = range?.startContainer
+      const doc = start?.ownerDocument
+      if (!start || !doc) return
+      let el: HTMLElement | null = start.nodeType === Node.ELEMENT_NODE ? (start as HTMLElement) : start.parentElement
+      while (el && el !== doc.body && el !== doc.documentElement) {
+        const disp = doc.defaultView?.getComputedStyle(el).display ?? ''
+        if (disp && !disp.startsWith('inline') && disp !== 'contents') break
+        el = el.parentElement
+      }
+      if (!el || el === doc.body || el === doc.documentElement) return
+      const figure = el.closest('figure')
+      if (figure) {
+        const fig = figure as HTMLElement
+        this.anchorBreakEls.push(fig)
+        fig.style.setProperty('break-before', 'column', 'important')
+        await this.displayAnchorBlock(rendition, doc, fig, coord)
+        return
+      }
+      let target = coord
+      if (start.nodeType === Node.TEXT_NODE) {
+        const text = start as Text
+        const offset = range.startOffset
+        if (offset > 0 && offset < text.data.length) {
+          const suffix = doc.createRange()
+          suffix.setStart(text, offset)
+          suffix.setEnd(el, el.childNodes.length)
+          const frag = suffix.extractContents()
+          if (frag.textContent?.trim() || frag.querySelector('img,svg,canvas,video')) {
+            const newBlock = el.cloneNode(false) as HTMLElement
+            newBlock.removeAttribute('id')
+            newBlock.style.removeProperty('break-before')
+            newBlock.style.setProperty('break-before', 'column', 'important')
+            const mt = parseFloat(doc.defaultView?.getComputedStyle(el).marginTop ?? '0') || 0
+            if (mt > 0) newBlock.style.marginTop = '0'
+            newBlock.style.textIndent = '0'
+            newBlock.appendChild(frag)
+            el.parentNode?.insertBefore(newBlock, el.nextSibling)
+            if (!el.textContent?.trim() && !el.querySelector('img,svg,canvas,video')) el.remove()
+            this.anchorBreakEls.push(newBlock)
+            const target = this.nodeCfi(rendition, doc, newBlock) ?? coord
+            await this.displayAnchorBlock(rendition, doc, newBlock, target)
+            return
+          }
+        }
+      }
+      this.anchorBreakEls.push(el)
+      el.style.setProperty('break-before', 'column', 'important')
+      await this.displayAnchorBlock(rendition, doc, el, target)
+    } catch {
+      // 恢复失败时保留 epubjs 自身的重排定位
+    }
   }
 
   // ---- 导航 ----
@@ -329,9 +794,12 @@ export class EpubEngine implements ReaderEngine {
       pct = n <= 1 ? n : n / 100
     }
     if (isNaN(pct) || pct < 0 || pct > 1) return false
-    if (!this.locationsReady) return false
-    const target = this.book.locations.cfiFromPercentage(pct)
-    void this.rendition.display(target)
+    const total = this.spineLength || this.book.packaging.spine.length
+    if (total <= 0) return false
+    const idx = Math.min(total - 1, Math.max(0, Math.floor(pct * total)))
+    const section = this.book.spine.get(idx)
+    if (!section) return false
+    void this.rendition.display(section.href)
     return true
   }
 
@@ -364,10 +832,7 @@ export class EpubEngine implements ReaderEngine {
   private bookmarkLabel(): string {
     const loc = this.rendition?.location
     if (loc) {
-      const pct =
-        this.locationsReady && this.book && this.currentCfi
-          ? this.book.locations.percentageFromCfi(this.currentCfi)
-          : (typeof loc.start.percentage === 'number' ? loc.start.percentage : -1)
+      const pct = typeof loc.start.percentage === 'number' ? loc.start.percentage : -1
       if (typeof pct === 'number' && pct >= 0) return `${Math.round(pct * 100)}%`
       return `${loc.start.index + 1}`
     }
@@ -414,8 +879,13 @@ export class EpubEngine implements ReaderEngine {
     if (target?.ownerDocument?.getSelection()?.toString().trim()) return
     const rect = this.container?.getBoundingClientRect()
     if (!rect) return
-    const clientX = rect.left + (event?.clientX ?? rect.width / 2)
-    const clientY = rect.top + (event?.clientY ?? rect.height / 2)
+    // 翻页模式下 iframe 宽度等于整本书的滚动宽度，翻页后父容器会横向滚动；
+    // 事件里的 clientX 是 iframe 内部坐标，需要加上 iframe 自身相对视口的位置才能归位。
+    const frameEl = target?.ownerDocument?.defaultView?.frameElement as HTMLElement | null
+    const frameRect = frameEl?.getBoundingClientRect()
+    const hasCoords = typeof event?.clientX === 'number' && typeof event?.clientY === 'number'
+    const clientX = frameRect && hasCoords ? frameRect.left + event!.clientX : rect.left + rect.width / 2
+    const clientY = frameRect && hasCoords ? frameRect.top + event!.clientY : rect.top + rect.height / 2
     this.container?.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX, clientY }))
   }
 
@@ -423,9 +893,7 @@ export class EpubEngine implements ReaderEngine {
     const start = location.start
     this.currentCfi = start.cfi
     let pct = -1
-    if (this.locationsReady && this.book && start.cfi) {
-      pct = this.book.locations.percentageFromCfi(start.cfi)
-    } else if (typeof start.percentage === 'number' && start.percentage > 0) {
+    if (typeof start.percentage === 'number' && start.percentage > 0) {
       pct = start.percentage
     }
     if (pct >= 0) {
@@ -439,19 +907,6 @@ export class EpubEngine implements ReaderEngine {
     this.state.canPrev = !location.atStart
     this.state.canNext = !location.atEnd
     this.updateBookmarkedFlag()
-  }
-
-  private async generateLocations(): Promise<void> {
-    if (!this.book) return
-    try {
-      await this.book.locations.generate(1024)
-      if (this.destroyed || !this.book) return
-      this.locationsReady = true
-      const loc = this.rendition?.location
-      if (loc) this.applyLocation(loc)
-    } catch {
-      // 位置生成失败时进度退化为章节索引
-    }
   }
 
   // ---- 目录 ----
@@ -506,9 +961,10 @@ export class EpubEngine implements ReaderEngine {
     }
     // 仅滚动模式限制阅读宽度并居中；翻页模式由 epubjs 管理分栏布局
     if (this.turnMode === 'scroll') {
-      body['max-width'] = `${this.readingWidth}px`
-      body['margin'] = '0 auto'
-      body['padding'] = '8px 16px'
+      // epubjs 布局会在 body 上写内联 width/16px 级 padding/margin:0，需用 !important 覆盖才能居中
+      body['max-width'] = `${this.readingWidth}px !important`
+      body['margin'] = '0 auto !important'
+      body['padding'] = '8px 16px !important'
     }
     return {
       html: { 'background-color': theme.bg, color: theme.text },
@@ -542,6 +998,7 @@ export class EpubEngine implements ReaderEngine {
 
   destroy(): void {
     this.destroyed = true
+    this.clearLayoutAnchor()
     if (this.rendition) {
       this.rendition.off('relocated', this.onRelocated)
       this.rendition.off('click', this.onRenditionTap)
@@ -552,6 +1009,15 @@ export class EpubEngine implements ReaderEngine {
       this.book.destroy()
       this.book = null
     }
+    if (this.zip) {
+      this.zip.destroy()
+      this.zip = null
+    }
+    this.pendingBlobs.clear()
+    for (const url of this.blobUrls.values()) {
+      try { URL.revokeObjectURL(url) } catch { /* ignore */ }
+    }
+    this.blobUrls.clear()
     if (this.stageEl?.parentNode) {
       this.stageEl.parentNode.removeChild(this.stageEl)
       this.stageEl = null

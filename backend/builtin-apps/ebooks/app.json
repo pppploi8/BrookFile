@@ -6,7 +6,7 @@
   "icon": "assets/ebooks.svg",
   "form": "static",
   "page": "site/index.html",
-  "render": "full",
+  "render": "embedded",
   "background": { "script": "scripts/main.js", "module": "init" },
   "dirs": [
     {

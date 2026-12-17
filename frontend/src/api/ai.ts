@@ -14,6 +14,19 @@ export interface AccessDir {
   permission: PermissionLevel
 }
 
+export class AccessSaveError extends Error {
+  readonly code: string
+  readonly field?: string
+  readonly path?: string
+  constructor(code: string, field?: string, path?: string) {
+    super(code)
+    this.name = 'AccessSaveError'
+    this.code = code
+    this.field = field
+    this.path = path
+  }
+}
+
 export interface Connection {
   id: string
   clientName: string
@@ -189,11 +202,16 @@ export async function getAccess(): Promise<{ dirs: AccessDir[]; memoryDir: strin
 }
 
 export async function saveAccess(dirs: AccessDir[], memoryDir: string): Promise<void> {
-  await request({
+  const res = await request<{ success: boolean; fail_code?: string; field?: string; path?: string }>({
     url: '/ai/access/save',
     method: 'POST',
     data: { dirs: dirs.map(d => ({ path: d.path, permission: d.permission })), memory_dir: memoryDir || null },
+    rawResponse: true,
+    skipErrorMessage: true,
   })
+  if (!res.success) {
+    throw new AccessSaveError(res.fail_code || 'UNKNOWN_ERROR', res.field, res.path)
+  }
   accessState.dirs.splice(0, accessState.dirs.length, ...dirs.map(d => ({ ...d })))
   accessState.memoryDir = memoryDir
 }
@@ -343,6 +361,34 @@ export async function saveLauncherBackground(image: string): Promise<void> {
   await request({ url: '/ai/launcher/background/save', method: 'POST', data: { image } })
 }
 
+export type DesktopOpenMode = 'double' | 'single'
+export type DesktopAppearance = 'windows' | 'mac'
+
+export interface LauncherSettings {
+  openMode: DesktopOpenMode
+  appearance: DesktopAppearance
+}
+
+export async function getLauncherSettings(): Promise<LauncherSettings> {
+  const res = await request<{ success: boolean; data: LauncherSettings }>({
+    url: '/ai/launcher/settings/get',
+    method: 'POST',
+    data: {},
+  })
+  return {
+    openMode: res.data.openMode === 'single' ? 'single' : 'double',
+    appearance: res.data.appearance === 'mac' ? 'mac' : 'windows',
+  }
+}
+
+export async function saveLauncherSettings(settings: LauncherSettings): Promise<void> {
+  await request({
+    url: '/ai/launcher/settings/save',
+    method: 'POST',
+    data: { open_mode: settings.openMode, appearance: settings.appearance },
+  })
+}
+
 export interface LauncherIconState {
   icons: string[]
   overrides: Record<string, string>
@@ -421,7 +467,11 @@ export async function saveBindings(
   const app = appsState.find(a => a.id === id)
   if (app) {
     app.bindings = bindings.map(b => ({ ...b }))
-    app.dirReady = bindings.length > 0 && bindings.every(b => !!b.path.trim())
+    const dirsReady = app.dirNeeds
+      .filter(need => need.required !== false)
+      .every(need => bindings.some(binding => binding.dirKey === need.key && binding.path.trim().length > 0))
+    app.dirReady = dirsReady
+    app.settingsReady = dirsReady
   }
 }
 

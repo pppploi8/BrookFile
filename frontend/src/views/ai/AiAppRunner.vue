@@ -1,6 +1,6 @@
 <template>
-  <div ref="runnerEl" class="runner" :class="{ 'runner-full': fullscreen, 'runner-embedded': !fullscreen }">
-    <div v-if="fullscreen && titleVisible" class="runner-toolbar">
+  <div ref="runnerEl" class="runner" :class="{ 'runner-full': fullscreen, 'runner-embedded': !fullscreen, 'runner-title-overlay': titleOverlay }">
+    <div v-if="fullscreen || nativeFullscreen" ref="toolbarEl" class="runner-toolbar" :class="{ 'chrome-hidden': !titleVisible }">
       <div class="toolbar-left">
         <el-button :icon="HomeFilled" text :title="t('launcher.home')" @click="goHome">
           <span v-if="!isMobile" class="toolbar-label">{{ t('launcher.home') }}</span>
@@ -8,9 +8,9 @@
         <el-button :icon="Refresh" text :title="t('aiOpen.runnerRefresh')" @click="refresh">
           <span v-if="!isMobile" class="toolbar-label">{{ t('aiOpen.runnerRefresh') }}</span>
         </el-button>
-        <span v-if="titleVisible" class="toolbar-title" :title="displayTitle">{{ displayTitle }}</span>
+        <span class="toolbar-title" :title="displayTitle">{{ displayTitle }}</span>
       </div>
-      <div v-if="titleVisible && frameActions.length" class="toolbar-right">
+      <div v-if="frameActions.length" class="toolbar-right">
         <el-button
           v-for="action in frameActions"
           :key="action.id"
@@ -24,10 +24,6 @@
         </el-button>
       </div>
     </div>
-
-    <button v-if="fullscreen && !titleVisible" class="runner-home-fab" :title="t('launcher.home')" @click="goHome">
-      <el-icon :size="18"><HomeFilled /></el-icon>
-    </button>
 
     <div class="runner-body">
       <div v-if="!resolved" class="runner-state runner-state-loading">
@@ -55,7 +51,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch, type Component } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch, type Component } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import {
@@ -103,6 +99,11 @@ const frameActions = ref<{ id: string; label: string; icon?: string }[]>([])
 const closeGuard = ref(false)
 const lookupFailed = ref(false)
 const titleVisible = ref(true)
+const titleOverlay = ref(false)
+const nativeFullscreen = ref(false)
+const toolbarEl = ref<HTMLElement>()
+const toolbarHeight = ref(0)
+let toolbarObserver: ResizeObserver | null = null
 const isMobile = ref(window.innerWidth <= 768)
 let closeRequestId = ''
 let closeTimer: ReturnType<typeof setTimeout> | null = null
@@ -168,6 +169,7 @@ watch(() => props.hidden, (hidden) => {
   runnerStore.setTitle(displayTitle.value)
   runnerStore.setActions(frameActions.value)
   runnerStore.setTitleVisible(titleVisible.value)
+  runnerStore.setTitleOverlay(titleOverlay.value)
 })
 
 onMounted(async () => {
@@ -180,6 +182,8 @@ onMounted(async () => {
   }
   if (!fullscreen.value && !props.hidden) {
     runnerStore.activate({ close: requestClose, refresh, action: sendChromeAction })
+    runnerStore.setTitleOverlay(titleOverlay.value)
+    runnerStore.setTitleVisible(titleVisible.value)
   }
   try {
     await loadRunnerInfo()
@@ -212,6 +216,7 @@ onUnmounted(() => {
   document.removeEventListener('visibilitychange', onVisibilityChange)
   document.removeEventListener('resume', onPageResume)
   window.removeEventListener('pageshow', onPageShow)
+  if (toolbarObserver) { toolbarObserver.disconnect(); toolbarObserver = null }
   clearCloseTimer()
   if (!fullscreen.value && !props.hidden) runnerStore.deactivate()
   if (document.fullscreenElement === runnerEl.value && document.exitFullscreen) {
@@ -243,6 +248,10 @@ function onFrameMessage(event: MessageEvent): void {
   }
   if (data.type === 'bf:chrome-title-visible') {
     setTitleVisible(data.visible !== false)
+    return
+  }
+  if (data.type === 'bf:chrome-title-overlay') {
+    setTitleOverlay(data.enabled === true)
     return
   }
   if (data.type === 'bf:chrome-actions') {
@@ -334,14 +343,42 @@ function setTitleVisible(visible: boolean): void {
   if (!fullscreen.value) runnerStore.setTitleVisible(visible)
 }
 
+function setTitleOverlay(enabled: boolean): void {
+  titleOverlay.value = enabled === true
+  if (!fullscreen.value && !props.hidden) runnerStore.setTitleOverlay(titleOverlay.value)
+  void nextTick(sendInset)
+}
+
+function sendInset(): void {
+  const top = titleOverlay.value
+    ? (fullscreen.value || nativeFullscreen.value ? toolbarHeight.value : runnerStore.titleInset)
+    : 0
+  frameEl.value?.contentWindow?.postMessage({ type: 'bf:chrome-inset', top }, window.location.origin)
+}
+
+function observeToolbar(el: HTMLElement | undefined): void {
+  if (toolbarObserver) { toolbarObserver.disconnect(); toolbarObserver = null }
+  if (!el) { toolbarHeight.value = 0; return }
+  toolbarHeight.value = el.offsetHeight
+  if (typeof ResizeObserver !== 'undefined') {
+    toolbarObserver = new ResizeObserver(() => { toolbarHeight.value = el.offsetHeight })
+    toolbarObserver.observe(el)
+  }
+}
+
+watch(toolbarEl, observeToolbar)
+watch([titleOverlay, toolbarHeight, nativeFullscreen, () => runnerStore.titleInset], () => void nextTick(sendInset))
+
 function onFrameLoad(): void {
   frameLoading.value = false
   frameTitle.value = ''
   frameActions.value = []
   closeGuard.value = false
   setTitleVisible(true)
+  setTitleOverlay(false)
   syncTheme()
   postFullscreenState()
+  void nextTick(sendInset)
 }
 
 function syncTheme(): void {
@@ -367,7 +404,9 @@ async function handleFrameFullscreen(action?: string): Promise<void> {
 }
 
 function onFullscreenChange(): void {
+  nativeFullscreen.value = document.fullscreenElement === runnerEl.value
   postFullscreenState()
+  void nextTick(sendInset)
 }
 
 function postFullscreenState(): void {
@@ -445,6 +484,7 @@ function resetFrameState(): void {
   frameActions.value = []
   frameLoading.value = true
   setTitleVisible(true)
+  setTitleOverlay(false)
 }
 </script>
 
@@ -467,6 +507,10 @@ function resetFrameState(): void {
   flex: 1;
   min-width: 0;
 }
+.runner:fullscreen {
+  width: 100vw;
+  height: 100vh;
+}
 .runner-toolbar {
   display: flex;
   align-items: center;
@@ -475,27 +519,20 @@ function resetFrameState(): void {
   padding: 10px 16px;
   border-bottom: 1px solid var(--el-border-color-lighter);
   flex-shrink: 0;
+  transition: opacity 0.18s ease, visibility 0.18s;
 }
-.runner-home-fab {
+.runner-title-overlay .runner-toolbar {
   position: absolute;
-  top: 10px;
-  left: 10px;
-  z-index: 5;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 34px;
-  height: 34px;
-  padding: 0;
-  border: 1px solid var(--el-border-color-lighter);
-  border-radius: 10px;
-  background: var(--el-bg-color-overlay);
-  color: var(--el-text-color-regular);
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.12);
-  cursor: pointer;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 20;
+  background: var(--el-bg-color);
 }
-.runner-home-fab:hover {
-  color: var(--el-color-primary);
+.runner-toolbar.chrome-hidden {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
 }
 .toolbar-left {
   display: flex;

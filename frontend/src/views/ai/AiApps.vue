@@ -35,7 +35,20 @@
           >
             <el-icon><Rank /></el-icon>
           </span>
-          <el-switch v-model="item.pref.enabled" size="small" @click.stop @change="onToggle(item.pref)" />
+          <el-tooltip
+            :disabled="item.pref.enabled || settingsReady(item.app)"
+            :content="t('aiOpen.runnerDirEmpty')"
+            placement="top"
+          >
+            <span class="switch-wrap" @click.stop>
+              <el-switch
+                :model-value="item.pref.enabled"
+                size="small"
+                :disabled="!item.pref.enabled && !settingsReady(item.app)"
+                @change="onToggle(item)"
+              />
+            </span>
+          </el-tooltip>
         </div>
         <div class="card-desc">{{ appDescription(item.app) }}</div>
         <div class="card-tags">
@@ -152,9 +165,16 @@ onUnmounted(() => {
   window.removeEventListener('resize', checkLayout)
 })
 
-function onToggle(pref: UserAppPref): void {
-  setAppEnabled(pref.appId, pref.enabled).catch(() => {
-    pref.enabled = !pref.enabled
+function onToggle(item: { app: AiApp; pref: UserAppPref }): void {
+  const pref = item.pref
+  const next = !pref.enabled
+  if (next && !settingsReady(item.app)) {
+    ElMessage.warning(t('aiOpen.runnerDirEmpty'))
+    return
+  }
+  pref.enabled = next
+  setAppEnabled(pref.appId, next).catch(() => {
+    pref.enabled = !next
   })
 }
 
@@ -163,14 +183,11 @@ function hasSettings(app: AiApp): boolean {
 }
 
 function settingsReady(app: AiApp): boolean {
+  if (typeof app.dirReady === 'boolean') return app.dirReady
   if (typeof app.settingsReady === 'boolean') return app.settingsReady
-  const dirsOk = app.dirNeeds
+  return app.dirNeeds
     .filter(need => need.required !== false)
     .every(need => app.bindings.some(binding => binding.dirKey === need.key && binding.path.trim().length > 0))
-  const programsOk = (app.programNeeds || [])
-    .filter(need => need.required !== false)
-    .every(need => !!need.path.trim() || !!need.detected)
-  return dirsOk && programsOk
 }
 
 function settingsLabel(app: AiApp): string {
@@ -326,12 +343,11 @@ function onBindingsSaved(bindings: AiApp['bindings'], programs: ProgramBinding[]
         return saved ? { ...need, path: saved.path } : need
       })
     }
-    app.settingsReady = app.dirNeeds
+    const dirsReady = app.dirNeeds
       .filter(need => need.required !== false)
       .every(need => bindings.some(binding => binding.dirKey === need.key && binding.path.trim().length > 0))
-      && (app.programNeeds || [])
-        .filter(need => need.required !== false)
-        .every(need => !!need.path.trim() || !!need.detected)
+    app.dirReady = dirsReady
+    app.settingsReady = dirsReady
     drawerVisible.value = false
     ElMessage.success(t('common.submit'))
   }).catch(() => {})
@@ -380,6 +396,11 @@ function onBindingsSaved(bindings: AiApp['bindings'], programs: ProgramBinding[]
   align-items: center;
   gap: 12px;
   margin-bottom: 12px;
+}
+.switch-wrap {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
 }
 .card-icon {
   width: 40px;

@@ -4,6 +4,8 @@
 
 export type BookFormat = 'txt' | 'epub' | 'pdf'
 
+import type { BookSource } from './source'
+
 // 翻页模式：滚动（连续纵滚）/ 翻页（一屏一页、左右/上下翻）。
 export type PageTurnMode = 'scroll' | 'paginated'
 
@@ -72,7 +74,7 @@ export interface ReaderState {
 }
 
 // 章节索引项：后端 chapter_index 的对外形状。
-// location 为引擎自定义定位令牌：txt 为字符偏移字符串，epub 为 spine id。
+// location 为引擎自定义定位令牌：txt 为按文件原编码计算的字节偏移字符串，epub 为 spine id。
 export interface ChapterItem {
   chapter_no: number
   title: string | null
@@ -81,13 +83,14 @@ export interface ChapterItem {
   hard_split: boolean
 }
 
-// 创建引擎所需选项。getSource 返回文档原始字节，由外壳注入。
+// 创建引擎所需选项。source 按需提供文档字节区间，由外壳注入。
 // 持久化回调由外壳注入：onPositionChange 上报位置变化（jump=true 表示跳转类动作，
 // 用于开新进度槽）；addBookmark/removeBookmark 负责书签入库，addBookmark
 // 返回后端生成的书签 id。回调缺省时书签仅存内存。
 export interface EngineOptions {
-  getSource: () => Promise<ArrayBuffer>
+  source: BookSource
   chapters?: ChapterItem[]
+  encoding?: string
   onPositionChange?: (jump: boolean) => void
   addBookmark?: (contentCoord: string, label: string) => Promise<string>
   removeBookmark?: (id: string) => Promise<void>
@@ -117,5 +120,9 @@ export interface ReaderEngine {
   setPageTurnMode(mode: PageTurnMode): void
   // 切换版面（单页 / 双页对开）
   setPageLayout(layout: PageLayout): void
+  // 翻页模式下顶底栏改变前：记录当前页首锚点
+  preparePaginatedLayout?(): unknown
+  // 翻页模式下顶底栏改变导致可用高度变化：(EPUB/TXT) 按锚点重排
+  refreshPaginatedLayout?(anchor?: unknown): Promise<void> | void
   destroy(): void
 }

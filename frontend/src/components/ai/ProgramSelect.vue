@@ -7,7 +7,7 @@
     </el-input>
     <div v-if="!modelValue" class="program-hint">
       <span v-if="detected">自动查找：{{ detected }}</span>
-      <span v-else>未自动找到，请手动选择程序文件</span>
+      <span v-else>未自动找到，可留空，运行时自动搜索</span>
     </div>
     <el-button v-else class="program-reset" link type="primary" @click="clear">恢复自动查找</el-button>
 

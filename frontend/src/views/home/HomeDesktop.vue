@@ -6,11 +6,20 @@
       ink: themeStore.isInk,
       'is-home': route.name === 'HomeLauncher',
       'has-desktop-bg': route.name === 'HomeLauncher' && !!desktopStore.backgroundImage,
+      'style-mac': desktopStore.appearance === 'mac',
     }"
     :style="homeStyle"
   >
     <div class="main-content">
-      <header class="header" v-if="route.name !== 'HomeLauncher' && (!isRunnerEmbedded || runnerStore.titleVisible)">
+      <header
+        ref="headerEl"
+        class="header"
+        :class="{
+          'header-overlay': isRunnerEmbedded && runnerStore.titleOverlay,
+          'chrome-hidden': isRunnerEmbedded && runnerStore.titleOverlay && !runnerStore.titleVisible,
+        }"
+        v-if="route.name !== 'HomeLauncher' && (!isRunnerEmbedded || runnerStore.titleOverlay || runnerStore.titleVisible)"
+      >
         <div class="header-left">
           <div class="brand">
             <BrandLogo :src="userStore.systemLogoUrl" :size="28" />
@@ -251,6 +260,8 @@ router.afterEach(() => {
 })
 
 const avatarUrl = ref<string | undefined>(undefined)
+const headerEl = ref<HTMLElement>()
+let headerObserver: ResizeObserver | null = null
 
 watch(() => userStore.avatarBlob, (newBlob) => {
   if (avatarUrl.value) {
@@ -268,10 +279,30 @@ onUnmounted(() => {
   }
   if (routeLoadingTimer) { clearTimeout(routeLoadingTimer); routeLoadingTimer = null }
   if (clockTimer) { clearInterval(clockTimer); clockTimer = null }
+  if (headerObserver) { headerObserver.disconnect(); headerObserver = null }
+  runnerStore.setTitleInset(0)
   beforeGuard()
 })
 
 const isRunnerEmbedded = computed(() => (route.name === 'AppWorkspace' && tabsStore.activeTab?.kind === 'app') || route.name === 'AiDevPreview')
+
+function syncHeaderInset(): void {
+  if (isRunnerEmbedded.value && runnerStore.titleOverlay && headerEl.value) {
+    runnerStore.setTitleInset(headerEl.value.offsetHeight)
+  } else {
+    runnerStore.setTitleInset(0)
+  }
+}
+watch(headerEl, (el, old) => {
+  if (old) headerObserver?.unobserve(old)
+  if (el) {
+    headerObserver ??= new ResizeObserver(syncHeaderInset)
+    headerObserver.observe(el)
+  }
+  void nextTick(syncHeaderInset)
+})
+watch(() => runnerStore.titleOverlay, () => void nextTick(syncHeaderInset))
+watch(isRunnerEmbedded, () => void nextTick(syncHeaderInset))
 
 const runnerTitle = computed(() => {
   const current = appsState.find(item => item.id === (tabsStore.activeId || String(route.params.id || '')))
@@ -401,6 +432,7 @@ onMounted(() => {
   }, 1000)
   loadAvatar()
   void desktopStore.loadBackground()
+  void desktopStore.loadSettings()
   void desktopStore.loadIcons()
 })
 </script>
@@ -500,6 +532,7 @@ onMounted(() => {
 }
 
 .main-content {
+  position: relative;
   flex: 1;
   min-height: 0;
   display: flex;
@@ -523,6 +556,19 @@ onMounted(() => {
   position: sticky;
   top: 0;
   z-index: 10;
+  transition: opacity 0.18s ease, visibility 0.18s;
+}
+.header-overlay {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 20;
+}
+.header.chrome-hidden {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
 }
 
 .header-left {
@@ -665,6 +711,32 @@ onMounted(() => {
   align-items: center;
   gap: 4px;
   height: 100%;
+}
+
+.home-container.style-mac .taskbar-tray {
+  --bell-panel-bottom: 76px;
+  height: 44px;
+  gap: 2px;
+}
+.home-container.style-mac .taskbar-tray .header-username,
+.home-container.style-mac .taskbar-tray .dropdown-arrow {
+  display: none;
+}
+.home-container.style-mac .taskbar-tray .user-menu {
+  height: 32px;
+  padding: 0 2px;
+}
+.home-container.style-mac .taskbar-tray .tray-divider {
+  height: 22px;
+  margin: 0 4px;
+}
+.home-container.style-mac .taskbar-tray .tray-clock {
+  height: 40px;
+  min-width: 58px;
+  padding: 0 4px;
+}
+.home-container.style-mac .taskbar-tray .tray-date {
+  font-size: 10px;
 }
 
 .tray-divider {

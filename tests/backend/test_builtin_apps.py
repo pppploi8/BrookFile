@@ -78,7 +78,7 @@ def test_builtin_apps(session, root_path):
     builtin_items = [item for item in data['items'] if item['id'] in {'notes', 'passwords', 'ebooks', 'schedule', 'downloads'}]
     assert all(not item.get('enabled') for item in builtin_items), builtin_items
     ebooks_item = next(item for item in builtin_items if item['id'] == 'ebooks')
-    assert ebooks_item['renderMode'] == 'fullscreen', ebooks_item
+    assert ebooks_item['renderMode'] == 'embedded', ebooks_item
     schedule_item = next(item for item in builtin_items if item['id'] == 'schedule')
     assert {'workdayGet', 'workdayRange'} <= {item['name'] for item in schedule_item['exports']}, schedule_item
     downloads_item = next(item for item in builtin_items if item['id'] == 'downloads')
@@ -260,6 +260,92 @@ def test_builtin_apps(session, root_path):
     books = app_call(session, 'ebooks', 'listBooks', {})
     book = next(item for item in books['books'] if item['path'] == 'sample.txt')
     large_book = next(item for item in books['books'] if item['path'] == 'large.txt')
+    meta = app_call(session, 'ebooks', 'bookMeta', {'bookId': book['id']})
+    assert meta['book']['read_size'] == len(book_text), meta['book']
+    assert len(meta['chapters']) == 1, meta['chapters']
+    assert meta['chapters'][0]['title'] == '第一回 测试' and meta['chapters'][0]['location'] == '0', meta['chapters']
+    large_meta = app_call(session, 'ebooks', 'bookMeta', {'bookId': large_book['id']})
+    assert len(large_meta['chapters']) > 1, large_meta['chapters'][:3]
+    assert all(int(c['hard_split']) == 1 for c in large_meta['chapters'][:3]), large_meta['chapters'][:3]
+    offsets = [int(c['location']) for c in large_meta['chapters']]
+    assert offsets[0] == 0 and offsets == sorted(set(offsets)), offsets[:5]
+    for off in (offsets[1], offsets[len(offsets) // 2], offsets[-1]):
+        assert 0 < off < len(large_text) and large_text[off - 1:off] == b'\n', off
+        assert large_text[off:off + 15].decode('utf-8') == '大文件测试', off
+    gbk_text = '第一章 开端\n' + '这是GBK编码的中文正文，用于验证自动检测与章节偏移。' * 12 + '\n第二章 后续\n' + '第二章内容继续。' * 12 + '\n'
+    gbk_raw = gbk_text.encode('gbk')
+    with open(os.path.join(root_path, 'library', 'books', 'gbk.txt'), 'wb') as f:
+        f.write(gbk_raw)
+    utf16_text = '第一章 序幕\n' + '这是UTF-16LE无BOM的中文正文，用于验证编码检测与章节偏移。' * 12 + '\n第二章 尾声\n' + '第二章文本继续。' * 12 + '\n'
+    utf16_raw = utf16_text.encode('utf-16-le')
+    with open(os.path.join(root_path, 'library', 'books', 'utf16.txt'), 'wb') as f:
+        f.write(utf16_raw)
+    encoded_added = app_call(session, 'ebooks', 'shelfAdd', {'items': [{'path': 'gbk.txt'}, {'path': 'utf16.txt'}]})
+    assert len(encoded_added['added']) == 2, encoded_added
+    for _ in range(40):
+        progress = app_call(session, 'ebooks', 'scanProgress', {'batchId': encoded_added['batch_id']})
+        if not progress['is_running'] and progress['state'] in ('succeeded', 'failed', 'missing'):
+            break
+        time.sleep(0.5)
+    books = app_call(session, 'ebooks', 'listBooks', {})
+    gbk_book = next(item for item in books['books'] if item['path'] == 'gbk.txt')
+    utf16_book = next(item for item in books['books'] if item['path'] == 'utf16.txt')
+    gbk_meta = app_call(session, 'ebooks', 'bookMeta', {'bookId': gbk_book['id']})
+    utf16_meta = app_call(session, 'ebooks', 'bookMeta', {'bookId': utf16_book['id']})
+    assert gbk_meta['book']['txt_encoding'] == 'gb18030', gbk_meta['book']
+    assert utf16_meta['book']['txt_encoding'] == 'utf-16le', utf16_meta['book']
+    assert [(c['title'], int(c['location'])) for c in gbk_meta['chapters']] == [
+        ('第一章 开端', 0),
+        ('第二章 后续', gbk_raw.find('第二章 后续'.encode('gbk'))),
+    ], gbk_meta['chapters']
+    assert [(c['title'], int(c['location'])) for c in utf16_meta['chapters']] == [
+        ('第一章 序幕', 0),
+        ('第二章 尾声', utf16_raw.find('第二章 尾声'.encode('utf-16-le'))),
+    ], utf16_meta['chapters']
+    long_line_text = '第一章 超长单行' + ('这是一段没有换行的超长文本，用于验证后端流式索引不会累积整行。' * 4000)
+    long_line_raw = long_line_text.encode('utf-8')
+    with open(os.path.join(root_path, 'library', 'books', 'longline.txt'), 'wb') as f:
+        f.write(long_line_raw)
+    long_added = app_call(session, 'ebooks', 'shelfAdd', {'items': [{'path': 'longline.txt'}]})
+    assert len(long_added['added']) == 1, long_added
+    for _ in range(40):
+        progress = app_call(session, 'ebooks', 'scanProgress', {'batchId': long_added['batch_id']})
+        if not progress['is_running'] and progress['state'] in ('succeeded', 'failed', 'missing'):
+            break
+        time.sleep(0.5)
+    books = app_call(session, 'ebooks', 'listBooks', {})
+    long_book = next(item for item in books['books'] if item['path'] == 'longline.txt')
+    long_meta = app_call(session, 'ebooks', 'bookMeta', {'bookId': long_book['id']})
+    long_chapters = long_meta['chapters']
+    assert long_meta['book']['txt_encoding'] == 'utf-8', long_meta['book']
+    assert len(long_chapters) > 1, long_chapters
+    long_offsets = [int(c['location']) for c in long_chapters]
+    assert long_offsets[0] == 0 and long_offsets == sorted(set(long_offsets)), long_offsets
+    for off in long_offsets[1:]:
+        assert 0 < off < len(long_line_raw), off
+        long_line_raw[off:off + 15].decode('utf-8')
+    long_read = app_file(session, 'ebooks', 'downloadBook', {'bookId': long_book['id']})
+    assert long_read == long_line_raw
+    gbk_long_text = ('这是一段没有换行的超长文本，用于验证GBK流式索引。' * 3000)
+    gbk_long_raw = gbk_long_text.encode('gbk')
+    with open(os.path.join(root_path, 'library', 'books', 'longline_gbk.txt'), 'wb') as f:
+        f.write(gbk_long_raw)
+    gbk_long_added = app_call(session, 'ebooks', 'shelfAdd', {'items': [{'path': 'longline_gbk.txt'}]})
+    assert len(gbk_long_added['added']) == 1, gbk_long_added
+    for _ in range(40):
+        progress = app_call(session, 'ebooks', 'scanProgress', {'batchId': gbk_long_added['batch_id']})
+        if not progress['is_running'] and progress['state'] in ('succeeded', 'failed', 'missing'):
+            break
+        time.sleep(0.5)
+    books = app_call(session, 'ebooks', 'listBooks', {})
+    gbk_long_book = next(item for item in books['books'] if item['path'] == 'longline_gbk.txt')
+    gbk_long_meta = app_call(session, 'ebooks', 'bookMeta', {'bookId': gbk_long_book['id']})
+    gbk_long_chapters = gbk_long_meta['chapters']
+    assert gbk_long_meta['book']['txt_encoding'] == 'gb18030', gbk_long_meta['book']
+    assert len(gbk_long_chapters) > 1, gbk_long_chapters
+    expected_second = len(gbk_long_text[:65536].encode('gbk'))
+    assert int(gbk_long_chapters[1]['location']) == expected_second, gbk_long_chapters[:2]
+    assert gbk_long_raw[expected_second:].decode('gbk')
     read = app_file(session, 'ebooks', 'downloadBook', {'bookId': book['id']})
     assert read.startswith('第一回'.encode('utf-8'))
     full = app_file_response(session, 'ebooks', 'downloadBook', {'bookId': book['id']})

@@ -2,6 +2,7 @@ import * as pdfjsLib from 'pdfjs-dist'
 import PdfWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 import { reactive } from 'vue'
 import { pageCoord, parseCoord } from '../coord'
+import { openPdfRange, type PdfRangeDocument } from '../pdfRange'
 import { removeBookmarkSynced, toggleBookmarkSynced } from '../persistence'
 import type {
   EngineOptions,
@@ -64,6 +65,7 @@ export class PdfEngine implements ReaderEngine {
 
   private opts: EngineOptions
   private pdfDoc: PDFDocumentProxy | null = null
+  private pdfHandle: PdfRangeDocument | null = null
   private scrollEl: HTMLElement | null = null
   private contentEl: HTMLElement | null = null
   private observer: IntersectionObserver | null = null
@@ -78,9 +80,10 @@ export class PdfEngine implements ReaderEngine {
   // 未渲染 spread 的占位高度估计（用已渲染 spread 的实际高度推断），
   // 避免空 spread 在 flex 容器里塌陷成 0x0 导致 IntersectionObserver 永不触发。
   private placeholderH = 0
-  // 全部页面的原始尺寸（scale=1），用于渲染前计算准确的 spread 高度，
-  // 防止占位高度与真实高度差异过大导致恢复/滚动位置漂移。
+  // 页面原始尺寸（scale=1）。只加载已渲染过的页，其余页用默认尺寸估算占位高度；
+  // 用户接受滚动条高度无需与真实总高度完全一致，避免打开时遍历所有页触发全量拉取。
   private pageDims: ViewportSize[] = []
+  private defaultDim: ViewportSize = { w: 595, h: 842 }
   // 已渲染过的 spread，避免观察器/滚动/缩放重复渲染同一屏（缩放用 force 绕过）。
   private renderedSpreads = new Set<number>()
   // 每个 spread 的渲染令牌：并发渲染同一 spread 时旧结果作废，避免画布重复叠加。
@@ -141,14 +144,13 @@ export class PdfEngine implements ReaderEngine {
     container.appendChild(this.contentEl)
 
     try {
-      const buf = await this.opts.getSource()
-      if (this.destroyed) return
-      const task = pdfjsLib.getDocument({ data: new Uint8Array(buf) })
-      this.pdfDoc = await task.promise
+      this.pdfHandle = await openPdfRange(this.opts.source)
+      this.pdfDoc = this.pdfHandle.doc
       if (this.destroyed || !this.pdfDoc) return
 
       this.state.total = this.pdfDoc.numPages
-      await this.loadPageDims()
+      this.pageDims = Array.from({ length: this.state.total }, () => ({ w: 0, h: 0 }))
+      await this.loadFirstPageDim()
       if (this.destroyed || !this.pdfDoc) return
       this.buildSpreads()
       this.buildDom()
@@ -169,30 +171,29 @@ export class PdfEngine implements ReaderEngine {
 
   // ---- 版面 / 翻页模式 ----
 
-  // 加载全部页的原始尺寸（ getPage 只解析页字典，不渲染，代价很小）。
-  private async loadPageDims(): Promise<void> {
+  // 只取第一页尺寸作为其余页的估算基准，不遍历全本页面。
+  private async loadFirstPageDim(): Promise<void> {
     if (!this.pdfDoc) return
-    const total = this.pdfDoc.numPages
-    const results = await Promise.all(
-      Array.from({ length: total }, (_, i) =>
-        this.pdfDoc!.getPage(i + 1).then((pg) => {
-          const v = pg.getViewport({ scale: 1 })
-          return { w: v.width, h: v.height } as ViewportSize
-        }).catch(() => null),
-      ),
-    )
-    if (this.destroyed) return
-    this.pageDims = results.map((r) => r ?? { w: 0, h: 0 })
+    try {
+      const pg = await this.pdfDoc.getPage(1)
+      const v = pg.getViewport({ scale: 1 })
+      const dim = { w: v.width, h: v.height }
+      if (dim.w > 0 && dim.h > 0) this.defaultDim = dim
+      if (this.pageDims.length > 0) this.pageDims[0] = dim
+    } catch {
+      // 使用默认页面尺寸估算
+    }
   }
 
   // 根据页尺寸计算未渲染 spread 在当前缩放/版面下的预期高度（无尺寸数据返回 0）。
   private expectedSpreadHeight(i: number): number {
     const spread = this.spreads[i]
-    if (!spread || this.pageDims.length === 0) return 0
+    if (!spread || spread.length === 0) return 0
     const bases: ViewportSize[] = []
     for (const p of spread) {
       const d = this.pageDims[p - 1]
-      if (d && d.w > 0) bases.push(d)
+      if (d && d.w > 0 && d.h > 0) bases.push(d)
+      else bases.push(this.defaultDim)
     }
     if (bases.length === 0) return 0
     const scale = this.computeScale(bases)
@@ -363,9 +364,11 @@ export class PdfEngine implements ReaderEngine {
       return
     }
     if (this.destroyed || this.renderTokens.get(i) !== token) return
-    const bases = pages.map((pg) => {
+    const bases = pages.map((pg, k) => {
       const v = pg.getViewport({ scale: 1 })
-      return { w: v.width, h: v.height }
+      const dim = { w: v.width, h: v.height }
+      this.pageDims[spread[k]! - 1] = dim
+      return dim
     })
     const scale = this.computeScale(bases)
     // 页组宽于容器时左对齐：flex 居中溢出的起始部分不可滚动到达，左对齐后才能横向平移到
@@ -918,7 +921,12 @@ export class PdfEngine implements ReaderEngine {
       this.scrollEl.style.touchAction = ''
     }
     if (this.scrollRaf) cancelAnimationFrame(this.scrollRaf)
-    if (this.pdfDoc) {
+    if (this.pdfHandle) {
+      const handle = this.pdfHandle
+      this.pdfHandle = null
+      this.pdfDoc = null
+      void handle.destroy()
+    } else if (this.pdfDoc) {
       void this.pdfDoc.destroy()
       this.pdfDoc = null
     }

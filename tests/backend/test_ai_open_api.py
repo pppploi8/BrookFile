@@ -125,6 +125,32 @@ def test_ai_open(session, root_path):
     assert data['dirs'][0]['path'] == 'docs'
     assert data['memoryDir'] == 'docs/ai-memory'
 
+    print('--- 根目录只读授权与错误定位 ---')
+    resp = session.post(f'{BASE_URL}/api/ai/access/save', json={
+        'dirs': [{'path': '/', 'permission': 'readonly'}],
+        'memory_dir': 'docs/ai-memory',
+    })
+    assert resp.json().get('success'), resp.text
+    data = session.post(f'{BASE_URL}/api/ai/access/get', json={}).json()['data']
+    assert data['dirs'] == [{'path': '/', 'permission': 'readonly'}], data
+    resp = session.post(f'{BASE_URL}/api/ai/access/save', json={
+        'dirs': [{'path': 'missing-folder', 'permission': 'all'}],
+        'memory_dir': 'docs/ai-memory',
+    })
+    err = resp.json()
+    assert err.get('fail_code') == 'PATH_NOT_FOUND' and err.get('field') == 'dirs' and err.get('path') == 'missing-folder', err
+    resp = session.post(f'{BASE_URL}/api/ai/access/save', json={
+        'dirs': [{'path': 'docs', 'permission': 'all'}],
+        'memory_dir': 'missing-memory',
+    })
+    err = resp.json()
+    assert err.get('fail_code') == 'PATH_NOT_FOUND' and err.get('field') == 'memory_dir' and err.get('path') == 'missing-memory', err
+    resp = session.post(f'{BASE_URL}/api/ai/access/save', json={
+        'dirs': [{'path': 'docs', 'permission': 'all'}],
+        'memory_dir': 'docs/ai-memory',
+    })
+    assert resp.json().get('success'), resp.text
+
     print('--- 记忆目录独立于 AI 目录权限 ---')
     resp = session.post(f'{BASE_URL}/api/ai/access/save', json={
         'dirs': [{'path': 'docs', 'permission': 'all'}],
@@ -198,6 +224,25 @@ def test_ai_open(session, root_path):
     skill(token, '/api/skill/fs/move', {'from': 'docs/b.txt', 'to': 'docs/sub'})
     found = skill(token, '/api/skill/fs/search', {'path': 'docs', 'keyword': 'b.txt'})['items']
     assert found and any(i['path'] == 'docs/sub/b.txt' for i in found)
+
+    print('--- 根目录只读权限生效 ---')
+    resp = session.post(f'{BASE_URL}/api/ai/access/save', json={
+        'dirs': [{'path': '/', 'permission': 'readonly'}],
+        'memory_dir': 'docs/ai-memory',
+    })
+    assert resp.json().get('success'), resp.text
+    roots = skill(token, '/api/skill/fs/roots')
+    assert roots['roots'] == [{'path': '/', 'permission': 'readonly'}], roots
+    body = skill(token, '/api/skill/fs/read', {'path': 'docs/sub/b.txt'}, raw=True).content.decode()
+    assert body == 'hello brookfile', repr(body[:200])
+    resp = session.post(f'{BASE_URL}/api/skill/fs/write', json={'path': 'docs/sub/blocked.txt', 'data': 'no'},
+                        headers={'Authorization': 'Bearer ' + token})
+    assert resp.json().get('fail_code') == 'PERMISSION_DENIED', resp.text
+    resp = session.post(f'{BASE_URL}/api/ai/access/save', json={
+        'dirs': [{'path': 'docs', 'permission': 'all'}],
+        'memory_dir': 'docs/ai-memory',
+    })
+    assert resp.json().get('success'), resp.text
 
     big = 'x' * (600 * 1024)
     resp = session.post(f'{BASE_URL}/api/skill/fs/upload_start', json={'path': 'docs/big.txt', 'size': len(big)},

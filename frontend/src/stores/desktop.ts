@@ -5,18 +5,25 @@ import {
   deleteLauncherIcon,
   getLauncherBackground,
   getLauncherIcons,
+  getLauncherSettings,
   saveLauncherBackground,
   saveLauncherIcon,
+  saveLauncherSettings,
   uploadLauncherBackground,
   uploadLauncherIcon,
+  type DesktopAppearance,
+  type DesktopOpenMode,
 } from '@/api/ai'
 
 export const useDesktopStore = defineStore('desktop', () => {
   const backgroundImage = ref('')
   const backgroundImages = ref<string[]>([])
+  const openMode = ref<DesktopOpenMode>('double')
+  const appearance = ref<DesktopAppearance>('windows')
   const iconLibrary = ref<string[]>([])
   const iconOverrides = ref<Record<string, string>>({})
   let loadPromise: Promise<void> | null = null
+  let settingsPromise: Promise<void> | null = null
   let iconsPromise: Promise<void> | null = null
 
   async function fetchBackground(clear: boolean): Promise<void> {
@@ -58,6 +65,38 @@ export const useDesktopStore = defineStore('desktop', () => {
   async function selectBackground(image: string): Promise<void> {
     await saveLauncherBackground(image)
     backgroundImage.value = image
+  }
+
+  async function fetchSettings(clear: boolean): Promise<void> {
+    if (settingsPromise) return settingsPromise
+    if (clear) {
+      openMode.value = 'double'
+      appearance.value = 'windows'
+    }
+    settingsPromise = getLauncherSettings()
+      .then(state => {
+        openMode.value = state.openMode
+        appearance.value = state.appearance
+      })
+      .catch(() => {})
+      .finally(() => {
+        settingsPromise = null
+      })
+    return settingsPromise
+  }
+
+  async function loadSettings(): Promise<void> {
+    return fetchSettings(true)
+  }
+
+  async function refreshSettings(): Promise<void> {
+    return fetchSettings(false)
+  }
+
+  async function saveDesktopSettings(nextOpenMode: DesktopOpenMode, nextAppearance: DesktopAppearance): Promise<void> {
+    await saveLauncherSettings({ openMode: nextOpenMode, appearance: nextAppearance })
+    openMode.value = nextOpenMode
+    appearance.value = nextAppearance
   }
 
   async function fetchIcons(clear: boolean): Promise<void> {
@@ -111,6 +150,8 @@ export const useDesktopStore = defineStore('desktop', () => {
   return {
     backgroundImage,
     backgroundImages,
+    openMode,
+    appearance,
     iconLibrary,
     iconOverrides,
     loadBackground,
@@ -118,6 +159,9 @@ export const useDesktopStore = defineStore('desktop', () => {
     addBackground,
     removeBackground,
     selectBackground,
+    loadSettings,
+    refreshSettings,
+    saveDesktopSettings,
     loadIcons,
     refreshIcons,
     addIcon,

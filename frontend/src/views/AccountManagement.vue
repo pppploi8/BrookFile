@@ -189,6 +189,18 @@ const formRules = computed<FormRules>(() => ({
   password: [
     { required: !isEdit.value, message: t('accountManagement.passwordRequired'), trigger: 'blur' },
   ],
+  root_path: [
+    {
+      validator: (_rule: unknown, value: string, callback: (error?: Error) => void) => {
+        if (!isEdit.value && !String(value || '').trim()) {
+          callback(new Error(t('accountManagement.rootPathRequired')))
+          return
+        }
+        callback()
+      },
+      trigger: 'blur',
+    },
+  ],
 }))
 
 const expireAtDate = computed({
@@ -298,12 +310,10 @@ const handleSubmit = async () => {
       const createData: CreateUserRequest = {
         username: formData.username,
         password: formData.password,
+        root_path: formData.root_path.trim(),
       }
-      if (formData.root_path) {
-        createData.root_path = formData.root_path
-      }
-      if (formData.recycle_bin_path) {
-        createData.recycle_bin_path = formData.recycle_bin_path
+      if (formData.recycle_bin_path.trim()) {
+        createData.recycle_bin_path = formData.recycle_bin_path.trim()
       }
       createData.is_admin = formData.is_admin
       if (formData.expire_at) {

@@ -91,9 +91,6 @@
               <img v-if="previewUrl(book.id)" :src="previewUrl(book.id)" class="cover-image" />
               <span v-else class="cover-title">{{ book.title }}</span>
               <span class="format-badge">{{ book.format.toUpperCase() }}</span>
-              <span v-if="ebookStore.isCached(book.id)" class="cached-badge" :title="t('ebook.cached')">
-                <el-icon><CircleCheckFilled /></el-icon>
-              </span>
               <div
                 v-if="book.scan_status === 'pending' || book.scan_status === 'scanning'"
                 class="cover-overlay"
@@ -228,25 +225,6 @@
       </template>
     </el-dialog>
 
-    <el-dialog
-      v-model="downloadVisible"
-      :title="t('ebook.downloadTitle')"
-      :width="downloadDialogWidth"
-      :close-on-click-modal="false"
-      :show-close="false"
-    >
-      <div class="download-body">
-        <div class="download-title">{{ downloadBook?.title }}</div>
-        <el-progress :percentage="downloadPercent" :stroke-width="10" />
-        <div class="download-bytes">
-          {{ formatFileSize(downloadLoaded) }} / {{ formatFileSize(downloadTotal) }}
-        </div>
-      </div>
-      <template #footer>
-        <el-button @click="cancelDownload">{{ t('common.cancel') }}</el-button>
-      </template>
-    </el-dialog>
-
     <el-dialog v-model="moveVisible" :title="t('ebook.moveToCategory')" :width="moveDialogWidth">
       <el-radio-group v-model="moveTarget" class="move-radio-group">
         <el-radio value="root">{{ t('ebook.uncategorized') }}</el-radio>
@@ -296,13 +274,11 @@ import {
   Folder,
   FolderOpened,
   Loading,
-  CircleCheckFilled,
   Delete,
 } from '@element-plus/icons-vue'
 import { useEbookStore } from '@/stores/ebook'
 import {
   ebookPreviewGet,
-  ebookBookDownload,
   ebookBookMeta,
   ebookShelfCover,
   type ShelfBook,
@@ -311,9 +287,10 @@ import {
   type EbookFormat,
 } from '../../../apps/ebooks/src/ebook'
 import { renderPdfFirstPageCover } from '@/utils/pdfCover'
+import { renderEpubCover } from '@/utils/epubCover'
+import { createBookSource } from '@/reader/source'
 import { browseFiles, type FileItem } from '@/api/system'
 import { formatFileSize } from '@/utils/format'
-import { getCachedBookData, isBookCached } from '@/utils/ebookCache'
 import { openBook } from '@/reader/openBook'
 
 const { t } = useI18n()
@@ -369,7 +346,7 @@ const previewLoading = new Set<string>()
 
 const previewUrl = (id: string): string | undefined => previewUrls.get(id)
 
-// 前端懒生成并上传 PDF 封面的并发控制（避免一次性下载全部 PDF）。
+// 前端懒生成并上传封面的并发控制（PDF/EPUB 都只按区间读取封面所需数据）。
 const coverGen = new Set<string>()
 const coverQueue: ShelfBook[] = []
 let coverRunning = 0
@@ -384,33 +361,30 @@ function blobToDataUrl(blob: Blob): Promise<string> {
   })
 }
 
-// 封面数据优先用已下载的本地缓存：为了封面再把整本书下一遍既慢又占内存。
-async function coverSource(book: ShelfBook): Promise<ArrayBuffer | null> {
+// PDF 封面改为按需区间读取渲染，不再为了封面把整本书下载到浏览器。
+async function coverSource(book: ShelfBook) {
   try {
     const meta = await ebookBookMeta(book.id)
     if (meta.success && meta.source_status === 'ok') {
-      const cached = await getCachedBookData(book.id, meta.book.sha256)
-      if (cached) return cached
+      return createBookSource(book.id, meta.book.read_size || meta.book.file_size || 0)
     }
   } catch {
-    // 拿不到元数据就退回直接下载
+    // 拿不到元数据就没有可用源
   }
-  try {
-    return await ebookBookDownload(book.id)
-  } catch {
-    return null
-  }
+  return null
 }
 
-// 用 pdf.js 在浏览器端渲染 PDF 首页为压缩 JPEG，并上传给后端作为封面。
+// 封面按需区间读取：PDF 渲染首页，EPUB 从 OPF 里找 cover-image 并转成 JPEG 上传。
 // 失败重试：刚打开过阅读器时 worker/内存可能正忙，一次失败不代表这本没有封面。
 async function generateAndUploadCover(book: ShelfBook) {
-  if (book.format !== 'pdf' || book.has_preview) return
+  if ((book.format !== 'pdf' && book.format !== 'epub') || book.has_preview) return
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
-      const buf = await coverSource(book)
-      if (!buf) return
-      const blob = await renderPdfFirstPageCover(buf)
+      const source = await coverSource(book)
+      if (!source) return
+      const blob = book.format === 'epub'
+        ? await renderEpubCover(source)
+        : await renderPdfFirstPageCover(source)
       if (!blob) throw new Error('RENDER_FAILED')
       const dataUrl = await blobToDataUrl(blob)
       const res = await ebookShelfCover(book.id, dataUrl)
@@ -456,8 +430,8 @@ async function ensurePreview(book: ShelfBook) {
     }
     return
   }
-  // PDF 尚无封面：交给前端懒生成并上传（本地下载打开一次后再延迟显示）。
-  if (book.format === 'pdf' && !coverGen.has(book.id) && !coverQueue.some((b) => b.id === book.id)) {
+  // PDF/EPUB 尚无封面：交给前端懒生成并上传。
+  if ((book.format === 'pdf' || book.format === 'epub') && !coverGen.has(book.id) && !coverQueue.some((b) => b.id === book.id)) {
     coverQueue.push(book)
     processCoverQueue()
   }
@@ -756,56 +730,24 @@ async function handleImport() {
   }
 }
 
-const downloadVisible = ref(false)
 const mobileDialogWidth = (desktopWidth: string) =>
   computed(() => (isMobileLayout.value ? '92%' : desktopWidth))
 const pickerDialogWidth = mobileDialogWidth('540px')
 const scanDialogWidth = mobileDialogWidth('640px')
-const downloadDialogWidth = mobileDialogWidth('420px')
 const moveDialogWidth = mobileDialogWidth('380px')
 const exceptionDialogWidth = mobileDialogWidth('480px')
-const downloadBook = ref<ShelfBook | null>(null)
-const downloadLoaded = ref(0)
-const downloadTotal = ref(0)
-let downloadAbort: AbortController | null = null
-
-const downloadPercent = computed(() => {
-  if (downloadTotal.value <= 0) return 0
-  return Math.min(100, Math.round((downloadLoaded.value / downloadTotal.value) * 100))
-})
-
-const cancelDownload = () => {
-  downloadAbort?.abort()
-  downloadVisible.value = false
-}
 
 const exceptionVisible = ref(false)
 const exceptionState = ref<{ sourceStatus: SourceStatus; title: string; sourcePath: string; bookId: string } | null>(null)
 
-// 打开书籍与阅读页走同一条路径（openBook）：这里只负责把结果画成对话框或进度条
+// 打开书籍与阅读页走同一条路径（openBook）：源文件正常就直接进入按需流式阅读器。
 async function handleOpenBook(book: ShelfBook) {
   if (book.scan_status === 'pending' || book.scan_status === 'scanning') {
     ElMessage.info({ __key: 'ebook.scanningMeta' })
     return
   }
-  downloadBook.value = book
-  downloadLoaded.value = 0
-  downloadTotal.value = book.file_size
-  downloadAbort = new AbortController()
-  let downloaded = false
   try {
-    const result = await openBook(book.id, {
-      signal: downloadAbort.signal,
-      onDownloadStart: () => {
-        downloaded = true
-        downloadVisible.value = true
-      },
-      onProgress: (loaded, total) => {
-        downloadLoaded.value = loaded
-        if (total > 0) downloadTotal.value = total
-      },
-    })
-    downloadVisible.value = false
+    const result = await openBook(book.id)
     if (result.kind === 'source') {
       exceptionState.value = {
         sourceStatus: result.status,
@@ -820,17 +762,9 @@ async function handleOpenBook(book: ShelfBook) {
       ElMessage.error(t('errors.' + result.code))
       return
     }
-    ebookStore.setCached(book.id, true)
-    // 真正下载过才提示；缓存命中的直接进阅读器
-    if (downloaded) ElMessage.success({ __key: 'ebook.downloadDone' })
     router.push(`/ebooks/read/${book.id}`)
   } catch {
-    downloadVisible.value = false
-    if (!downloadAbort?.signal.aborted) {
-      ElMessage.error({ __key: 'errors.NETWORK_ERROR' })
-    }
-  } finally {
-    downloadAbort = null
+    ElMessage.error({ __key: 'errors.NETWORK_ERROR' })
   }
 }
 
@@ -907,18 +841,10 @@ onMounted(async () => {
   checkLayout()
   window.addEventListener('resize', checkLayout)
   await ebookStore.loadShelf()
-  await Promise.all(ebookStore.books.map(async (b) => {
-    try {
-      if (await isBookCached(b.id, b.sha256)) ebookStore.setCached(b.id, true)
-    } catch {
-      // ignore cache check failure
-    }
-  }))
 })
 
 onUnmounted(() => {
   window.removeEventListener('resize', checkLayout)
-  downloadAbort?.abort()
   previewUrls.forEach(url => URL.revokeObjectURL(url))
   previewUrls.clear()
 })

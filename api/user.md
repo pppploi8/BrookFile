@@ -119,7 +119,7 @@
 |-----|------|------|------|
 | username | string | 是 | 用户名 |
 | password | string | 是 | 密码 |
-| root_path | string | 否 | 文件存储根路径 |
+| root_path | string | 是 | 文件存储根路径，对应的目录必须已存在 |
 | recycle_bin_path | string | 否 | 回收站路径，留空则不开启回收站，不能是 root_path 或其子路径 |
 | is_admin | boolean | 否 | 是否为管理员，默认false |
 | expire_at | string | 否 | 过期时间（ISO 8601格式） |
@@ -153,7 +153,10 @@
 | `INVALID_PARAM` | 用户名超过64位或密码超过128位 |
 | `PASSWORD_TOO_SHORT` | 密码长度不能少于8位 |
 | `RECYCLE_BIN_PATH_INVALID` | 回收站路径不能是存储路径或其子路径 |
-| `PATH_INVALID` | root_path contains invalid path traversal |
+| `ROOT_PATH_EMPTY` | 文件存储路径不能为空 |
+| `PATH_INVALID` | 文件路径无效 |
+| `ROOT_PATH_NOT_FOUND` | 根目录路径对应的目录不存在 |
+| `NOT_A_DIRECTORY` | 路径不是文件夹 |
 
 ## 4. 更新用户接口
 

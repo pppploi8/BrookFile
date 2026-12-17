@@ -1,7 +1,14 @@
 <template>
   <div class="home-container mobile-layout" :class="{ dark: themeStore.isDark, ink: themeStore.isInk }">
     <div class="main-content">
-      <header class="mobile-header">
+      <header
+        ref="headerEl"
+        class="mobile-header"
+        :class="{
+          'header-overlay': isRunnerEmbedded && runnerStore.titleOverlay,
+          'chrome-hidden': isRunnerEmbedded && runnerStore.titleOverlay && !runnerStore.titleVisible,
+        }"
+      >
         <div class="mobile-header-content">
           <div class="mobile-left">
             <div class="mobile-action-btn home-button" :title="t('launcher.home')" @click="router.push('/home')">
@@ -210,6 +217,8 @@ router.afterEach(() => {
 })
 
 const avatarUrl = ref<string | undefined>(undefined)
+const headerEl = ref<HTMLElement>()
+let headerObserver: ResizeObserver | null = null
 
 watch(() => userStore.avatarBlob, (newBlob) => {
   if (avatarUrl.value) {
@@ -227,10 +236,30 @@ onUnmounted(() => {
     URL.revokeObjectURL(avatarUrl.value)
   }
   if (routeLoadingTimer) { clearTimeout(routeLoadingTimer); routeLoadingTimer = null }
+  if (headerObserver) { headerObserver.disconnect(); headerObserver = null }
+  runnerStore.setTitleInset(0)
   beforeGuard()
 })
 
-const isRunnerEmbedded = computed(() => (route.name === 'AppWorkspace' && tabsStore.activeTab?.kind === 'app') || route.name === 'AiDevPreview')
+const isRunnerEmbedded = computed(() => (route.name === 'AppWorkspace' && tabsStore.activeTab?.kind === 'app') || route.name === 'AiDevPreview' || route.name === 'AppOpen')
+
+function syncHeaderInset(): void {
+  if (isRunnerEmbedded.value && runnerStore.titleOverlay && headerEl.value) {
+    runnerStore.setTitleInset(headerEl.value.offsetHeight)
+  } else {
+    runnerStore.setTitleInset(0)
+  }
+}
+watch(headerEl, (el, old) => {
+  if (old) headerObserver?.unobserve(old)
+  if (el) {
+    headerObserver ??= new ResizeObserver(syncHeaderInset)
+    headerObserver.observe(el)
+  }
+  void nextTick(syncHeaderInset)
+})
+watch(() => runnerStore.titleOverlay, () => void nextTick(syncHeaderInset))
+watch(isRunnerEmbedded, () => void nextTick(syncHeaderInset))
 
 const runnerTitle = computed(() => {
   const current = appsState.find(item => item.id === (tabsStore.activeId || String(route.params.id || '')))
@@ -417,6 +446,7 @@ onMounted(() => {
 }
 
 .main-content {
+  position: relative;
   flex: 1;
   min-height: 0;
   display: flex;
@@ -486,6 +516,19 @@ onMounted(() => {
   position: sticky;
   top: 0;
   z-index: 10;
+  transition: opacity 0.18s ease, visibility 0.18s;
+}
+.mobile-header.header-overlay {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 20;
+}
+.mobile-header.chrome-hidden {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
 }
 
 .mobile-header-content {

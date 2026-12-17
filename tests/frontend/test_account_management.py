@@ -46,7 +46,19 @@ def test_account_management(page, agent, root_path, workdir):
     time.sleep(0.3)
     assert _ref(agent.get_component_state(uid)['setupState']['drawerVisible']) is True
 
-    # ===== 2. Add user - fill form and submit =====
+    # ===== 2. Add user - root path is required =====
+    agent.set_reactive_field(uid, 'formData', 'username', 'blockeduser')
+    agent.set_reactive_field(uid, 'formData', 'password', 'testpass123')
+    agent.clear_messages()
+    agent.call_method(uid, 'handleSubmit')
+    time.sleep(0.4)
+    state = agent.get_component_state(uid)
+    assert _ref(state['setupState']['drawerVisible']) is True
+    assert not any(u['username'] == 'blockeduser' for u in _ref(state['setupState']['userList']))
+
+    # ===== 3. Add user - fill form and submit =====
+    os.makedirs(os.path.join(root_path, 'testuser_data'), exist_ok=True)
+    os.makedirs(os.path.join(root_path, 'testuser_recycle'), exist_ok=True)
     agent.set_reactive_field(uid, 'formData', 'username', 'testuser')
     agent.set_reactive_field(uid, 'formData', 'password', 'testpass123')
     agent.set_reactive_field(uid, 'formData', 'root_path', os.path.join(root_path, 'testuser_data'))
@@ -65,10 +77,6 @@ def test_account_management(page, agent, root_path, workdir):
     user_list = _ref(state['setupState']['userList'])
     assert any(u['username'] == 'testuser' for u in user_list)
 
-    # ===== 3. Create root path dirs for testuser =====
-    os.makedirs(os.path.join(root_path, 'testuser_data'), exist_ok=True)
-    os.makedirs(os.path.join(root_path, 'testuser_recycle'), exist_ok=True)
-
     # ===== 4. Verify testuser can login =====
     session = requests.Session()
     resp = session.post(f'{BASE_URL}/api/auth/login', json={
@@ -83,8 +91,11 @@ def test_account_management(page, agent, root_path, workdir):
     agent.call_method(uid, 'handleAddUser')
     time.sleep(0.5)
 
+    admin2_root = os.path.join(root_path, 'admin2_data')
+    os.makedirs(admin2_root, exist_ok=True)
     agent.set_reactive_field(uid, 'formData', 'username', 'admin2')
     agent.set_reactive_field(uid, 'formData', 'password', 'adminpass123')
+    agent.set_reactive_field(uid, 'formData', 'root_path', admin2_root)
     agent.set_reactive_field(uid, 'formData', 'is_admin', True)
 
     agent.clear_messages()

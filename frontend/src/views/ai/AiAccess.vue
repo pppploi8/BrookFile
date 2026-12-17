@@ -37,9 +37,9 @@ import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
 import { Delete, Plus } from '@element-plus/icons-vue'
 import FolderSelect from '@/components/FolderSelect.vue'
-import { accessState, getAccess, saveAccess, type AccessDir } from '@/api/ai'
+import { accessState, getAccess, saveAccess, AccessSaveError, type AccessDir } from '@/api/ai'
 
-const { t } = useI18n()
+const { t, te } = useI18n()
 
 const dirs = reactive<AccessDir[]>(accessState.dirs.map(d => ({ ...d })))
 const memoryDir = ref(accessState.memoryDir)
@@ -61,6 +61,21 @@ function removeRow(index: number): void {
   dirs.splice(index, 1)
 }
 
+function accessErrorMessage(err: AccessSaveError): string {
+  const path = err.path || '/'
+  if (err.field === 'memory_dir') {
+    if (err.code === 'PATH_NOT_FOUND') return t('aiOpen.accessMemoryPathNotFound', { path })
+    if (err.code === 'PATH_INVALID') return t('aiOpen.accessMemoryPathInvalid', { path })
+  } else if (err.field === 'dirs') {
+    if (err.code === 'PATH_NOT_FOUND') return t('aiOpen.accessDirPathNotFound', { path })
+    if (err.code === 'PATH_INVALID') return t('aiOpen.accessDirPathInvalid', { path })
+    if (err.code === 'DIR_DUPLICATED') return t('aiOpen.accessDupPathWithValue', { path })
+    if (err.code === 'PARAM_INVALID') return t('aiOpen.accessPermissionInvalid', { path })
+  }
+  const key = `errors.${err.code}`
+  return te(key) ? t(key) : t('common.error')
+}
+
 async function handleSave(): Promise<void> {
   const seen = new Set<string>()
   for (const d of dirs) {
@@ -77,7 +92,11 @@ async function handleSave(): Promise<void> {
     await saveAccess(rows.map(d => ({ ...d })), memoryDir.value)
     if (dirs.length !== rows.length) dirs.splice(0, dirs.length, ...rows.map(d => ({ ...d })))
     ElMessage.success(t('aiOpen.accessSaved'))
-  } catch {} finally {
+  } catch (err) {
+    if (err instanceof AccessSaveError) {
+      ElMessage.error(accessErrorMessage(err))
+    }
+  } finally {
     saving.value = false
   }
 }

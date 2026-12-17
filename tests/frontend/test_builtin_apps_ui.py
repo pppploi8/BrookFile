@@ -252,7 +252,7 @@ def test_builtin_apps_ui(page, agent, root_path, workdir):
     frame.locator('.epub-stage').wait_for(timeout=20000)
     frame.locator('.reader-body').evaluate('el => el.click()')
     page.wait_for_timeout(300)
-    assert page.locator('.runner-toolbar').count() == 0, '点击阅读区应同时隐藏宿主标题栏'
+    assert 'chrome-hidden' in (page.locator('.runner-toolbar').get_attribute('class') or ''), '点击阅读区应同时隐藏宿主标题栏'
     assert 'chrome-hidden' in (frame.locator('.reader-footer').get_attribute('class') or ''), '点击阅读区应同时隐藏底部栏'
     frame.locator('.reader-body').evaluate('el => el.click()')
     page.wait_for_timeout(300)

@@ -12,6 +12,8 @@ export const useAppRunnerStore = defineStore('appRunner', () => {
   const actions = ref<RunnerAction[]>([])
   const fullscreenAppId = ref<string | null>(null)
   const titleVisible = ref(true)
+  const titleOverlay = ref(false)
+  const titleInset = ref(0)
   let closeHandler: (() => void) | null = null
   let refreshHandler: (() => void) | null = null
   let actionHandler: ((id: string) => void) | null = null
@@ -30,6 +32,8 @@ export const useAppRunnerStore = defineStore('appRunner', () => {
     title.value = ''
     actions.value = []
     titleVisible.value = true
+    titleOverlay.value = false
+    titleInset.value = 0
     closeHandler = null
     refreshHandler = null
     actionHandler = null
@@ -41,6 +45,14 @@ export const useAppRunnerStore = defineStore('appRunner', () => {
 
   function setTitleVisible(value: boolean) {
     titleVisible.value = value !== false
+  }
+
+  function setTitleOverlay(value: boolean) {
+    titleOverlay.value = value === true
+  }
+
+  function setTitleInset(value: number) {
+    titleInset.value = Math.max(0, Number(value) || 0)
   }
 
   function setActions(value: RunnerAction[]) {
@@ -67,5 +79,5 @@ export const useAppRunnerStore = defineStore('appRunner', () => {
     fullscreenAppId.value = null
   }
 
-  return { title, actions, fullscreenAppId, titleVisible, activate, deactivate, setTitle, setTitleVisible, setActions, close, refresh, runAction, openFullscreen, closeFullscreen }
+  return { title, actions, fullscreenAppId, titleVisible, titleOverlay, titleInset, activate, deactivate, setTitle, setTitleVisible, setTitleOverlay, setTitleInset, setActions, close, refresh, runAction, openFullscreen, closeFullscreen }
 })

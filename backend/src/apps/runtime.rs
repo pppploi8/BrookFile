@@ -5,7 +5,7 @@ use rquickjs::{CatchResultExt, CaughtError, Context, Ctx, Function, Module, Obje
 use serde_json::{json, Map, Value as Json};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Command as ProcessCommand, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -37,11 +37,54 @@ class Database {
   }
   close() { return call('sqlite.close', { id: this.id }); }
 }
+function makeReadStream(key, path, options) {
+  const opts = options || {};
+  const encoding = opts.encoding || 'utf8';
+  let highWaterMark = Math.floor(Number(opts.highWaterMark) || 0);
+  if (!Number.isFinite(highWaterMark) || highWaterMark <= 0) highWaterMark = 256 * 1024;
+  if (highWaterMark < 1024) highWaterMark = 1024;
+  if (highWaterMark > 1024 * 1024) highWaterMark = 1024 * 1024;
+  let offset = Math.max(0, Math.floor(Number(opts.start) || 0));
+  let end = opts.end === undefined ? -1 : Math.max(offset, Math.floor(Number(opts.end) || 0) + 1);
+  let done = false;
+  const stream = {
+    path: path,
+    encoding: encoding,
+    bytesRead: 0,
+    lastBytes: 0,
+    read() {
+      if (done) return null;
+      let length = highWaterMark;
+      if (end >= 0) {
+        if (offset >= end) { done = true; return null; }
+        length = Math.min(length, end - offset);
+      }
+      const res = call('fs.readRange', { key, path, offset, length, encoding });
+      if (!res || !res.consumed) { done = true; return null; }
+      offset += res.consumed;
+      stream.bytesRead += res.consumed;
+      stream.lastBytes = res.consumed;
+      if (res.eof) done = true;
+      return res.data;
+    },
+    close() { done = true; }
+  };
+  if (typeof Symbol !== 'undefined' && Symbol.asyncIterator) {
+    stream[Symbol.asyncIterator] = function () {
+      return { next: function () {
+        const value = stream.read();
+        return Promise.resolve(value === null ? { done: true } : { done: false, value });
+      } };
+    };
+  }
+  return stream;
+}
 function fsHandle(key) {
   return {
     list: (path) => call('fs.list', { key, path: path || '' }).items,
     stat: (path) => call('fs.stat', { key, path }),
     read: (path, encoding) => call('fs.read', { key, path, encoding: encoding || 'utf8' }).data,
+    createReadStream: (path, options) => makeReadStream(key, path, options),
     write: (path, data, encoding) => call('fs.write', { key, path, data, encoding: encoding || 'utf8' }).ok,
     mkdir: (path) => call('fs.mkdir', { key, path }),
     remove: (path) => call('fs.remove', { key, path }),
@@ -54,6 +97,7 @@ function fs(key) { return fsHandle(key); }
 fs.list = (key, path) => fsHandle(key).list(path);
 fs.stat = (key, path) => fsHandle(key).stat(path);
 fs.read = (key, path, encoding) => fsHandle(key).read(path, encoding);
+fs.createReadStream = (key, path, options) => makeReadStream(key, path, options);
 fs.write = (key, path, data, encoding) => fsHandle(key).write(path, data, encoding);
 fs.mkdir = (key, path) => fsHandle(key).mkdir(path);
 fs.remove = (key, path) => fsHandle(key).remove(path);
@@ -66,7 +110,9 @@ export const sqlite = {
 };
 export const text = {
   encode: (value) => call('text.encode', { value }),
-  decode: (value) => call('text.decode', { value }),
+  decode: (value, encoding) => call('text.decode', { value, encoding: encoding || 'utf8' }),
+  detectEncoding: (value) => call('text.detectEncoding', { value }).encoding,
+  byteLengths: (values, encoding) => call('text.byteLengths', { values: values || [], encoding: encoding || 'utf8' }).lengths,
   tokenize: (value) => call('text.tokenize', { value })
 };
 export const http = { request: (options) => call('http.request', options || {}) };
@@ -189,6 +235,167 @@ impl HostError {
             code: code.to_string(),
             message: message.into(),
         }
+    }
+}
+
+fn resolve_text_encoding(label: &str) -> Result<&'static encoding_rs::Encoding, HostError> {
+    let trimmed = label.trim();
+    let normalized = if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("utf8")
+        || trimmed.eq_ignore_ascii_case("utf-8")
+    {
+        "utf-8"
+    } else if trimmed.eq_ignore_ascii_case("gbk")
+        || trimmed.eq_ignore_ascii_case("gb2312")
+        || trimmed.eq_ignore_ascii_case("gb18030")
+    {
+        "gb18030"
+    } else {
+        trimmed
+    };
+    encoding_rs::Encoding::for_label(normalized.as_bytes())
+        .ok_or_else(|| HostError::new("E_PARAM", format!("不支持的文本编码：{}", label)))
+}
+
+fn utf16_text_score(sample: &[u8], little_endian: bool) -> f32 {
+    let units = sample.chunks_exact(2);
+    let mut total = 0usize;
+    let mut score = 0f32;
+    for pair in units {
+        total += 1;
+        let unit = if little_endian {
+            u16::from_le_bytes([pair[0], pair[1]])
+        } else {
+            u16::from_be_bytes([pair[0], pair[1]])
+        };
+        let strong = matches!(
+            unit,
+            0x0009 | 0x000A | 0x000D
+                | 0x2010..=0x2027
+                | 0x3000..=0x30FF
+                | 0x3400..=0x4DBF
+                | 0x4E00..=0x9FFF
+                | 0xAC00..=0xD7AF
+                | 0xF900..=0xFAFF
+                | 0xFF00..=0xFFEF
+        );
+        if strong {
+            score += 1.0;
+        } else if (0x20..=0x7E).contains(&unit) {
+            score += 0.5;
+        }
+    }
+    if total == 0 {
+        0.0
+    } else {
+        score / total as f32
+    }
+}
+
+fn detect_text_encoding(bytes: &[u8]) -> String {
+    if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        return "utf-8".to_string();
+    }
+    if bytes.starts_with(&[0xFF, 0xFE]) {
+        return "utf-16le".to_string();
+    }
+    if bytes.starts_with(&[0xFE, 0xFF]) {
+        return "utf-16be".to_string();
+    }
+    if bytes.is_empty() {
+        return "utf-8".to_string();
+    }
+    let valid_utf8 = match std::str::from_utf8(bytes) {
+        Ok(_) => true,
+        Err(err) => err.error_len().is_none(),
+    };
+    if valid_utf8 {
+        return "utf-8".to_string();
+    }
+    let sample_len = bytes.len().min(4096);
+    let sample = &bytes[..sample_len];
+    let mut even_zero = 0usize;
+    let mut odd_zero = 0usize;
+    for (index, byte) in sample.iter().enumerate() {
+        if *byte == 0 {
+            if index % 2 == 0 {
+                even_zero += 1;
+            } else {
+                odd_zero += 1;
+            }
+        }
+    }
+    let threshold = (sample_len / 10).max(2);
+    if odd_zero >= threshold && odd_zero > even_zero.saturating_mul(4) {
+        return "utf-16le".to_string();
+    }
+    if even_zero >= threshold && even_zero > odd_zero.saturating_mul(4) {
+        return "utf-16be".to_string();
+    }
+    if sample.len() >= 8 {
+        let le_score = utf16_text_score(sample, true);
+        let be_score = utf16_text_score(sample, false);
+        if le_score >= 0.8 && be_score <= 0.7 && le_score - be_score >= 0.15 {
+            return "utf-16le".to_string();
+        }
+        if be_score >= 0.8 && le_score <= 0.7 && be_score - le_score >= 0.15 {
+            return "utf-16be".to_string();
+        }
+    }
+    let mut detector = chardetng::EncodingDetector::new();
+    detector.feed(bytes, false);
+    let encoding = detector.guess(None, true);
+    if encoding == encoding_rs::GBK || encoding == encoding_rs::GB18030 {
+        "gb18030".to_string()
+    } else {
+        encoding.name().to_ascii_lowercase()
+    }
+}
+
+fn decode_text_lossy(encoding: &'static encoding_rs::Encoding, bytes: &[u8]) -> String {
+    if encoding == encoding_rs::UTF_8 {
+        return String::from_utf8_lossy(bytes).to_string();
+    }
+    encoding.decode_without_bom_handling(bytes).0.into_owned()
+}
+
+fn decode_text_with_consumed(encoding: &'static encoding_rs::Encoding, bytes: &[u8]) -> (String, usize) {
+    if encoding == encoding_rs::UTF_8 {
+        return match std::str::from_utf8(bytes) {
+            Ok(value) => (value.to_string(), bytes.len()),
+            Err(err) => {
+                let valid = err.valid_up_to();
+                if err.error_len().is_none() && valid > 0 {
+                    let value = std::str::from_utf8(&bytes[..valid])
+                        .map(|v| v.to_string())
+                        .unwrap_or_default();
+                    (value, valid)
+                } else {
+                    (String::from_utf8_lossy(bytes).to_string(), bytes.len())
+                }
+            }
+        };
+    }
+    let max_trim = bytes.len().min(3);
+    for trim in 0..=max_trim {
+        let end = bytes.len() - trim;
+        if end == 0 {
+            break;
+        }
+        if let Some(decoded) = encoding.decode_without_bom_handling_and_without_replacement(&bytes[..end]) {
+            return (decoded.into_owned(), end);
+        }
+    }
+    (encoding.decode_without_bom_handling(bytes).0.into_owned(), bytes.len())
+}
+
+fn encoded_text_byte_length(value: &str, encoding: &'static encoding_rs::Encoding) -> usize {
+    if encoding == encoding_rs::UTF_8 {
+        value.len()
+    } else if encoding == encoding_rs::UTF_16LE || encoding == encoding_rs::UTF_16BE {
+        value.encode_utf16().count() * 2
+    } else {
+        encoding.encode(value).0.len()
     }
 }
 
@@ -387,6 +594,7 @@ impl ExecCtx {
             "fs.list" => self.op_fs_list(payload),
             "fs.stat" => self.op_fs_stat(payload),
             "fs.read" => self.op_fs_read(payload),
+            "fs.readRange" => self.op_fs_read_range(payload),
             "fs.write" => self.op_fs_write(payload),
             "fs.mkdir" => self.op_fs_mkdir(payload),
             "fs.remove" => self.op_fs_remove(payload),
@@ -398,6 +606,8 @@ impl ExecCtx {
             "sqlite.close" => self.op_sqlite_close(payload),
             "text.encode" => self.op_text_encode(payload),
             "text.decode" => self.op_text_decode(payload),
+            "text.detectEncoding" => self.op_text_detect_encoding(payload),
+            "text.byteLengths" => self.op_text_byte_lengths(payload),
             "text.tokenize" => self.op_text_tokenize(payload),
             "hash.file" => self.op_hash_file(payload),
             "http.request" => self.op_http(payload),
@@ -507,14 +717,58 @@ impl ExecCtx {
         let encoding = payload.get("encoding").and_then(|v| v.as_str()).unwrap_or("utf8");
         let (_, abs) = self.resolve(key, rel)?;
         let bytes = std::fs::read(&abs).map_err(|e| HostError::new("E_IO", e.to_string()))?;
-        use base64::Engine;
-        let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
         self.record_activity("download", Some(rel));
         if encoding == "base64" {
+            use base64::Engine;
+            let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
             Ok(json!({ "data": encoded }))
         } else {
-            Ok(json!({ "data": String::from_utf8_lossy(&bytes).to_string() }))
+            let enc = resolve_text_encoding(encoding)?;
+            Ok(json!({ "data": decode_text_lossy(enc, &bytes) }))
         }
+    }
+
+    fn op_fs_read_range(&self, payload: &Json) -> Result<Json, HostError> {
+        let key = Self::key_of(payload)?;
+        let rel = payload.get("path").and_then(|v| v.as_str()).unwrap_or("");
+        let offset = payload.get("offset").and_then(|v| v.as_u64()).unwrap_or(0);
+        let requested = payload.get("length").and_then(|v| v.as_u64()).unwrap_or(256 * 1024);
+        let length = requested.clamp(1, 1024 * 1024) as usize;
+        let encoding = payload.get("encoding").and_then(|v| v.as_str()).unwrap_or("utf8");
+        let (_, abs) = self.resolve(key, rel)?;
+        let mut file = std::fs::File::open(&abs).map_err(|e| HostError::new("E_IO", e.to_string()))?;
+        let total = file
+            .metadata()
+            .map_err(|e| HostError::new("E_IO", e.to_string()))?
+            .len();
+        if offset >= total {
+            return Ok(json!({ "data": "", "consumed": 0, "eof": true, "total": total }));
+        }
+        file.seek(SeekFrom::Start(offset))
+            .map_err(|e| HostError::new("E_IO", e.to_string()))?;
+        let want = length.min((total - offset) as usize);
+        let mut buf = vec![0u8; want];
+        let mut read = 0usize;
+        while read < want {
+            let n = file
+                .read(&mut buf[read..])
+                .map_err(|e| HostError::new("E_IO", e.to_string()))?;
+            if n == 0 {
+                break;
+            }
+            read += n;
+        }
+        buf.truncate(read);
+        use base64::Engine;
+        if encoding == "base64" {
+            let encoded = base64::engine::general_purpose::STANDARD.encode(&buf);
+            let eof = offset + read as u64 >= total;
+            return Ok(json!({ "data": encoded, "consumed": read, "eof": eof, "total": total }));
+        }
+        let enc = resolve_text_encoding(encoding)?;
+        let (text, consumed) = decode_text_with_consumed(enc, &buf);
+        let eof = offset + read as u64 >= total && consumed == read;
+        Ok(json!({ "data": text, "consumed": consumed, "eof": eof, "total": total }))
     }
 
     fn op_fs_write(&self, payload: &Json) -> Result<Json, HostError> {
@@ -731,10 +985,32 @@ impl ExecCtx {
     fn op_text_decode(&self, payload: &Json) -> Result<Json, HostError> {
         use base64::Engine;
         let value = payload.get("value").and_then(|v| v.as_str()).unwrap_or("");
+        let encoding = payload.get("encoding").and_then(|v| v.as_str()).unwrap_or("utf8");
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(value.as_bytes())
             .map_err(|_| HostError::new("E_DATA", "base64 解码失败"))?;
-        Ok(json!({ "data": String::from_utf8_lossy(&bytes).to_string() }))
+        let enc = resolve_text_encoding(encoding)?;
+        Ok(json!({ "data": decode_text_lossy(enc, &bytes) }))
+    }
+
+    fn op_text_detect_encoding(&self, payload: &Json) -> Result<Json, HostError> {
+        use base64::Engine;
+        let value = payload.get("value").and_then(|v| v.as_str()).unwrap_or("");
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(value.as_bytes())
+            .map_err(|_| HostError::new("E_DATA", "base64 解码失败"))?;
+        Ok(json!({ "encoding": detect_text_encoding(&bytes) }))
+    }
+
+    fn op_text_byte_lengths(&self, payload: &Json) -> Result<Json, HostError> {
+        let encoding = payload.get("encoding").and_then(|v| v.as_str()).unwrap_or("utf8");
+        let enc = resolve_text_encoding(encoding)?;
+        let values = payload.get("values").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+        let lengths: Vec<usize> = values
+            .iter()
+            .map(|value| encoded_text_byte_length(value.as_str().unwrap_or(""), enc))
+            .collect();
+        Ok(json!({ "lengths": lengths }))
     }
 
     fn op_text_tokenize(&self, payload: &Json) -> Result<Json, HostError> {

@@ -20,14 +20,11 @@ import {
   type ShelfCategory,
   type ScanProgressResponse,
 } from '../../apps/ebooks/src/ebook'
-import { removeCachedBook } from '@/utils/ebookCache'
 
 export const useEbookStore = defineStore('ebook', () => {
   const books = ref<ShelfBook[]>([])
   const categories = ref<ShelfCategory[]>([])
   const loaded = ref(false)
-
-  const cachedBookIds = ref<Set<string>>(new Set())
 
   async function loadShelf() {
     const resp = await ebookShelfList()
@@ -48,8 +45,6 @@ export const useEbookStore = defineStore('ebook', () => {
 
   async function removeBook(bookId: string) {
     await ebookShelfRemove(bookId)
-    await removeCachedBook(bookId)
-    cachedBookIds.value.delete(bookId)
     await loadShelf()
   }
 
@@ -122,20 +117,10 @@ export const useEbookStore = defineStore('ebook', () => {
     await ebookBookmarkRemove(id)
   }
 
-  function setCached(bookId: string, cached: boolean) {
-    if (cached) cachedBookIds.value.add(bookId)
-    else cachedBookIds.value.delete(bookId)
-  }
-
-  function isCached(bookId: string): boolean {
-    return cachedBookIds.value.has(bookId)
-  }
-
   return {
     books,
     categories,
     loaded,
-    cachedBookIds,
     loadShelf,
     addBooks,
     removeBook,
@@ -151,7 +136,5 @@ export const useEbookStore = defineStore('ebook', () => {
     addBookmark,
     listBookmarks,
     removeBookmark,
-    setCached,
-    isCached,
   }
 })

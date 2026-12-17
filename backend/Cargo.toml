@@ -1,6 +1,6 @@
 [package]
 name = "backend"
-version = "0.2.6"
+version = "0.2.7"
 edition = "2021"
 
 [dependencies]
@@ -49,6 +49,8 @@ rust-embed = "8"
 md-5 = "0.10"
 quick-xml = "0.37"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+encoding_rs = "0.8"
+chardetng = "0.1"
 notify = "6.1"
 rquickjs = { version = "0.9", features = ["loader"] }
 lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "rustls-tls", "builder"] }

@@ -49,6 +49,7 @@ import { type FormInstance, type FormRules } from 'element-plus'
 import { login, getSystemInfo } from '@/api'
 import BrandLogo from '@/components/BrandLogo.vue'
 import { useUserStore } from '@/stores/user'
+import { useAppTabsStore } from '@/stores/appTabs'
 
 const { t } = useI18n()
 const route = useRoute()
@@ -86,6 +87,7 @@ const handleLogin = async () => {
     })
     const systemInfo = await getSystemInfo(true)
     userStore.setSystemInfo(systemInfo)
+    useAppTabsStore().clear()
     ElMessage.success({ __key: 'login.success' })
     const redirect = typeof route.query.redirect === 'string' ? route.query.redirect : ''
     const target = redirect.startsWith('/') && !redirect.startsWith('//') ? redirect : '/'

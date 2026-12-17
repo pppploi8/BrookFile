@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ArrowLeft, ArrowRight, Loading, Close } from '@element-plus/icons-vue'
 import { ElMessage } from '@/utils/message'
@@ -8,14 +8,16 @@ import { ProgressTracker } from '@/reader/persistence'
 import ReadingNotesPanel from './ReadingNotesPanel.vue'
 import type { BookFormat, PageLayout, PageTurnMode, ReaderBookmark, ReaderEngine, TocItem } from '@/reader/types'
 import type { ChapterItem } from '../../../apps/ebooks/src/ebook'
+import type { BookSource } from '@/reader/source'
 import { useEbookStore } from '@/stores/ebook'
 
 const props = defineProps<{
   bookId: string
   title: string
   format: BookFormat
-  getSource: () => Promise<ArrayBuffer>
+  source: BookSource
   chapters?: ChapterItem[]
+  encoding?: string
 }>()
 const emit = defineEmits<{ (e: 'back'): void }>()
 const { t } = useI18n()
@@ -42,6 +44,7 @@ const chromeTop = ref(0)
 const chromeBottom = ref(45)
 let chromeObserver: ResizeObserver | null = null
 let chromeActionOff: (() => void) | null = null
+let chromeInsetOff: (() => void) | null = null
 
 // 顶部已迁到宿主统一标题栏：这里只量底部栏，顶部恒为宿主 iframe 之外的区域。
 function measureChrome(): void {
@@ -64,6 +67,8 @@ type HostChrome = {
   hideTitle?: () => void
   showTitle?: () => void
   isTitleVisible?: () => boolean
+  setTitleOverlay?: (enabled: boolean) => void
+  onInset?: (handler: (top: number) => void) => () => void
   setActions: (actions: { id: string, label: string, icon?: string }[]) => void
   clearActions: () => void
   onAction: (handler: (id: string) => void) => () => void
@@ -111,8 +116,12 @@ watch(
 )
 watch(chromeHidden, syncChromeTitle, { immediate: true })
 
-const LS_TURN = 'brookfile.reader.turnMode'
-const LS_LAYOUT = 'brookfile.reader.layout'
+const LS_TURN = computed(() => `brookfile.reader.${props.format}.turnMode`)
+const LS_LAYOUT = computed(() => `brookfile.reader.${props.format}.layout`)
+
+// 只有翻页模式在隐藏工具栏时需要收回底部预留，让分页区域铺满视口；
+// 滚动模式保持正文留白不变，避免显隐工具栏改变文档高度导致位置跳动。
+const collapseChrome = computed(() => state.value?.turnMode === 'paginated' && props.format !== 'pdf')
 
 // 3 槽自动进度追踪器（initPersistence 中创建）。
 let tracker: ProgressTracker | null = null
@@ -122,8 +131,9 @@ const recentSlots = ref<{ slot: number; coord: string; label: string }[]>([])
 
 onMounted(async () => {
   const eng = createEngine(props.format, {
-    getSource: props.getSource,
+    source: props.source,
     chapters: props.chapters,
+    encoding: props.encoding,
     onPositionChange: (jump) => tracker?.onPositionChange(jump),
     addBookmark: async (contentCoord, label) => {
       const resp = await ebookStore.addBookmark(props.bookId, contentCoord, label)
@@ -133,7 +143,11 @@ onMounted(async () => {
   })
   engine.value = eng
   const chrome = getChromeApi()
-  if (chrome) chromeActionOff = chrome.onAction(onChromeAction)
+  if (chrome) {
+    chromeActionOff = chrome.onAction(onChromeAction)
+    chrome.setTitleOverlay?.(true)
+    chromeInsetOff = chrome.onInset?.((top) => { chromeTop.value = top }) ?? null
+  }
   syncChrome()
   if (viewport.value) await eng.mount(viewport.value)
   applySavedPrefs()
@@ -202,20 +216,28 @@ async function initPersistence(eng: ReaderEngine): Promise<void> {
 function applySavedPrefs(): void {
   const eng = engine.value
   if (!eng) return
-  const turn = localStorage.getItem(LS_TURN)
-  const layout = localStorage.getItem(LS_LAYOUT)
+  const turn = localStorage.getItem(LS_TURN.value)
+  const layout = localStorage.getItem(LS_LAYOUT.value)
   if (turn === 'scroll' || turn === 'paginated') eng.setPageTurnMode(turn)
   if (layout === 'single' || layout === 'double') eng.setPageLayout(layout)
 }
 
+function persistPagePrefs(fallbackTurn?: PageTurnMode, fallbackLayout?: PageLayout): void {
+  const st = engine.value?.state
+  const turn = st?.turnMode ?? fallbackTurn
+  const layout = st?.layout ?? fallbackLayout
+  if (turn) localStorage.setItem(LS_TURN.value, turn)
+  if (layout) localStorage.setItem(LS_LAYOUT.value, layout)
+}
+
 function onTurn(mode: PageTurnMode): void {
   engine.value?.setPageTurnMode(mode)
-  localStorage.setItem(LS_TURN, mode)
+  persistPagePrefs(mode)
 }
 
 function onLayout(layout: PageLayout): void {
   engine.value?.setPageLayout(layout)
-  localStorage.setItem(LS_LAYOUT, layout)
+  persistPagePrefs(undefined, layout)
 }
 
 onUnmounted(() => {
@@ -226,8 +248,12 @@ onUnmounted(() => {
   chromeObserver = null
   chromeActionOff?.()
   chromeActionOff = null
-  getChromeApi()?.showTitle?.()
-  getChromeApi()?.clearActions()
+  chromeInsetOff?.()
+  chromeInsetOff = null
+  const chrome = getChromeApi()
+  chrome?.setTitleOverlay?.(false)
+  chrome?.showTitle?.()
+  chrome?.clearActions()
   window.removeEventListener('resize', onResize)
   document.removeEventListener('keydown', onKeydown)
   document.removeEventListener('selectionchange', onSelChange)
@@ -249,6 +275,22 @@ const PAGINATED_TAP_EDGE = 0.3
 function hitPanel(e: MouseEvent): boolean {
   return e.composedPath().some((node) => node instanceof Element && node.matches(PANEL_SELECTOR))
 }
+let chromeToggleChain: Promise<void> = Promise.resolve()
+function toggleChrome(): void {
+  const st = state.value
+  // 滚动模式和 PDF 翻页模式下顶底栏都是纯覆盖层，视口尺寸与正文留白都不变，直接切显隐。
+  if (st?.turnMode !== 'paginated' || props.format === 'pdf') {
+    chromeHidden.value = !chromeHidden.value
+    return
+  }
+  const apply = async (): Promise<void> => {
+    const anchor = engine.value?.preparePaginatedLayout?.() ?? null
+    chromeHidden.value = !chromeHidden.value
+    await nextTick()
+    await engine.value?.refreshPaginatedLayout?.(anchor)
+  }
+  chromeToggleChain = chromeToggleChain.then(apply).catch(() => {})
+}
 function onBodyTap(e: MouseEvent): void {
   if (captureActive.value || referencing.value) return
   if (hitPanel(e)) return
@@ -269,7 +311,7 @@ function onBodyTap(e: MouseEvent): void {
       }
     }
   }
-  chromeHidden.value = !chromeHidden.value
+  toggleChrome()
 }
 // 对整个文档全屏：全屏根为 <html>，Element Plus 挂载到 body 的浮层（下拉、气泡、消息）
 // 才能落在全屏子树内；若只对 .reader-shell 全屏，这些浮层会被浏览器裁掉。
@@ -511,8 +553,8 @@ function onJump(): void {
     class="reader-shell"
     :class="{ 'is-mobile': isMobile }"
     :style="{
-      '--bf-chrome-top': chromeTop + 'px',
-      '--bf-chrome-bottom': chromeBottom + 'px',
+      '--bf-chrome-top': (chromeHidden && collapseChrome ? 0 : chromeTop) + 'px',
+      '--bf-chrome-bottom': (chromeHidden && collapseChrome ? 0 : chromeBottom) + 'px',
     }"
   >
     <el-popover
@@ -691,7 +733,7 @@ function onJump(): void {
       </div>
     </div>
 
-    <div ref="footerEl" class="reader-footer" :class="{ 'chrome-hidden': chromeHidden }">
+    <div ref="footerEl" class="reader-footer" :class="{ 'chrome-hidden': chromeHidden, 'no-anim': collapseChrome }">
       <el-button text :disabled="!state || !state.canPrev" @click="engine?.goPrev()">
         <el-icon><ArrowLeft /></el-icon>
       </el-button>
@@ -726,7 +768,7 @@ function onJump(): void {
 }
 .settings-anchor {
   position: absolute;
-  top: 8px;
+  top: calc(var(--bf-chrome-top, 49px) + 8px);
   right: 12px;
   width: 1px;
   height: 1px;
@@ -1042,6 +1084,9 @@ function onJump(): void {
   border-top: 1px solid var(--el-border-color-lighter);
   background: var(--el-bg-color);
   transition: opacity 0.18s ease, visibility 0.18s;
+}
+.reader-footer.no-anim {
+  transition: none;
 }
 .jump-input {
   width: 90px;

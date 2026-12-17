@@ -304,6 +304,8 @@ pub fn configure(app: &mut web::ServiceConfig, app_state: web::Data<AppState>) {
         .route("/api/ai/launcher/get", web::post().to(handlers::ai::launcher_get))
         .route("/api/ai/launcher/save", web::post().to(handlers::ai::launcher_save))
         .route("/api/ai/launcher/widgets/list", web::post().to(handlers::ai::launcher_widgets))
+        .route("/api/ai/launcher/settings/get", web::post().to(handlers::ai::launcher_settings_get))
+        .route("/api/ai/launcher/settings/save", web::post().to(handlers::ai::launcher_settings_save))
         .route("/api/ai/launcher/background/get", web::post().to(handlers::ai::launcher_background_get))
         .route("/api/ai/launcher/background/upload", web::post().to(handlers::ai::launcher_background_upload))
         .route("/api/ai/launcher/background/delete", web::post().to(handlers::ai::launcher_background_delete))

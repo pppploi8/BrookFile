@@ -18,6 +18,20 @@ const applyThemeToDom = (newTheme: Theme) => {
   root.classList.toggle('ink', newTheme === 'ink')
   root.dataset.theme = newTheme
   root.style.colorScheme = newTheme === 'dark' ? 'dark' : 'light'
+  updateThemeColor()
+}
+
+const updateThemeColor = () => {
+  if (typeof document === 'undefined' || !document.head) return
+  const primary = getComputedStyle(document.documentElement).getPropertyValue('--el-color-primary').trim()
+  if (!primary) return
+  let meta = document.head.querySelector<HTMLMetaElement>('meta[name="theme-color"]')
+  if (!meta) {
+    meta = document.createElement('meta')
+    meta.name = 'theme-color'
+    document.head.appendChild(meta)
+  }
+  meta.content = primary
 }
 
 if (typeof document !== 'undefined') {

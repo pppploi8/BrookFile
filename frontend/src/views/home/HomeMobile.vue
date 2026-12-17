@@ -5,6 +5,7 @@
         ref="headerEl"
         class="mobile-header"
         :class="{
+          'embedded-runner': isRunnerEmbedded,
           'header-overlay': isRunnerEmbedded && runnerStore.titleOverlay,
           'chrome-hidden': isRunnerEmbedded && runnerStore.titleOverlay && !runnerStore.titleVisible,
         }"
@@ -25,19 +26,39 @@
 
           <div class="mobile-actions">
             <template v-if="isRunnerEmbedded">
-              <div class="mobile-action-btn" :title="t('aiOpen.runnerRefresh')" @click="runnerStore.refresh()">
-                <el-icon :size="20"><Refresh /></el-icon>
-              </div>
               <div
-                v-for="action in runnerStore.actions"
+                v-for="action in visibleRunnerActions"
                 :key="action.id"
                 class="mobile-action-btn"
                 :title="action.label"
-                @click="runnerStore.runAction(action.id)"
+                @click="runRunnerAction(action.id)"
               >
                 <el-icon :size="20" v-if="actionIcon(action.icon)"><component :is="actionIcon(action.icon)" /></el-icon>
                 <el-icon :size="20" v-else><More /></el-icon>
               </div>
+              <el-dropdown
+                v-if="overflowRunnerActions.length"
+                trigger="click"
+                placement="bottom-end"
+                @command="runRunnerAction"
+              >
+                <div class="mobile-action-btn" :title="t('home.more')">
+                  <el-icon :size="20"><MoreFilled /></el-icon>
+                </div>
+                <template #dropdown>
+                  <el-dropdown-menu class="runner-action-menu">
+                    <el-dropdown-item
+                      v-for="action in overflowRunnerActions"
+                      :key="action.id"
+                      :command="action.id"
+                    >
+                      <el-icon v-if="actionIcon(action.icon)"><component :is="actionIcon(action.icon)" /></el-icon>
+                      <el-icon v-else><More /></el-icon>
+                      <span>{{ action.label }}</span>
+                    </el-dropdown-item>
+                  </el-dropdown-menu>
+                </template>
+              </el-dropdown>
             </template>
             <NotificationBell />
             <el-dropdown trigger="click" @command="handleThemeCommand">
@@ -155,9 +176,9 @@ import {
   User,
   UserFilled,
   More,
+  MoreFilled,
   MagicStick,
   Grid,
-  Refresh,
   HomeFilled,
   Setting,
 } from '@element-plus/icons-vue'
@@ -165,7 +186,7 @@ import { logout, fetchAvatar } from '@/api'
 import { useUserStore } from '@/stores/user'
 import { useThemeStore } from '@/stores/theme'
 import type { Theme } from '@/stores/theme'
-import { useAppRunnerStore } from '@/stores/appRunner'
+import { useAppRunnerStore, type RunnerAction } from '@/stores/appRunner'
 import { useAppTabsStore } from '@/stores/appTabs'
 import NotificationBell from '@/components/ai/NotificationBell.vue'
 import AiAppRunner from '@/views/ai/AiAppRunner.vue'
@@ -218,7 +239,56 @@ router.afterEach(() => {
 
 const avatarUrl = ref<string | undefined>(undefined)
 const headerEl = ref<HTMLElement>()
+const headerWidth = ref(window.innerWidth)
 let headerObserver: ResizeObserver | null = null
+const isRunnerEmbedded = computed(() => (route.name === 'AppWorkspace' && tabsStore.activeTab?.kind === 'app') || route.name === 'AiDevPreview' || route.name === 'AppOpen')
+
+const RUNNER_REFRESH_ID = '__runner_refresh__'
+const EMBED_HEADER_PADDING_X = 20
+const EMBED_HEADER_GAP = 16
+const EMBED_LEFT_WIDTH = 74
+const EMBED_ACTION_SIZE = 34
+const EMBED_ACTION_GAP = 6
+const EMBED_UTILITY_WIDTH = 68
+
+const runnerHeaderActions = computed<RunnerAction[]>(() => {
+  if (!isRunnerEmbedded.value) return []
+  return [
+    { id: RUNNER_REFRESH_ID, label: t('aiOpen.runnerRefresh'), icon: 'refresh' },
+    ...runnerStore.actions,
+  ]
+})
+
+function actionsRowWidth(count: number, hasMore: boolean): number {
+  const actionButtons = count + (hasMore ? 1 : 0)
+  const children = actionButtons + 2
+  return actionButtons * EMBED_ACTION_SIZE + EMBED_UTILITY_WIDTH + (children - 1) * EMBED_ACTION_GAP
+}
+
+const reservedTitleWidth = computed(() => Math.min(64, Math.max(36, headerWidth.value * 0.14)))
+const actionsBudget = computed(() => Math.max(
+  0,
+  headerWidth.value - EMBED_HEADER_PADDING_X - EMBED_HEADER_GAP - EMBED_LEFT_WIDTH - reservedTitleWidth.value,
+))
+
+const visibleRunnerActions = computed<RunnerAction[]>(() => {
+  const list = runnerHeaderActions.value
+  if (!list.length) return []
+  if (actionsRowWidth(list.length, false) <= actionsBudget.value) return list
+  for (let count = list.length - 1; count >= 0; count--) {
+    if (actionsRowWidth(count, true) <= actionsBudget.value) return list.slice(0, count)
+  }
+  return []
+})
+
+const overflowRunnerActions = computed<RunnerAction[]>(() =>
+  runnerHeaderActions.value.slice(visibleRunnerActions.value.length),
+)
+
+function runRunnerAction(id: string): void {
+  if (id === RUNNER_REFRESH_ID) runnerStore.refresh()
+  else runnerStore.runAction(id)
+}
 
 watch(() => userStore.avatarBlob, (newBlob) => {
   if (avatarUrl.value) {
@@ -241,9 +311,8 @@ onUnmounted(() => {
   beforeGuard()
 })
 
-const isRunnerEmbedded = computed(() => (route.name === 'AppWorkspace' && tabsStore.activeTab?.kind === 'app') || route.name === 'AiDevPreview' || route.name === 'AppOpen')
-
 function syncHeaderInset(): void {
+  headerWidth.value = headerEl.value?.clientWidth || window.innerWidth
   if (isRunnerEmbedded.value && runnerStore.titleOverlay && headerEl.value) {
     runnerStore.setTitleInset(headerEl.value.offsetHeight)
   } else {
@@ -540,6 +609,30 @@ onMounted(() => {
   min-height: 56px;
 }
 
+.mobile-header.embedded-runner {
+  --bell-btn-size: 34px;
+  --bell-btn-radius: 9px;
+}
+.mobile-header.embedded-runner .mobile-header-content {
+  gap: 8px;
+  padding: 10px;
+}
+.mobile-header.embedded-runner .mobile-left {
+  gap: 8px;
+}
+.mobile-header.embedded-runner .mobile-actions {
+  gap: 6px;
+}
+.mobile-header.embedded-runner .mobile-action-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+}
+.mobile-header.embedded-runner .mobile-title {
+  padding: 0 4px;
+  font-size: 16px;
+}
+
 .mobile-left {
   display: flex;
   align-items: center;
@@ -562,6 +655,7 @@ onMounted(() => {
   margin: 0;
   text-align: center;
   flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -715,5 +809,11 @@ onMounted(() => {
 
 .theme-dropdown .el-dropdown-menu__item.active {
   font-weight: 700;
+}
+
+.runner-action-menu .el-dropdown-menu__item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 </style>

@@ -1149,6 +1149,8 @@ export default
     aiRefHint: '在阅读区选中要发送的文本，然后点击发送引用',
     aiRefSend: '发送引用',
     aiCaptureHint: '拖拽框选书籍内容区域',
+    chromeHintTouch: '双指轻点阅读区，切换顶底栏',
+    chromeHintDesktop: '单击阅读区中间或按 H，切换顶底栏',
     notes: '笔记',
     notesTitle: '阅读笔记',
     notesCreate: '新建笔记',

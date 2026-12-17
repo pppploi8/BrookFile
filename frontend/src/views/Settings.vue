@@ -338,4 +338,23 @@ async function handleSave() {
   font-size: 12px;
   color: var(--el-text-color-secondary);
 }
+
+@media (max-width: 640px) {
+  .profile-container {
+    padding: 10px;
+  }
+
+  .profile-card {
+    padding: 12px 10px;
+    border-radius: 12px;
+  }
+
+  .profile-card :deep(.el-tabs__content) {
+    padding-top: 12px;
+  }
+
+  .tab-content {
+    padding: 0;
+  }
+}
 </style>

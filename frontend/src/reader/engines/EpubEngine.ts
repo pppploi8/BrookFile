@@ -43,6 +43,12 @@ const FONT_SIZES = [14, 16, 18, 20, 22, 24, 28, 32]
 
 const THEME_NAME = 'brookfile'
 
+// 阅读区双指轻点：两指同时落下、位移与缩放不超阈值且快速抬起才判定为显隐工具栏。
+const TWO_FINGER_TAP_MS = 400
+const TWO_FINGER_LIFT_SETTLE_MS = 90
+const TWO_FINGER_MOVE_TOLERANCE = 12
+const TOUCH_TAP_GUARD_MS = 700
+
 // EPUB 渲染引擎：基于 epubjs。
 // 支持三种可用模式：single+scroll、single+paginated、double+paginated；
 // double+scroll 不被 epubjs 支持，切到滚动时自动降级为单页。
@@ -90,6 +96,18 @@ export class EpubEngine implements ReaderEngine {
   private destroyed = false
   // 尺寸变化恢复位置时给锚点块加的临时分栏断点，避免重排后落到上一页
   private anchorBreakEls: HTMLElement[] = []
+
+  // EPUB 内容渲染在 iframe 内，事件不会冒泡到外壳，在这里识别双指轻点后回调。
+  private lastTouchAt = 0
+  private twoFingerTap: {
+    startedAt: number
+    points: Map<number, { x: number; y: number }>
+    distance: number
+    valid: boolean
+  } | null = null
+  private twoFingerFinishTimer: number | null = null
+  private suppressNextTap = false
+  private suppressTapResetTimer: number | null = null
 
   // 阅读设置（构造时从 localStorage 载入）。
   private fontFamily = FONT_FAMILIES[0]!
@@ -349,9 +367,34 @@ export class EpubEngine implements ReaderEngine {
     const rendition = this.book.renderTo(this.stageEl, this.renditionOptions())
     this.rendition = rendition
     this.applyThemes()
+    this.bindRenditionEvents(rendition)
+    return rendition
+  }
+
+  private bindRenditionEvents(rendition: Rendition): void {
     rendition.on('relocated', this.onRelocated)
     rendition.on('click', this.onRenditionTap)
-    return rendition
+    rendition.on('touchstart', this.onRenditionTouchStart)
+    rendition.on('touchmove', this.onRenditionTouchMove)
+    rendition.on('touchend', this.onRenditionTouchEnd)
+    rendition.on('touchcancel', this.onRenditionTouchCancel)
+    rendition.on('keydown', this.onRenditionKeydown)
+  }
+
+  private unbindRenditionEvents(rendition: Rendition): void {
+    rendition.off('relocated', this.onRelocated)
+    rendition.off('click', this.onRenditionTap)
+    rendition.off('touchstart', this.onRenditionTouchStart)
+    rendition.off('touchmove', this.onRenditionTouchMove)
+    rendition.off('touchend', this.onRenditionTouchEnd)
+    rendition.off('touchcancel', this.onRenditionTouchCancel)
+    rendition.off('keydown', this.onRenditionKeydown)
+    this.cancelRenditionTouch()
+    if (this.suppressTapResetTimer !== null) {
+      window.clearTimeout(this.suppressTapResetTimer)
+      this.suppressTapResetTimer = null
+    }
+    this.suppressNextTap = false
   }
 
   private scheduleRecreate(): void {
@@ -364,8 +407,7 @@ export class EpubEngine implements ReaderEngine {
     this.clearLayoutAnchor()
     try {
       if (this.rendition) {
-        this.rendition.off('relocated', this.onRelocated)
-        this.rendition.off('click', this.onRenditionTap)
+        this.unbindRenditionEvents(this.rendition)
         this.rendition.destroy()
         this.rendition = null
       }
@@ -870,10 +912,129 @@ export class EpubEngine implements ReaderEngine {
     this.applyLocation(location)
   }
 
-  // 正文渲染在 epubjs 的 iframe 内，点击不会冒泡到外壳的 viewport。
-  // 把 iframe 内的坐标换算到外层容器后转发，ReaderShell 才能按左右区域翻页；
-  // 链接、表单控件和正在选词时不转发，避免翻页打断正文交互。
+  private suppressNextRenditionTap(): void {
+    this.suppressNextTap = true
+    if (this.suppressTapResetTimer !== null) window.clearTimeout(this.suppressTapResetTimer)
+    this.suppressTapResetTimer = window.setTimeout(() => {
+      this.suppressNextTap = false
+      this.suppressTapResetTimer = null
+    }, 600)
+  }
+
+  private cancelRenditionTouch(): void {
+    if (this.twoFingerFinishTimer !== null) {
+      window.clearTimeout(this.twoFingerFinishTimer)
+      this.twoFingerFinishTimer = null
+    }
+    this.twoFingerTap = null
+  }
+
+  private finishRenditionTwoFingerTap(): void {
+    const tap = this.twoFingerTap
+    this.cancelRenditionTouch()
+    if (!tap || !tap.valid || Date.now() - tap.startedAt > TWO_FINGER_TAP_MS) return
+    this.suppressNextRenditionTap()
+    this.opts.onToggleChrome?.()
+  }
+
+  private touchDistance(a: Touch, b: Touch): number {
+    return Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY)
+  }
+
+  private onRenditionTouchStart = (event: TouchEvent): void => {
+    this.lastTouchAt = Date.now()
+    if (this.twoFingerTap) {
+      this.cancelRenditionTouch()
+      return
+    }
+    if (event.touches.length !== 2) return
+    if (this.destroyed || !this.opts.onToggleChrome) return
+    const target = event.target as Element | null
+    if (target?.closest?.('a, button, input, textarea, select')) return
+    const doc = (event.target as Node | null)?.ownerDocument ?? null
+    if (doc?.getSelection()?.toString().trim()) return
+    const a = event.touches[0]!
+    const b = event.touches[1]!
+    this.twoFingerTap = {
+      startedAt: Date.now(),
+      points: new Map<number, { x: number; y: number }>([
+        [a.identifier, { x: a.clientX, y: a.clientY }],
+        [b.identifier, { x: b.clientX, y: b.clientY }],
+      ]),
+      distance: this.touchDistance(a, b),
+      valid: true,
+    }
+  }
+
+  private onRenditionTouchMove = (event: TouchEvent): void => {
+    const tap = this.twoFingerTap
+    if (!tap || !tap.valid) return
+    if (event.touches.length > 2) {
+      tap.valid = false
+      return
+    }
+    for (const touch of Array.from(event.touches)) {
+      const start = tap.points.get(touch.identifier)
+      if (!start || Math.hypot(touch.clientX - start.x, touch.clientY - start.y) > TWO_FINGER_MOVE_TOLERANCE) {
+        tap.valid = false
+        return
+      }
+    }
+    if (
+      event.touches.length === 2 &&
+      Math.abs(this.touchDistance(event.touches[0]!, event.touches[1]!) - tap.distance) > TWO_FINGER_MOVE_TOLERANCE
+    ) {
+      tap.valid = false
+    }
+  }
+
+  private onRenditionTouchEnd = (event: TouchEvent): void => {
+    this.lastTouchAt = Date.now()
+    const tap = this.twoFingerTap
+    if (!tap) return
+    if (event.touches.length === 0) {
+      this.finishRenditionTwoFingerTap()
+      return
+    }
+    if (!tap.valid || this.twoFingerFinishTimer !== null) return
+    if (Date.now() - tap.startedAt <= TWO_FINGER_TAP_MS) {
+      this.twoFingerFinishTimer = window.setTimeout(() => {
+        this.twoFingerFinishTimer = null
+        this.finishRenditionTwoFingerTap()
+      }, TWO_FINGER_LIFT_SETTLE_MS)
+    }
+  }
+
+  private onRenditionTouchCancel = (): void => {
+    this.cancelRenditionTouch()
+  }
+
+  private onRenditionKeydown = (event: KeyboardEvent): void => {
+    if (
+      (event.key !== 'h' && event.key !== 'H') ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.altKey ||
+      event.isComposing
+    ) {
+      return
+    }
+    const target = event.target as HTMLElement | null
+    if (target?.isContentEditable) return
+    if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return
+    event.preventDefault()
+    this.opts.onToggleChrome?.()
+  }
+
   private onRenditionTap = (event?: MouseEvent): void => {
+    if (this.suppressNextTap) {
+      this.suppressNextTap = false
+      if (this.suppressTapResetTimer !== null) {
+        window.clearTimeout(this.suppressTapResetTimer)
+        this.suppressTapResetTimer = null
+      }
+      return
+    }
     const target = event?.target as (Node & { closest?: (selector: string) => Element | null }) | null
     if (target?.closest?.('a, button, input, textarea, select')) return
     if (target?.ownerDocument?.getSelection()?.toString().trim()) return
@@ -886,7 +1047,12 @@ export class EpubEngine implements ReaderEngine {
     const hasCoords = typeof event?.clientX === 'number' && typeof event?.clientY === 'number'
     const clientX = frameRect && hasCoords ? frameRect.left + event!.clientX : rect.left + rect.width / 2
     const clientY = frameRect && hasCoords ? frameRect.top + event!.clientY : rect.top + rect.height / 2
-    this.container?.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX, clientY }))
+    const sourceCap = (event as (MouseEvent & { sourceCapabilities?: { firesTouchEvents?: boolean } }) | undefined)
+      ?.sourceCapabilities
+    const fromTouch = sourceCap?.firesTouchEvents === true || Date.now() - this.lastTouchAt < TOUCH_TAP_GUARD_MS
+    const click = new MouseEvent('click', { bubbles: true, clientX, clientY })
+    Object.defineProperty(click, '__bfInputType', { value: fromTouch ? 'touch' : 'mouse' })
+    this.container?.dispatchEvent(click)
   }
 
   private applyLocation(location: Location): void {
@@ -1000,8 +1166,7 @@ export class EpubEngine implements ReaderEngine {
     this.destroyed = true
     this.clearLayoutAnchor()
     if (this.rendition) {
-      this.rendition.off('relocated', this.onRelocated)
-      this.rendition.off('click', this.onRenditionTap)
+      this.unbindRenditionEvents(this.rendition)
       this.rendition.destroy()
       this.rendition = null
     }

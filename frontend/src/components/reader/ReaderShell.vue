@@ -33,8 +33,16 @@ const notesOpen = ref(false)
 const settingsOpen = ref(false)
 const isMobile = ref(false)
 const jumpInput = ref('')
-// 点击阅读区空白处隐藏/恢复顶部标题栏与底部进度栏（任何模式下都生效）
+// 触屏双指轻点阅读区（桌面端单击中间 / 按 H）隐藏/恢复顶部标题栏与底部进度栏（任何模式下都生效）
 const chromeHidden = ref(false)
+const chromeHintVisible = ref(false)
+const isCoarsePointer = ref(false)
+const chromeHintText = computed(() =>
+  isCoarsePointer.value ? t('reader.chromeHintTouch') : t('reader.chromeHintDesktop'),
+)
+const CHROME_HINT_KEY = 'brookfile.reader.chromeHint.v1'
+const CHROME_HINT_MS = 4200
+let chromeHintTimer: number | null = null
 
 // 顶部/底部栏是覆盖在阅读区之上的浮层：阅读区（.reader-viewport）恒满屏，
 // 缩进的只是正文自身（首尾各留一段与栏等高的空白，随内容一起滚动）。
@@ -115,6 +123,13 @@ watch(
   { immediate: true },
 )
 watch(chromeHidden, syncChromeTitle, { immediate: true })
+watch(
+  () => state.value?.ready,
+  (ready) => {
+    if (ready) maybeShowChromeHint()
+  },
+  { immediate: true },
+)
 
 const LS_TURN = computed(() => `brookfile.reader.${props.format}.turnMode`)
 const LS_LAYOUT = computed(() => `brookfile.reader.${props.format}.layout`)
@@ -135,6 +150,7 @@ onMounted(async () => {
     chapters: props.chapters,
     encoding: props.encoding,
     onPositionChange: (jump) => tracker?.onPositionChange(jump),
+    onToggleChrome: onEngineToggleChrome,
     addBookmark: async (contentCoord, label) => {
       const resp = await ebookStore.addBookmark(props.bookId, contentCoord, label)
       return resp.id
@@ -244,6 +260,12 @@ onUnmounted(() => {
   tracker?.dispose()
   tracker = null
   engine.value?.destroy()
+  cancelBodyTwoFingerTap()
+  if (suppressBodyClickResetTimer !== null) {
+    window.clearTimeout(suppressBodyClickResetTimer)
+    suppressBodyClickResetTimer = null
+  }
+  dismissChromeHint()
   chromeObserver?.disconnect()
   chromeObserver = null
   chromeActionOff?.()
@@ -259,8 +281,8 @@ onUnmounted(() => {
   document.removeEventListener('selectionchange', onSelChange)
 })
 
-// 点击阅读区：翻页模式下左/右区域翻页，中间区域切换工具栏显隐；
-// 其他模式仍按原行为，点空白处切换工具栏显隐。
+// 翻页模式下左/右区域短按翻页；桌面端单击中间、触屏双指轻点切换工具栏显隐，
+// 不再占用长按，避免与 EPUB/PDF 的原生长按选词冲突。滚动模式与 PDF 也只响应桌面端中间单击。
 // 正在框选截图/选择引用文本、点到侧边面板或引用提示条、以及存在文本选中时不触发。
 // 侧边面板与顶底栏同收同放：面板自身也吃 chrome-hidden，状态不动（组件保持挂载），
 // 栏恢复时面板自动回来。窄屏下面板铺满整屏、阅读区不可达，所以这段只会在「没开面板」时被点到。
@@ -270,13 +292,41 @@ onUnmounted(() => {
 // 事件冒泡到这里时 target 已脱离文档树——closest 上溯不到面板，会被误判成「点了空白」。
 // composedPath 在派发时就已固定，不受之后 DOM 变更影响。
 const PANEL_SELECTOR = '.reader-toc, .reader-bookmarks, .reader-notes, .reference-bar'
-// 翻页模式下左右翻页区各占 30%，中间 40% 留给工具栏显隐。
+// 翻页模式下左右翻页区各占 30%，中间 40% 留给显隐工具栏。
 const PAGINATED_TAP_EDGE = 0.3
-function hitPanel(e: MouseEvent): boolean {
+const TWO_FINGER_TAP_MS = 400
+const TWO_FINGER_LIFT_SETTLE_MS = 90
+const TWO_FINGER_MOVE_TOLERANCE = 12
+const TOUCH_TAP_GUARD_MS = 700
+function hitPanel(e: Event): boolean {
   return e.composedPath().some((node) => node instanceof Element && node.matches(PANEL_SELECTOR))
+}
+function dismissChromeHint(): void {
+  if (chromeHintTimer !== null) {
+    window.clearTimeout(chromeHintTimer)
+    chromeHintTimer = null
+  }
+  chromeHintVisible.value = false
+}
+function maybeShowChromeHint(): void {
+  if (chromeHintVisible.value || chromeHintTimer !== null) return
+  try {
+    if (localStorage.getItem(CHROME_HINT_KEY) === '1') return
+    localStorage.setItem(CHROME_HINT_KEY, '1')
+  } catch {
+    // 隐私模式等 localStorage 不可用时仍展示一次，不阻塞阅读
+  }
+  isCoarsePointer.value =
+    typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches
+  chromeHintVisible.value = true
+  chromeHintTimer = window.setTimeout(() => {
+    chromeHintVisible.value = false
+    chromeHintTimer = null
+  }, CHROME_HINT_MS)
 }
 let chromeToggleChain: Promise<void> = Promise.resolve()
 function toggleChrome(): void {
+  dismissChromeHint()
   const st = state.value
   // 滚动模式和 PDF 翻页模式下顶底栏都是纯覆盖层，视口尺寸与正文留白都不变，直接切显隐。
   if (st?.turnMode !== 'paginated' || props.format === 'pdf') {
@@ -291,27 +341,168 @@ function toggleChrome(): void {
   }
   chromeToggleChain = chromeToggleChain.then(apply).catch(() => {})
 }
+function inMiddleZone(clientX: number, clientY: number, el: HTMLElement | undefined): boolean {
+  if (!el) return false
+  const rect = el.getBoundingClientRect()
+  if (rect.width <= 0 || rect.height <= 0) return false
+  if (clientY < rect.top || clientY > rect.bottom) return false
+  const x = clientX - rect.left
+  return x >= rect.width * PAGINATED_TAP_EDGE && x <= rect.width * (1 - PAGINATED_TAP_EDGE)
+}
+let lastPointerType = ''
+let lastTouchAt = 0
+let suppressNextBodyClick = false
+let suppressBodyClickResetTimer: number | null = null
+function suppressNextBodyClickOnce(): void {
+  suppressNextBodyClick = true
+  if (suppressBodyClickResetTimer !== null) window.clearTimeout(suppressBodyClickResetTimer)
+  suppressBodyClickResetTimer = window.setTimeout(() => {
+    suppressNextBodyClick = false
+    suppressBodyClickResetTimer = null
+  }, 600)
+}
+function isTouchTap(e: MouseEvent): boolean {
+  const tagged = (e as MouseEvent & { __bfInputType?: string }).__bfInputType
+  if (tagged) return tagged === 'touch'
+  return lastPointerType === 'touch' || Date.now() - lastTouchAt < TOUCH_TAP_GUARD_MS
+}
+function triggerChromeToggle(): void {
+  if (typeof navigator !== 'undefined' && navigator.vibrate) navigator.vibrate(10)
+  toggleChrome()
+}
+function onEngineToggleChrome(): void {
+  if (captureActive.value || referencing.value) return
+  triggerChromeToggle()
+}
+type BodyTwoFingerTap = {
+  startedAt: number
+  points: Map<number, { x: number; y: number }>
+  distance: number
+  valid: boolean
+}
+let bodyTwoFingerTap: BodyTwoFingerTap | null = null
+let bodyTwoFingerFinishTimer: number | null = null
+function touchDistance(a: Touch, b: Touch): number {
+  return Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY)
+}
+function cancelBodyTwoFingerTap(): void {
+  if (bodyTwoFingerFinishTimer !== null) {
+    window.clearTimeout(bodyTwoFingerFinishTimer)
+    bodyTwoFingerFinishTimer = null
+  }
+  bodyTwoFingerTap = null
+}
+function finishBodyTwoFingerTap(): void {
+  const tap = bodyTwoFingerTap
+  cancelBodyTwoFingerTap()
+  if (!tap || !tap.valid || Date.now() - tap.startedAt > TWO_FINGER_TAP_MS) return
+  if (captureActive.value || referencing.value || selectionText()) return
+  suppressNextBodyClickOnce()
+  triggerChromeToggle()
+}
+function onBodyPointerDown(e: PointerEvent): void {
+  lastPointerType = e.pointerType
+  if (e.pointerType === 'touch') lastTouchAt = Date.now()
+}
+function onBodyTouchStart(e: TouchEvent): void {
+  lastTouchAt = Date.now()
+  if (bodyTwoFingerTap) {
+    cancelBodyTwoFingerTap()
+    return
+  }
+  if (e.touches.length === 2) {
+    if (captureActive.value || referencing.value) return
+    if (hitPanel(e)) return
+    if (selectionText()) return
+    const target = e.target as Element | null
+    if (target?.closest?.('a, button, input, textarea, select, .el-input, .el-select, .el-button')) {
+      return
+    }
+    const a = e.touches[0]!
+    const b = e.touches[1]!
+    bodyTwoFingerTap = {
+      startedAt: Date.now(),
+      points: new Map<number, { x: number; y: number }>([
+        [a.identifier, { x: a.clientX, y: a.clientY }],
+        [b.identifier, { x: b.clientX, y: b.clientY }],
+      ]),
+      distance: touchDistance(a, b),
+      valid: true,
+    }
+  }
+}
+function onBodyTouchMove(e: TouchEvent): void {
+  const tap = bodyTwoFingerTap
+  if (!tap || !tap.valid) return
+  if (e.touches.length > 2) {
+    tap.valid = false
+    return
+  }
+  for (const touch of Array.from(e.touches)) {
+    const start = tap.points.get(touch.identifier)
+    if (!start || Math.hypot(touch.clientX - start.x, touch.clientY - start.y) > TWO_FINGER_MOVE_TOLERANCE) {
+      tap.valid = false
+      return
+    }
+  }
+  if (
+    e.touches.length === 2 &&
+    Math.abs(touchDistance(e.touches[0]!, e.touches[1]!) - tap.distance) > TWO_FINGER_MOVE_TOLERANCE
+  ) {
+    tap.valid = false
+  }
+}
+function onBodyTouchEnd(e: TouchEvent): void {
+  lastTouchAt = Date.now()
+  const tap = bodyTwoFingerTap
+  if (!tap) return
+  if (e.touches.length === 0) {
+    finishBodyTwoFingerTap()
+    return
+  }
+  if (!tap.valid || bodyTwoFingerFinishTimer !== null) return
+  // 两指抬起会有先后两个 touchend；若第二指迟迟没有抬起事件，短暂等待后按已抬起处理。
+  if (Date.now() - tap.startedAt <= TWO_FINGER_TAP_MS) {
+    bodyTwoFingerFinishTimer = window.setTimeout(() => {
+      bodyTwoFingerFinishTimer = null
+      finishBodyTwoFingerTap()
+    }, TWO_FINGER_LIFT_SETTLE_MS)
+  }
+}
+function onBodyTouchCancel(): void {
+  cancelBodyTwoFingerTap()
+}
 function onBodyTap(e: MouseEvent): void {
+  if (suppressNextBodyClick) {
+    suppressNextBodyClick = false
+    if (suppressBodyClickResetTimer !== null) {
+      window.clearTimeout(suppressBodyClickResetTimer)
+      suppressBodyClickResetTimer = null
+    }
+    return
+  }
   if (captureActive.value || referencing.value) return
   if (hitPanel(e)) return
   if (selectionText()) return
-  if (state.value?.turnMode === 'paginated') {
-    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
-    if (rect.width > 0) {
-      const x = e.clientX - rect.left
-      if (x >= 0 && x <= rect.width) {
-        if (x < rect.width * PAGINATED_TAP_EDGE) {
-          if (state.value.canPrev) engine.value?.goPrev()
-          return
-        }
-        if (x > rect.width * (1 - PAGINATED_TAP_EDGE)) {
-          if (state.value.canNext) engine.value?.goNext()
-          return
-        }
-      }
+  const st = state.value
+  if (!st) return
+  const body = e.currentTarget as HTMLElement
+  const rect = body.getBoundingClientRect()
+  if (rect.width <= 0) return
+  const x = e.clientX - rect.left
+  if (x < 0 || x > rect.width) return
+  const touchTap = isTouchTap(e)
+  if (st.turnMode === 'paginated' && props.format !== 'pdf') {
+    if (x < rect.width * PAGINATED_TAP_EDGE) {
+      if (st.canPrev) engine.value?.goPrev()
+      return
+    }
+    if (x > rect.width * (1 - PAGINATED_TAP_EDGE)) {
+      if (st.canNext) engine.value?.goNext()
+      return
     }
   }
-  toggleChrome()
+  if (!touchTap && inMiddleZone(e.clientX, e.clientY, body)) toggleChrome()
 }
 // 对整个文档全屏：全屏根为 <html>，Element Plus 挂载到 body 的浮层（下拉、气泡、消息）
 // 才能落在全屏子树内；若只对 .reader-shell 全屏，这些浮层会被浏览器裁掉。
@@ -525,6 +716,15 @@ function onKeydown(e: KeyboardEvent): void {
   if (e.key === 'Escape') {
     if (captureActive.value) cancelCapture()
     else if (referencing.value) cancelReference()
+    return
+  }
+  if ((e.key === 'h' || e.key === 'H') && !e.ctrlKey && !e.metaKey && !e.altKey && !e.isComposing) {
+    const target = e.target as HTMLElement | null
+    if (target?.isContentEditable) return
+    if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return
+    if (captureActive.value || referencing.value) return
+    e.preventDefault()
+    triggerChromeToggle()
   }
 }
 function onBookmarkClick(item: ReaderBookmark): void {
@@ -615,7 +815,15 @@ function onJump(): void {
         </div>
       </el-popover>
 
-    <div class="reader-body" @click="onBodyTap">
+    <div
+      class="reader-body"
+      @pointerdown="onBodyPointerDown"
+      @touchstart.passive="onBodyTouchStart"
+      @touchmove.passive="onBodyTouchMove"
+      @touchend.passive="onBodyTouchEnd"
+      @touchcancel.passive="onBodyTouchCancel"
+      @click="onBodyTap"
+    >
       <div v-if="showToc && tocOpen" class="reader-toc" :class="{ 'chrome-hidden': chromeHidden }">
         <div
           v-for="item in state?.toc ?? []"
@@ -754,6 +962,10 @@ function onJump(): void {
         :show-text="false"
       />
     </div>
+
+    <transition name="reader-hint">
+      <div v-if="chromeHintVisible" class="reader-chrome-hint">{{ chromeHintText }}</div>
+    </transition>
   </div>
 </template>
 
@@ -1087,6 +1299,31 @@ function onJump(): void {
 }
 .reader-footer.no-anim {
   transition: none;
+}
+.reader-chrome-hint {
+  position: absolute;
+  left: 50%;
+  bottom: calc(var(--bf-chrome-bottom, 45px) + 14px);
+  transform: translateX(-50%);
+  z-index: 25;
+  max-width: calc(100% - 32px);
+  padding: 7px 14px;
+  border-radius: 999px;
+  background: rgba(17, 24, 39, 0.82);
+  color: #fff;
+  font-size: 12px;
+  line-height: 1.4;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+  transition: opacity 0.25s ease, transform 0.25s ease;
+}
+.reader-hint-enter-from,
+.reader-hint-leave-to {
+  opacity: 0;
+  transform: translate(-50%, 6px);
 }
 .jump-input {
   width: 90px;

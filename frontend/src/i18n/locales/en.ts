@@ -1149,6 +1149,8 @@ export default
     aiRefHint: 'Select the text to send in the reading area, then send the quote',
     aiRefSend: 'Send quote',
     aiCaptureHint: 'Drag to select a region',
+    chromeHintTouch: 'Two-finger tap the page to toggle bars',
+    chromeHintDesktop: 'Click the page center or press H to toggle bars',
     notes: 'Notes',
     notesTitle: 'Reading notes',
     notesCreate: 'New note',

@@ -187,7 +187,7 @@
       </template>
     </el-dialog>
 
-    <el-dialog v-model="restoreVisible" :title="t('aiOpen.restoreTitle')" width="520px" append-to-body>
+    <el-dialog v-model="restoreVisible" :title="t('aiOpen.restoreTitle')" width="min(520px, calc(100vw - 32px))" class="restore-dialog" append-to-body>
       <el-form label-position="top">
         <el-form-item :label="t('aiOpen.restoreFile')">
           <FileSelect v-model="restoreFile" :placeholder="t('aiOpen.restoreFilePlaceholder')" />
@@ -917,7 +917,40 @@ async function importApps(event: Event): Promise<void> {
   color: var(--el-text-color-secondary);
   padding: 8px 0;
 }
+:global(.restore-dialog) {
+  max-width: calc(100vw - 32px);
+}
 @media (max-width: 768px) {
+  .restore-label {
+    margin-top: 8px;
+  }
+  .restore-list {
+    max-height: min(34vh, 220px);
+  }
+  .restore-list :deep(.el-checkbox) {
+    height: auto;
+    align-items: flex-start;
+    padding: 4px 0;
+    white-space: normal;
+  }
+  .restore-list :deep(.el-checkbox__input) {
+    margin-top: 3px;
+  }
+  .restore-list :deep(.el-checkbox__label) {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 2px 8px;
+    white-space: normal;
+    word-break: break-word;
+    line-height: 1.5;
+  }
+  .restore-name {
+    overflow-wrap: anywhere;
+  }
+  .restore-meta {
+    margin-left: 0;
+  }
   .admin-page {
     padding: 12px;
     gap: 12px;

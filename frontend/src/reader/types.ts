@@ -94,6 +94,8 @@ export interface EngineOptions {
   onPositionChange?: (jump: boolean) => void
   addBookmark?: (contentCoord: string, label: string) => Promise<string>
   removeBookmark?: (id: string) => Promise<void>
+  // 切换顶底栏显隐（EPUB 内容在 iframe 内，双指轻点 / H 快捷键由引擎识别后回传）
+  onToggleChrome?: () => void
 }
 
 export interface ReaderEngine {

@@ -35,6 +35,14 @@ app.use(i18n)
 
 app.mount('#app')
 
+if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js').catch((error) => {
+      console.warn('Service worker registration failed', error)
+    })
+  })
+}
+
 if (import.meta.env.DEV) {
   fetch('/vue-agent.js').then(r => r.ok ? r.text() : null).then(code => {
     if (code) {

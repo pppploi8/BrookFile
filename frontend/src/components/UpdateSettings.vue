@@ -543,6 +543,11 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
+  gap: 10px;
+}
+
+.action-row :deep(.el-button + .el-button) {
+  margin-left: 0;
 }
 
 .meta-grid {
@@ -685,8 +690,42 @@ onUnmounted(() => {
 }
 
 @media (max-width: 640px) {
+  .update-wrap {
+    gap: 12px;
+    padding-bottom: 8px;
+  }
+
   .update-section {
-    padding: 14px;
+    padding: 12px;
+    gap: 12px;
+    border-radius: 10px;
+  }
+
+  .action-row {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+
+  .action-row :deep(.el-button) {
+    width: 100%;
+    margin-left: 0;
+  }
+
+  .meta-row {
+    gap: 4px 12px;
+  }
+
+  .progress-box {
+    padding: 10px 12px;
+  }
+
+  .changelog-list {
+    padding-left: 16px;
+  }
+
+  .proxy-actions :deep(.el-button) {
+    width: 100%;
   }
 }
 </style>

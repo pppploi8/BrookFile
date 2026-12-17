@@ -1,9 +1,23 @@
 {
   "schema": 1,
-  "version": "0.2.6",
-  "published_at": "2026-12-17T03:18:38Z",
-  "release_url": "https://github.com/pppploi8/BrookFile/releases/tag/v0.2.6",
+  "version": "0.2.7",
+  "published_at": "2026-12-17T10:35:17Z",
+  "release_url": "https://github.com/pppploi8/BrookFile/releases/tag/v0.2.7",
   "changelog": [
+    {
+      "version": "0.2.7",
+      "date": "2026-12-17",
+      "changes": [
+        "重做电子书应用，移除本地整本缓存，TXT、EPUB、PDF 均改为在线按需加载，并在应用窗口内打开",
+        "电子书 TXT 导入支持自动识别 GBK、UTF-16、UTF-8 等编码并生成章节索引",
+        "PC 首页右键菜单新增「桌面设置」，支持切换单击/双击打开、Windows/Mac 桌面风格，并整合背景图设置"
+      ],
+      "changes_en": [
+        "Rebuilt the Ebooks app: removed full local caching, TXT, EPUB, and PDF books now load on demand online, and the app opens inside the app window",
+        "TXT import in Ebooks now auto-detects GBK, UTF-16, UTF-8, and other encodings and generates a chapter index",
+        "Added Desktop settings to the PC home right-click menu, with single/double-click opening, Windows/Mac desktop styles, and integrated background image settings"
+      ]
+    },
     {
       "version": "0.2.6",
       "date": "2026-12-17",
@@ -42,43 +56,43 @@
   "platforms": {
     "linux-x86-64": {
       "asset": "brookfile_linux_x86-64.tar.gz",
-      "url": "https://github.com/pppploi8/BrookFile/releases/download/v0.2.6/brookfile_linux_x86-64.tar.gz",
+      "url": "https://github.com/pppploi8/BrookFile/releases/download/v0.2.7/brookfile_linux_x86-64.tar.gz",
       "binary": "brookfile_linux_x86-64",
       "updater": "update",
-      "size": 29648799,
-      "sha256": "d7da88272845bcac05fe24648c7bcd9c4f8a75d4492cb8ec0439895e2fcf449e"
+      "size": 29793278,
+      "sha256": "bfbb8ca3410665573345981492c5158c766a1f5c34f8ca706ce5840fba61ea91"
     },
     "linux-aarch64": {
       "asset": "brookfile_linux_aarch64.tar.gz",
-      "url": "https://github.com/pppploi8/BrookFile/releases/download/v0.2.6/brookfile_linux_aarch64.tar.gz",
+      "url": "https://github.com/pppploi8/BrookFile/releases/download/v0.2.7/brookfile_linux_aarch64.tar.gz",
       "binary": "brookfile_linux_aarch64",
       "updater": "update",
-      "size": 28746640,
-      "sha256": "1dbaf42c92adf05654c6e0f4037d7af24e9513ae109b47e9ddc8cd90034bc487"
+      "size": 28900009,
+      "sha256": "ed17fe2b7d0451c3b678a0e6e3bb0fc7c33bea36a841b86e839bf17621e2f89b"
     },
     "linux-armv7-a5": {
       "asset": "brookfile_linux_armv7_a5.tar.gz",
-      "url": "https://github.com/pppploi8/BrookFile/releases/download/v0.2.6/brookfile_linux_armv7_a5.tar.gz",
+      "url": "https://github.com/pppploi8/BrookFile/releases/download/v0.2.7/brookfile_linux_armv7_a5.tar.gz",
       "binary": "brookfile_linux_armv7_a5",
       "updater": "update",
-      "size": 28390738,
-      "sha256": "c2478bb20a9e08ce0dbdbf38eaccece4f73f9a3312a7c3ba65cba6c218f9a6e1"
+      "size": 28499222,
+      "sha256": "fa5feb3afc8fc9f42703040689054c7b9d140d878345350e5551b491a4378a9f"
     },
     "windows-x86-64": {
       "asset": "brookfile_windows_x86-64.zip",
-      "url": "https://github.com/pppploi8/BrookFile/releases/download/v0.2.6/brookfile_windows_x86-64.zip",
+      "url": "https://github.com/pppploi8/BrookFile/releases/download/v0.2.7/brookfile_windows_x86-64.zip",
       "binary": "brookfile_windows_x86-64.exe",
       "updater": "update.exe",
-      "size": 28532215,
-      "sha256": "6a5204b2e4bfcc016f7c895bc938b12a9d583d0edf525645d61814e5c31587c0"
+      "size": 28648362,
+      "sha256": "f5a60607ba3a422271ba318df860de4c27d1b8b5df5e9af1f28a373c0baa2edc"
     },
     "macos-aarch64": {
       "asset": "brookfile_macos_aarch64.tar.gz",
-      "url": "https://github.com/pppploi8/BrookFile/releases/download/v0.2.6/brookfile_macos_aarch64.tar.gz",
+      "url": "https://github.com/pppploi8/BrookFile/releases/download/v0.2.7/brookfile_macos_aarch64.tar.gz",
       "binary": "brookfile_macos_aarch64",
       "updater": "update",
-      "size": 28313795,
-      "sha256": "f5612d0d902db737f8b91c5f517d8f187a2b7dda615178fe6b7e2b21adabef3d"
+      "size": 28444630,
+      "sha256": "a9ab934b3e2496b96fa84ea081c909fc9c00b4d74c5146ba56cfe0100698cde2"
     }
   }
 }

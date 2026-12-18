@@ -392,7 +392,6 @@
 
         <el-form-item :label="t('profile.webdavLanOnly')">
           <el-switch v-model="webdavForm.lan_only" />
-          <span class="form-tip" style="margin-left: 12px; color: var(--el-text-color-secondary); font-size: 12px;">{{ t('profile.webdavLanOnlyTip') }}</span>
         </el-form-item>
 
         <el-form-item v-if="!webdavForm.global_access" :label="t('profile.webdavPath')" prop="dav_path">

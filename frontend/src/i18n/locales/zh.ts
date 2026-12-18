@@ -449,7 +449,6 @@ export default
     webdavAccessScope: '访问范围',
     webdavAllNetwork: '所有网络',
     webdavLanOnly: '仅局域网访问',
-    webdavLanOnlyTip: '开启后只接受 10/8、172.16/12、192.168/16 私网地址；公网 HTTPS 也不能使用此配置的密码。仅内网模式下 HTTP 支持 Basic 认证，适合只支持 Basic 的电视等设备。',
     webdavCorsConfig: '跨域配置',
     webdavCorsTitle: '跨域访问配置',
     webdavCorsTip: '配置允许跨域访问 WebDAV 的域名白名单。仅影响浏览器的跨域请求，实际访问仍需提供正确的 WebDAV 账号密码。域名格式为 http(s)://主机[:端口]，不含路径。',

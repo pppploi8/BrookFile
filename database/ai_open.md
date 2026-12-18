@@ -125,21 +125,16 @@
 | created_at | TIMESTAMP | DEFAULT CURRENT_TIMESTAMP | 创建时间 |
 | updated_at | TIMESTAMP | DEFAULT CURRENT_TIMESTAMP | 更新时间 |
 
-TTL 到期只把 `running` 置 0，不删除包、绑定、日志或用户数据。
+TTL 到期只把 `running` 置 0，不删除包、日志或用户数据。调试目录不在数据库保存，由后端按 `app.json.dirs` 在工作目录全局 `dev-apps/<app_id>/<dir_key>` 自动创建。旧版本遗留的 `app_dev_bindings` 表不再创建或读取。
 
-## 应用调试目录绑定表 (app_dev_bindings)
+## 应用调试数据表 (app_dev_data)
 
 | 字段名 | 数据类型 | 约束 | 描述 |
 | --- | --- | --- | --- |
-| id | TEXT | PRIMARY KEY | 绑定ID |
-| user_id | TEXT | NOT NULL REFERENCES users(id) | 用户 |
-| app_id | TEXT | NOT NULL | 应用ID |
-| dir_key | TEXT | NOT NULL | 清单中的目录键 |
-| path | TEXT | NOT NULL | Agent 通过 `app dev bind` 显式提供的目录路径；必须落在 AI 授权（`all`）目录内，后端不设置默认路径 |
-| created_at | TIMESTAMP | DEFAULT CURRENT_TIMESTAMP | 创建时间 |
-| updated_at | TIMESTAMP | DEFAULT CURRENT_TIMESTAMP | 更新时间 |
+| app_id | TEXT | PRIMARY KEY | 应用ID |
+| last_used_at | TIMESTAMP | NOT NULL DEFAULT CURRENT_TIMESTAMP | 最近一次启用或访问调试的时间；用于 30 天过期判断 |
 
-索引：唯一 `(user_id, app_id, dir_key)`、普通 `(app_id)`。
+调试会话结束、转正或接受/拒绝更新时只删除 `app_dev_sessions`，不清理 `dev-apps/<app_id>`；下次 `--dev` 复用同一目录。`last_used_at` 在创建调试会话、启动/恢复调试、访问 dev 页面或方法、上传调试文件和设置 TTL 时刷新；后台维护任务与启动时检查超过 30 天未启用的记录，强制清理对应调试目录和记录；`app dev clean`、`app dev destroy` 或管理员删除应用时立即删除记录并清理目录。表在每次启动时 `CREATE TABLE IF NOT EXISTS`，已有数据库无需提升 schema 版本。
 
 ## 用户应用偏好表 (app_user_prefs)
 

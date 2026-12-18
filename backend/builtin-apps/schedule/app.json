@@ -1,7 +1,7 @@
 {
   "api": 1,
   "name": "日程",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "description": "日历、日程安排、重复事件与提醒通知",
   "icon": "assets/schedule.svg",
   "form": "static",
@@ -37,7 +37,7 @@
     { "name": "eventSetCompleted", "description": "标记或取消某次日程实例的完成状态。id 为基础日程 id，occurrence_id 必须来自 eventList 的同一实例，completed 为 true 标记完成、false 取消完成。", "input": "{\"id\":\"evt_xxx\",\"occurrence_id\":\"2026-12-08|14:00\",\"completed\":true}" }
   ],
   "permissions": { "notify": true },
-  "requires": ["sqlite", "http", "notify", "log"],
+  "requires": ["sqlite", "http", "notify", "log", "push"],
   "exports": [
     { "name": "workdayGet", "description": "判断某天是否为工作日，返回放假、调休与节日名称" },
     { "name": "workdayRange", "description": "批量判断日期区间内的工作日与休息日" }

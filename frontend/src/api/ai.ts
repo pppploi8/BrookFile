@@ -266,6 +266,8 @@ export async function setAppEnabled(id: string, enabled: boolean): Promise<void>
   await request({ url: '/ai/apps/enable', method: 'POST', data: { id, enabled } })
   const pref = prefsState.find(p => p.appId === id)
   if (pref) pref.enabled = enabled
+  const app = appsState.find(a => a.id === id)
+  if (app) app.enabled = enabled
 }
 
 export async function saveAppOrder(items: string[]): Promise<void> {
@@ -555,6 +557,10 @@ export async function acceptAppUpdate(id: string): Promise<void> {
 
 export async function rejectAppUpdate(id: string): Promise<void> {
   await request({ url: '/ai/admin/apps/reject_update', method: 'POST', data: { id } })
+}
+
+export async function startDevApp(id: string): Promise<void> {
+  await request({ url: '/ai/admin/apps/dev_open', method: 'POST', data: { id } })
 }
 
 export async function closeDevApp(id: string): Promise<void> {

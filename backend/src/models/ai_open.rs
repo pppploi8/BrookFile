@@ -850,51 +850,51 @@ impl AppDevSessionModel {
     }
 }
 
-#[derive(Clone)]
-pub struct AppDevBinding {
-    pub dir_key: String,
-    pub path: String,
-}
-
-pub struct AppDevBindingModel {
+pub struct AppDevDataModel {
     pool: Pool,
 }
 
-impl AppDevBindingModel {
+impl AppDevDataModel {
     pub fn new(pool: &Pool) -> Self {
-        AppDevBindingModel { pool: pool.clone() }
+        AppDevDataModel { pool: pool.clone() }
     }
 
-    pub fn list(&self, user_id: &str, app_id: &str) -> Result<Vec<AppDevBinding>, String> {
-        let conn = self.pool.get().map_err(|e| e.to_string())?;
-        let mut stmt = conn
-            .prepare("SELECT dir_key, path FROM app_dev_bindings WHERE user_id = ?1 AND app_id = ?2 ORDER BY dir_key")
-            .map_err(|e| e.to_string())?;
-        let rows = stmt
-            .query_map(params![user_id, app_id], |row| {
-                Ok(AppDevBinding {
-                    dir_key: row.get(0)?,
-                    path: row.get(1)?,
-                })
-            })
-            .map_err(|e| e.to_string())?;
-        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
-    }
-
-    pub fn upsert(&self, user_id: &str, app_id: &str, dir_key: &str, path: &str) -> Result<(), String> {
+    pub fn touch(&self, app_id: &str) -> Result<(), String> {
         let conn = self.pool.get().map_err(|e| e.to_string())?;
         conn.execute(
-            "INSERT INTO app_dev_bindings (id, user_id, app_id, dir_key, path) VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT(user_id, app_id, dir_key) DO UPDATE SET path = excluded.path, updated_at = CURRENT_TIMESTAMP",
-            params![Uuid::new_v4().to_string(), user_id, app_id, dir_key, path],
+            "INSERT INTO app_dev_data (app_id, last_used_at) VALUES (?1, CURRENT_TIMESTAMP)
+             ON CONFLICT(app_id) DO UPDATE SET last_used_at = CURRENT_TIMESTAMP",
+            params![app_id],
         )
         .map_err(|e| e.to_string())?;
         Ok(())
     }
 
-    pub fn delete_by_app(&self, app_id: &str) -> Result<(), String> {
+    pub fn touch_if_missing(&self, app_id: &str, last_used_at: Option<&str>) -> Result<(), String> {
         let conn = self.pool.get().map_err(|e| e.to_string())?;
-        conn.execute("DELETE FROM app_dev_bindings WHERE app_id = ?1", params![app_id])
+        conn.execute(
+            "INSERT OR IGNORE INTO app_dev_data (app_id, last_used_at) VALUES (?1, COALESCE(?2, CURRENT_TIMESTAMP))",
+            params![app_id, last_used_at],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn stale(&self, days: i64) -> Result<Vec<String>, String> {
+        let conn = self.pool.get().map_err(|e| e.to_string())?;
+        let modifier = format!("-{} days", days);
+        let mut stmt = conn
+            .prepare("SELECT app_id FROM app_dev_data WHERE datetime(last_used_at) <= datetime('now', ?1)")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![modifier], |row| row.get::<_, String>(0))
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    pub fn delete(&self, app_id: &str) -> Result<(), String> {
+        let conn = self.pool.get().map_err(|e| e.to_string())?;
+        conn.execute("DELETE FROM app_dev_data WHERE app_id = ?1", params![app_id])
             .map_err(|e| e.to_string())?;
         Ok(())
     }

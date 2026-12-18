@@ -1,5 +1,5 @@
 <template>
-  <div class="home-container mobile-layout" :class="{ dark: themeStore.isDark, ink: themeStore.isInk }">
+  <div class="home-container mobile-layout" data-skin-surface="home" data-skin-platform="mobile" :class="{ dark: themeStore.isDark, ink: themeStore.isInk }">
     <div class="main-content">
       <header
         ref="headerEl"
@@ -128,6 +128,10 @@
             <el-icon><Grid /></el-icon>
             <span>{{ t('aiOpen.appAdmin') }}</span>
           </div>
+          <div class="drawer-menu-item" @click="handleDrawerCommand('skinCenter')">
+            <el-icon><Brush /></el-icon>
+            <span>{{ t('home.skinCenter') }}</span>
+          </div>
           <div class="drawer-menu-item" v-if="userStore.user?.is_admin" @click="handleDrawerCommand('settings')">
             <el-icon><Setting /></el-icon>
             <span>{{ t('home.settings') }}</span>
@@ -179,6 +183,7 @@ import {
   MoreFilled,
   MagicStick,
   Grid,
+  Brush,
   HomeFilled,
   Setting,
 } from '@element-plus/icons-vue'
@@ -343,6 +348,7 @@ const runnerTitle = computed(() => {
 const currentCategoryLabel = computed(() => {
   const currentPath = pendingPath.value || route.path
   const active = tabsStore.activeTab
+  if (route.meta.skinHome === true) return t('launcher.home')
   if (route.name === 'AppWorkspace' && active?.kind === 'builtin') {
     return active.titleKey ? t(active.titleKey) : active.title
   }
@@ -375,6 +381,9 @@ const currentCategoryLabel = computed(() => {
   }
   if (currentPath.startsWith('/apps/admin')) {
     return t('aiOpen.appAdmin')
+  }
+  if (currentPath === '/skins') {
+    return t('home.skinCenter')
   }
   if (currentPath.startsWith('/apps/')) {
     const appId = currentPath.split('/')[2] || ''
@@ -430,6 +439,8 @@ const handleCommand = async (command: string) => {
     router.push('/ai/manage')
   } else if (command === 'appAdmin') {
     router.push('/apps/admin')
+  } else if (command === 'skinCenter') {
+    router.push('/skins')
   }
 }
 

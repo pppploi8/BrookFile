@@ -1,4 +1,4 @@
-import { fs, http, process, dirs } from 'bf';
+import { fs, http, process, dirs, push } from 'bf';
 
 const DATA_KEY = 'data';
 const DOWNLOAD_KEY = 'download';
@@ -9,6 +9,12 @@ const RPC_KEYS = [
   'uploadLength', 'seeder', 'connections', 'numSeeders', 'errorCode', 'errorMessage', 'files', 'bittorrent', 'dir',
   'followedBy', 'following', 'belongsTo'
 ];
+
+function notifyDownloadsChanged() {
+  try {
+    push.send({ type: 'downloads.changed' });
+  } catch (error) {}
+}
 
 function fail(message, code) {
   const error = new Error(message);
@@ -873,6 +879,7 @@ async function taskAdd(input) {
     options['pause-metadata'] = 'true';
   }
   const gid = await rpcWith(config, 'aria2.addUri', [urls, options], 0);
+  notifyDownloadsChanged();
   return {
     gid: String(gid),
     warning,
@@ -914,6 +921,7 @@ async function taskAddTorrent(input) {
   delete options['pause-metadata'];
   options.pause = 'true';
   const gid = await rpcWith(config, 'aria2.addTorrent', [torrent.text, [], options], 0);
+  notifyDownloadsChanged();
   return {
     gid: String(gid),
     warning: '',
@@ -1054,6 +1062,7 @@ async function taskStart(input) {
   if (status === 'paused') {
     await rpcWith(config, 'aria2.unpause', [task.gid], 0);
   }
+  notifyDownloadsChanged();
   return {
     ok: true,
     gid: String(task.gid || gid),
@@ -1070,6 +1079,7 @@ async function taskPause(input) {
   const settings = readSettings();
   const config = await ensureDaemon(settings);
   await rpcWith(config, 'aria2.pause', [gid], 0);
+  notifyDownloadsChanged();
   return { ok: true, gid };
 }
 
@@ -1086,6 +1096,7 @@ async function taskCancel(input) {
   } catch (error) {
     if (String(error.message || '').toLowerCase().indexOf('not found') < 0) throw error;
   }
+  notifyDownloadsChanged();
   return { ok: true, gid };
 }
 
@@ -1170,6 +1181,7 @@ async function taskDelete(input) {
   for (let index = 0; index < gids.length; index += 1) {
     await removeTaskRecord(config, gids[index]);
   }
+  notifyDownloadsChanged();
   return { ok: true, gid, cleanup, removedTasks: gids.length };
 }
 
@@ -1227,6 +1239,7 @@ async function taskFileDelete(input) {
       missing += 1;
     }
   });
+  notifyDownloadsChanged();
   return { ok: true, gid, deleted, missing };
 }
 
@@ -1350,6 +1363,7 @@ async function daemonRestart() {
     saveSettings(settings);
   }
   const config = await ensureDaemon(settings);
+  notifyDownloadsChanged();
   return {
     running: true,
     version: config.version || '',

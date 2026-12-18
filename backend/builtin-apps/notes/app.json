@@ -1,7 +1,7 @@
 {
   "api": 1,
   "name": "云笔记",
-  "version": "1.4.2",
+  "version": "1.5.0",
   "description": "Markdown 在线笔记",
   "icon": "assets/notes.svg",
   "form": "static",
@@ -15,7 +15,7 @@
     {
       "id": "quick_note",
       "name": "快速记录",
-      "description": "显示所选笔记内容，可直接输入速记并自动保存",
+      "description": "显示所选笔记内容，支持多端实时同步编辑",
       "entry": "widgets/quick-note.html",
       "settings": "widgets/quick-note-settings.html",
       "width": 3,
@@ -24,7 +24,7 @@
       "min_height": 2,
       "max_width": 4,
       "max_height": 8,
-      "actions": ["quickNoteOptions", "quickNoteSelect", "quickNoteClear", "quickNoteWidgetGet", "quickNoteWidgetSave"]
+      "actions": ["quickNoteOptions", "quickNoteSelect", "quickNoteClear", "quickNoteWidgetGet", "noteSyncSet"]
     }
   ],
   "entry": { "script": "scripts/main.js", "method": "notebookList" },

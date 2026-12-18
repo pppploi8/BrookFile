@@ -163,6 +163,22 @@ def test_skill_cli(session, root_path):
     print('--- CLI status / roots ---')
     assert '网盘：' in run_cli('status').stdout
     assert 'docs' in run_cli('roots').stdout
+    old_source = open(CLI_PATH, encoding='utf-8').read()
+    version_line = next(line for line in old_source.splitlines() if line.startswith('CLI_VERSION = '))
+    old_cli = os.path.join(cli_home, 'old_cli.py')
+    open(old_cli, 'w', encoding='utf-8').write(old_source.replace(version_line, 'CLI_VERSION = "0"', 1))
+    old_result = subprocess.run(
+        [sys.executable, '-u', old_cli, 'status'],
+        cwd=cli_home,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding='utf-8',
+        timeout=60,
+    )
+    assert old_result.returncode == 0, old_result.stderr
+    assert '网盘：' in old_result.stdout, old_result.stdout
+    assert 'CLI 脚本有更新' in old_result.stdout and '/ai/skill/cli.py' in old_result.stdout, old_result.stdout
 
     print('--- CLI 文件 ---')
     run_cli('mkdir', '/docs/sub')

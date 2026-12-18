@@ -1,6 +1,5 @@
-use crate::ai::access::{AccessScope, Need};
 use crate::app_state::AppState;
-use crate::apps::hub::{TunnelFrame, UploadTarget};
+use crate::apps::hub::{TunnelFrame, UploadTarget, WsPeer};
 use crate::apps::runtime::{run_with_session, ExecCtx};
 use crate::apps::{pages, registry};
 use crate::handlers::response::{fail_response, get_current_user_id};
@@ -686,110 +685,83 @@ pub(crate) fn dev_package(app_id: &str, target: &str) -> Result<DevPackage, Stri
     }
 }
 
-fn is_legacy_dev_rel(rel: &str) -> bool {
-    let rel = rel.trim_start_matches('/');
-    rel == ".dev-apps" || rel.starts_with(".dev-apps/")
+pub fn dev_data_dir(app_id: &str) -> PathBuf {
+    registry::dev_data_root().join(app_id)
 }
 
-fn normalized_dev_rel(raw: &str) -> Option<String> {
-    let rel = AccessScope::normalize_rel(raw).ok()?;
-    if rel.is_empty() || is_legacy_dev_rel(&rel) {
-        return None;
+pub fn ensure_dev_dirs(app_id: &str, dirs: &[crate::apps::manifest::DirDecl]) -> Result<HashMap<String, PathBuf>, String> {
+    if !registry::valid_app_id(app_id) {
+        return Err("APP_NOT_FOUND".to_string());
     }
-    Some(rel)
-}
-
-fn valid_dev_rel(scope: &AccessScope, raw: &str) -> Option<String> {
-    let rel = normalized_dev_rel(raw)?;
-    scope.authorize(&rel, Need::Delete).ok()?;
-    Some(rel)
-}
-
-fn scope_path(scope: &AccessScope, rel: &str) -> PathBuf {
-    let sep = std::path::MAIN_SEPARATOR_STR;
-    let normalized = rel.replace('/', sep).replace('\\', sep);
-    scope.abs(&normalized)
-}
-
-fn ensure_scope_dir(scope: &AccessScope, rel: &str) -> Result<PathBuf, String> {
-    scope.authorize(rel, Need::Delete)?;
-    let path = scope_path(scope, rel);
-    std::fs::create_dir_all(&path).map_err(|_| "DEV_DIR_CREATE_FAILED".to_string())?;
-    scope.ensure_real_under_root(&path)?;
-    Ok(path)
-}
-
-fn dev_dirs_map(state: &AppState, user_id: &str, app_id: &str) -> HashMap<String, PathBuf> {
+    let base = dev_data_dir(app_id);
     let mut out = HashMap::new();
-    let scope = match AccessScope::load(&state.ai.models, user_id) {
-        Ok(Some(scope)) => scope,
-        _ => return out,
-    };
-    if let Ok(bindings) = state.ai.models.dev_binding_model.list(user_id, app_id) {
-        for binding in bindings {
-            if let Some(rel) = valid_dev_rel(&scope, &binding.path) {
-                out.insert(binding.dir_key, scope_path(&scope, &rel));
-            }
-        }
-    }
-    out
-}
-
-fn missing_dev_dirs(
-    state: &AppState,
-    user_id: &str,
-    app_id: &str,
-    dirs: &[crate::apps::manifest::DirDecl],
-) -> Vec<String> {
-    let scope = match AccessScope::load(&state.ai.models, user_id) {
-        Ok(Some(scope)) => scope,
-        _ => return dirs.iter().map(|d| d.key.clone()).collect(),
-    };
-    let bindings = state.ai.models.dev_binding_model.list(user_id, app_id).unwrap_or_default();
-    dirs.iter()
-        .filter(|dir| {
-            !bindings
-                .iter()
-                .any(|binding| binding.dir_key == dir.key && valid_dev_rel(&scope, &binding.path).is_some())
-        })
-        .map(|dir| dir.key.clone())
-        .collect()
-}
-
-/// 只使用 CLI 显式提供的 dev 目录绑定；没有绑定就失败，不选择默认路径，也不回退到正式绑定。
-pub fn ensure_dev_dirs(
-    state: &AppState,
-    user_id: &str,
-    app_id: &str,
-    dirs: &[crate::apps::manifest::DirDecl],
-) -> Result<HashMap<String, PathBuf>, String> {
-    let scope = AccessScope::load(&state.ai.models, user_id)?
-        .ok_or_else(|| "USER_ROOT_NOT_FOUND".to_string())?;
-    let bindings = state.ai.models.dev_binding_model.list(user_id, app_id).unwrap_or_default();
-    let mut resolved: Vec<(String, String)> = Vec::new();
-    let mut missing = false;
     for dir in dirs {
-        let rel = bindings
-            .iter()
-            .find(|binding| binding.dir_key == dir.key)
-            .and_then(|binding| valid_dev_rel(&scope, &binding.path));
-        match rel {
-            Some(rel) => resolved.push((dir.key.clone(), rel)),
-            None => missing = true,
-        }
-    }
-    if missing {
-        return Err("DEV_DIR_NOT_BOUND".to_string());
-    }
-    let mut out = HashMap::new();
-    for (key, rel) in resolved {
-        let path = ensure_scope_dir(&scope, &rel)?;
-        out.insert(key, path);
+        let path = base.join(&dir.key);
+        std::fs::create_dir_all(&path).map_err(|_| "DEV_DIR_CREATE_FAILED".to_string())?;
+        out.insert(dir.key.clone(), path);
     }
     Ok(out)
 }
 
-/// 启动 dev 运行时（后台脚本 + 定时任务使用同一份 dev 包和 dev 绑定）。
+pub fn remove_dev_data(app_id: &str) {
+    if !registry::valid_app_id(app_id) {
+        return;
+    }
+    let dir = dev_data_dir(app_id);
+    if dir.is_dir() {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    let root = registry::dev_data_root();
+    let _ = std::fs::remove_dir(&root);
+}
+
+pub const DEV_DATA_RETENTION_DAYS: i64 = 30;
+
+pub fn cleanup_expired_dev_data(state: &AppState) {
+    let root = registry::dev_data_root();
+    if root.is_dir() {
+        if let Ok(entries) = std::fs::read_dir(&root) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if !path.is_dir() {
+                    continue;
+                }
+                let app_id = entry.file_name().to_string_lossy().to_string();
+                if !registry::valid_app_id(&app_id) {
+                    continue;
+                }
+                let session_last = state
+                    .ai
+                    .models
+                    .dev_session_model
+                    .get(&app_id)
+                    .ok()
+                    .flatten()
+                    .map(|session| session.last_access_at);
+                let _ = state
+                    .ai
+                    .models
+                    .dev_data_model
+                    .touch_if_missing(&app_id, session_last.as_deref());
+            }
+        }
+    }
+    let stale = match state.ai.models.dev_data_model.stale(DEV_DATA_RETENTION_DAYS) {
+        Ok(items) => items,
+        Err(_) => return,
+    };
+    for app_id in stale {
+        if let Ok(Some(session)) = state.ai.models.dev_session_model.get(&app_id) {
+            state.apps.stop_dev_runtime(&app_id, &session.owner_user_id);
+            let _ = state.ai.models.dev_session_model.set_running(&app_id, false);
+        }
+        remove_dev_data(&app_id);
+        let _ = state.ai.models.dev_data_model.delete(&app_id);
+    }
+    let _ = std::fs::remove_dir(&root);
+}
+
+/// 启动 dev 运行时（后台脚本 + 定时任务使用同一份 dev 包和全局调试目录）。
 pub fn start_dev_runtime(state: &AppState, user_id: &str, app_id: &str) -> Result<(), String> {
     if state.apps.has_dev_runtime(app_id, user_id) {
         return Ok(());
@@ -801,7 +773,7 @@ pub fn start_dev_runtime(state: &AppState, user_id: &str, app_id: &str) -> Resul
         .get(app_id)?
         .ok_or_else(|| "DEV_SESSION_NOT_FOUND".to_string())?;
     let package = dev_package(app_id, &session.target)?;
-    let dirs = ensure_dev_dirs(state, user_id, app_id, &package.record.manifest.dirs)?;
+    let dirs = ensure_dev_dirs(app_id, &package.record.manifest.dirs)?;
     state.apps.start_dev_runtime(
         app_id,
         user_id,
@@ -916,6 +888,7 @@ fn dev_site_response(req: &HttpRequest, state: &AppState, app_id: &str, tail: &s
     };
     let _ = start_dev_runtime(state, &user_id, app_id);
     let _ = state.ai.models.dev_session_model.touch(app_id);
+    let _ = state.ai.models.dev_data_model.touch(app_id);
     serve_dev_site(state, &package, tail)
 }
 
@@ -950,22 +923,12 @@ pub async fn dev_method(
         Err(code) => return fail_response(&code),
     };
     let _ = state.ai.models.dev_session_model.touch(&app_id);
-    let dirs = match ensure_dev_dirs(&state, &user_id, &app_id, &package.record.manifest.dirs) {
+    let _ = state.ai.models.dev_data_model.touch(&app_id);
+    let dirs = match ensure_dev_dirs(&app_id, &package.record.manifest.dirs) {
         Ok(dirs) => dirs,
         Err(code) => return fail_response(&code),
     };
     let _ = start_dev_runtime(&state, &user_id, &app_id);
-    let missing: Vec<String> = package
-        .record
-        .manifest
-        .dirs
-        .iter()
-        .filter(|d| d.required && !dirs.contains_key(&d.key))
-        .map(|d| d.key.clone())
-        .collect();
-    if !missing.is_empty() {
-        return fail_response("APP_NO_DATA_DIR");
-    }
     let payload = parse_body(&body);
     let range = req
         .headers()
@@ -1031,64 +994,6 @@ fn dev_skill_session(state: &AppState, conn: &crate::models::AiConnection, app_i
     Ok(session)
 }
 
-pub async fn dev_bind(
-    req: HttpRequest,
-    state: web::Data<AppState>,
-    body: web::Json<Value>,
-) -> HttpResponse {
-    let conn = match skill_connection(&req, &state) {
-        Some(c) => c,
-        None => return fail_response("NOT_LOGGED_IN"),
-    };
-    let (app_id, _) = match skill_dev_body(&body) {
-        Ok(v) => v,
-        Err(code) => return fail_response(&code),
-    };
-    let session = match dev_skill_session(&state, &conn, &app_id) {
-        Ok(s) => s,
-        Err(code) => return fail_response(&code),
-    };
-    let package = match dev_package(&app_id, &session.target) {
-        Ok(p) => p,
-        Err(code) => return fail_response(&code),
-    };
-    let key = body.get("key").and_then(Value::as_str).unwrap_or("").trim().to_string();
-    if !package.record.manifest.dirs.iter().any(|d| d.key == key) {
-        return fail_response("DEV_DIR_KEY_INVALID");
-    }
-    let raw = body.get("path").and_then(Value::as_str).unwrap_or("").trim().to_string();
-    let norm = match crate::ai::access::AccessScope::normalize_rel(&raw) {
-        Ok(n) if !n.is_empty() => n,
-        _ => return fail_response("PATH_INVALID"),
-    };
-    if is_legacy_dev_rel(&norm) {
-        return fail_response("DEV_DIR_INVALID");
-    }
-    let scope = match crate::ai::access::AccessScope::load(&state.ai.models, &conn.user_id) {
-        Ok(Some(s)) => s,
-        _ => return fail_response("USER_ROOT_NOT_FOUND"),
-    };
-    if let Err(reason) = scope.authorize(&norm, crate::ai::access::Need::Delete) {
-        return fail_response(&reason);
-    }
-    let target = scope_path(&scope, &norm);
-    if std::fs::create_dir_all(&target).is_err() {
-        return fail_response("DEV_DIR_CREATE_FAILED");
-    }
-    if scope.ensure_real_under_root(&target).is_err() {
-        return fail_response("NOT_AUTHORIZED");
-    }
-    if state.ai.models.dev_binding_model.upsert(&conn.user_id, &app_id, &key, &norm).is_err() {
-        return fail_response("INTERNAL_ERROR");
-    }
-    state.apps.stop_dev_runtime(&app_id, &conn.user_id);
-    let _ = state.ai.models.dev_session_model.set_running(&app_id, false);
-    HttpResponse::Ok().json(json!({
-        "success": true,
-        "data": { "app_id": app_id, "key": key, "path": format!("/{}", norm) }
-    }))
-}
-
 pub async fn dev_settings(
     req: HttpRequest,
     state: web::Data<AppState>,
@@ -1112,6 +1017,7 @@ pub async fn dev_settings(
     if state.ai.models.dev_session_model.set_ttl(&app_id, minutes).is_err() {
         return fail_response("INTERNAL_ERROR");
     }
+    let _ = state.ai.models.dev_data_model.touch(&app_id);
     HttpResponse::Ok().json(json!({ "success": true, "data": { "ttl_minutes": minutes } }))
 }
 
@@ -1134,17 +1040,19 @@ pub async fn dev_status(
     };
     let available = dev_available(&state, &app_id).unwrap_or(false);
     let package = dev_package(&app_id, &session.target);
-    let dirs = dev_dirs_map(&state, &conn.user_id, &app_id);
-    let missing = match &package {
-        Ok(package) => missing_dev_dirs(&state, &conn.user_id, &app_id, &package.record.manifest.dirs),
+    let dirs_json: Vec<Value> = match &package {
+        Ok(package) => {
+            let base = dev_data_dir(&app_id);
+            package
+                .record
+                .manifest
+                .dirs
+                .iter()
+                .map(|d| json!({ "key": d.key, "path": base.join(&d.key).display().to_string() }))
+                .collect()
+        }
         Err(_) => Vec::new(),
     };
-    let ready = missing.is_empty();
-    let available = available && ready;
-    let dirs_json: Vec<Value> = dirs
-        .iter()
-        .map(|(key, path)| json!({ "key": key, "path": path.display().to_string() }))
-        .collect();
     let (version, background_declared, timers, cli) = match &package {
         Ok(p) => (
             p.record.effective_version(),
@@ -1169,7 +1077,6 @@ pub async fn dev_status(
             "app_id": app_id,
             "running": session.running && available,
             "available": available,
-            "missing_dirs": missing,
             "target": session.target,
             "revision": session.revision,
             "ttl_minutes": session.ttl_minutes,
@@ -1232,6 +1139,7 @@ async fn dev_set_running(
             return fail_response(&code);
         }
         let _ = state.ai.models.dev_session_model.touch(&app_id);
+        let _ = state.ai.models.dev_data_model.touch(&app_id);
     } else {
         state.apps.stop_dev_runtime(&app_id, &conn.user_id);
     }
@@ -1260,58 +1168,35 @@ pub async fn dev_destroy(
         Err(code) => return fail_response(&code),
     }
     state.apps.stop_dev_runtime(&app_id, &conn.user_id);
-    let bindings = state.ai.models.dev_binding_model.list(&conn.user_id, &app_id).unwrap_or_default();
-    let _ = state.ai.models.dev_binding_model.delete_by_app(&app_id);
     let _ = state.ai.models.dev_session_model.delete(&app_id);
-    remove_dev_sandbox(&state, &conn.user_id, &app_id, &bindings);
+    remove_dev_data(&app_id);
+    let _ = state.ai.models.dev_data_model.delete(&app_id);
     HttpResponse::Ok().json(json!({ "success": true }))
 }
 
-pub fn remove_dev_sandbox(state: &AppState, user_id: &str, app_id: &str, bindings: &[crate::models::AppDevBinding]) {
-    let root = state
-        .ai
-        .models
-        .user_model
-        .get_user_full(user_id)
-        .ok()
-        .flatten()
-        .and_then(|u| u.root_path)
-        .unwrap_or_default();
-    if root.trim().is_empty() {
-        return;
-    }
-    if let Ok(Some(scope)) = AccessScope::load(&state.ai.models, user_id) {
-        let mut removed: Vec<PathBuf> = Vec::new();
-        for binding in bindings {
-            let rel = match normalized_dev_rel(&binding.path) {
-                Some(rel) => rel,
-                None => continue,
-            };
-            if scope.authorize(&rel, Need::Delete).is_err() {
-                continue;
-            }
-            let parts: Vec<&str> = rel.split('/').collect();
-            let idx = match parts.iter().position(|part| *part == "dev-apps") {
-                Some(idx) if parts.get(idx + 1).map(|part| *part == app_id).unwrap_or(false) => idx,
-                _ => continue,
-            };
-            let parent = parts[..=idx + 1].join("/");
-            let path = scope_path(&scope, &parent);
-            if removed.iter().any(|item| item == &path) || !path.is_dir() {
-                continue;
-            }
-            if scope.ensure_real_under_root(&path).is_ok() {
-                let _ = std::fs::remove_dir_all(&path);
-                removed.push(path);
-            }
+pub async fn dev_clean(
+    req: HttpRequest,
+    state: web::Data<AppState>,
+    body: web::Json<Value>,
+) -> HttpResponse {
+    let conn = match skill_connection(&req, &state) {
+        Some(c) => c,
+        None => return fail_response("NOT_LOGGED_IN"),
+    };
+    let (app_id, _) = match skill_dev_body(&body) {
+        Ok(v) => v,
+        Err(code) => return fail_response(&code),
+    };
+    if let Some(session) = state.ai.models.dev_session_model.get(&app_id).ok().flatten() {
+        if session.owner_user_id != conn.user_id {
+            return fail_response("DEV_NOT_OWNER");
         }
+        state.apps.stop_dev_runtime(&app_id, &conn.user_id);
+        let _ = state.ai.models.dev_session_model.set_running(&app_id, false);
     }
-    let legacy = PathBuf::from(&root).join(".dev-apps").join(app_id);
-    if legacy.is_dir() {
-        let _ = std::fs::remove_dir_all(&legacy);
-    }
-    let legacy_root = PathBuf::from(&root).join(".dev-apps");
-    let _ = std::fs::remove_dir(&legacy_root);
+    remove_dev_data(&app_id);
+    let _ = state.ai.models.dev_data_model.delete(&app_id);
+    HttpResponse::Ok().json(json!({ "success": true }))
 }
 
 pub fn destroy_dev_package(state: &AppState, app_id: &str, target: &str) -> Result<(), String> {    let record = registry::load(app_id).ok_or_else(|| "APP_NOT_FOUND".to_string())?;
@@ -1379,6 +1264,7 @@ async fn handle_upload(
             return fail_response("DEV_SLEEPING");
         }
         let _ = state.ai.models.dev_session_model.touch(&app_id);
+        let _ = state.ai.models.dev_data_model.touch(&app_id);
     } else if !state.apps.is_active(&app_id) {
         return fail_response("APP_NOT_AVAILABLE");
     }
@@ -1702,6 +1588,7 @@ pub async fn widget_bridge_ws(
 
     actix_web::rt::spawn(async move {
         let mut subscribed: HashSet<String> = HashSet::new();
+        let mut channels: HashMap<(String, String), (String, bool, tokio::task::JoinHandle<()>)> = HashMap::new();
         let mut heartbeat = tokio::time::interval(Duration::from_secs(25));
         heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         heartbeat.tick().await;
@@ -1777,6 +1664,106 @@ pub async fn widget_bridge_ws(
                                         state_clone.apps.rooms.remove_push_bridge(&app_id, &user_id, &peer_id);
                                     }
                                 }
+                                "channel-open" => {
+                                    let app_id = frame.get("app").and_then(Value::as_str).unwrap_or("").to_string();
+                                    let channel = frame.get("channel").and_then(Value::as_str).unwrap_or("").to_string();
+                                    let valid_channel = !channel.is_empty()
+                                        && channel.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+                                    if !valid_app_id(&app_id) || !valid_channel {
+                                        let _ = tx.send(json!({
+                                            "t": "channel-opened",
+                                            "app": app_id,
+                                            "channel": channel,
+                                            "ok": false
+                                        }));
+                                        continue;
+                                    }
+                                    let key = (app_id.clone(), channel.clone());
+                                    if channels.contains_key(&key) {
+                                        let _ = tx.send(json!({
+                                            "t": "channel-opened",
+                                            "app": app_id,
+                                            "channel": channel,
+                                            "ok": true
+                                        }));
+                                        continue;
+                                    }
+                                    let record = match registry::load(&app_id) {
+                                        Some(record) if state_clone.apps.is_active(&app_id) => record,
+                                        _ => {
+                                            let _ = tx.send(json!({
+                                                "t": "channel-opened",
+                                                "app": app_id,
+                                                "channel": channel,
+                                                "ok": false
+                                            }));
+                                            continue;
+                                        }
+                                    };
+                                    let needs_background = record.manifest.background.is_some();
+                                    let room_peer = format!("wb:{}:{}:{}", peer_id, app_id, channel);
+                                    let (channel_tx, mut channel_rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
+                                    let forward_tx = tx.clone();
+                                    let forward_app = app_id.clone();
+                                    let forward_channel = channel.clone();
+                                    let forward_task = actix_web::rt::spawn(async move {
+                                        while let Some(frame) = channel_rx.recv().await {
+                                            let data = frame.get("data").cloned().unwrap_or(Value::Null);
+                                            if forward_tx.send(json!({
+                                                "t": "channel",
+                                                "app": forward_app,
+                                                "channel": forward_channel,
+                                                "data": data
+                                            })).is_err() {
+                                                break;
+                                            }
+                                        }
+                                    });
+                                    state_clone.apps.rooms.add(
+                                        &app_id,
+                                        &user_id,
+                                        &channel,
+                                        WsPeer { id: room_peer.clone(), tx: channel_tx },
+                                    );
+                                    channels.insert(key, (room_peer, needs_background, forward_task));
+                                    let _ = tx.send(json!({
+                                        "t": "channel-opened",
+                                        "app": app_id,
+                                        "channel": channel,
+                                        "ok": true
+                                    }));
+                                }
+                                "channel-send" => {
+                                    let app_id = frame.get("app").and_then(Value::as_str).unwrap_or("").to_string();
+                                    let channel = frame.get("channel").and_then(Value::as_str).unwrap_or("").to_string();
+                                    let data = frame.get("data").cloned().unwrap_or(Value::Null);
+                                    if let Some((room_peer, needs_background, _)) = channels.get(&(app_id.clone(), channel.clone())) {
+                                        state_clone.apps.rooms.broadcast_except(
+                                            &app_id,
+                                            &user_id,
+                                            &channel,
+                                            &data,
+                                            Some(room_peer),
+                                        );
+                                        if *needs_background {
+                                            state_clone.apps.dispatch_channel_to_background(
+                                                &app_id,
+                                                &user_id,
+                                                &channel,
+                                                room_peer,
+                                                data,
+                                            );
+                                        }
+                                    }
+                                }
+                                "channel-close" => {
+                                    let app_id = frame.get("app").and_then(Value::as_str).unwrap_or("").to_string();
+                                    let channel = frame.get("channel").and_then(Value::as_str).unwrap_or("").to_string();
+                                    if let Some((room_peer, _, task)) = channels.remove(&(app_id.clone(), channel.clone())) {
+                                        state_clone.apps.rooms.remove(&app_id, &user_id, &channel, &room_peer);
+                                        task.abort();
+                                    }
+                                }
                                 _ => {}
                             }
                         }
@@ -1799,6 +1786,10 @@ pub async fn widget_bridge_ws(
 
         for app_id in subscribed {
             state_clone.apps.rooms.remove_push_bridge(&app_id, &user_id, &peer_id);
+        }
+        for ((app_id, channel), (room_peer, _, task)) in channels {
+            state_clone.apps.rooms.remove(&app_id, &user_id, &channel, &room_peer);
+            task.abort();
         }
         let _ = session.close(None).await;
     });
@@ -2391,12 +2382,12 @@ pub fn register(cfg: &mut web::ServiceConfig) {
         .route("/api/dev-apps/{app_id}/media/{method}", web::get().to(dev_media))
         .route("/api/dev-apps/{app_id}/tunnel/{name}", web::route().to(dev_tunnel_entry))
         .route("/api/dev-apps/{app_id}/tunnel/{name}/{tail:.*}", web::route().to(dev_tunnel_http))
-        .route("/api/skill/app/dev/bind", web::post().to(dev_bind))
         .route("/api/skill/app/dev/settings", web::post().to(dev_settings))
         .route("/api/skill/app/dev/status", web::post().to(dev_status))
         .route("/api/skill/app/dev/close", web::post().to(dev_close))
         .route("/api/skill/app/dev/resume", web::post().to(dev_resume))
         .route("/api/skill/app/dev/destroy", web::post().to(dev_destroy))
+        .route("/api/skill/app/dev/clean", web::post().to(dev_clean))
         .route("/api/dev-apps/{app_id}/{method}", web::post().to(dev_method));
 }
 

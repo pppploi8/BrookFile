@@ -37,25 +37,20 @@ export function isNotLoggedInError(error: unknown): error is NotLoggedInError {
   return error instanceof NotLoggedInError
 }
 
-// 页面初始化时会有多个请求同时在飞，会话失效会让它们几乎同时判定「未登录」；
-// 不加收敛就会连弹多个相同提示。这里按时间窗只让提示说一次。
-let notLoggedInHandledAt = 0
-const NOT_LOGGED_IN_COOLDOWN_MS = 3000
-
 function handleNotLoggedIn() {
   const userStore = useUserStore()
-  // 无论是否在时间窗内都要清掉本地登录态，保证界面不会停留在「已登录」的假象里
+  const wasLoggedIn = userStore.loggedIn
+  // 无论是否已提示过都要清掉本地登录态，保证界面不会停留在「已登录」的假象里
   userStore.logout()
-  // 跳转也每次都执行：用户可能在提示冷却期内从登录页退回受保护页
+  // 一次登录只处理第一次「已登录 -> 未登录」的跳变：并发或后续轮询再拿到未登录时
+  // 只抛 NotLoggedInError 中断调用链，不再重复跳转和提示；重新登录后状态自然恢复
+  if (!wasLoggedIn) return
   if (router.currentRoute.value.path !== '/login') {
-    router.push({
+    router.replace({
       path: '/login',
       query: { redirect: router.currentRoute.value.fullPath },
-      replace: true,
     })
   }
-  if (Date.now() - notLoggedInHandledAt < NOT_LOGGED_IN_COOLDOWN_MS) return
-  notLoggedInHandledAt = Date.now()
   ElMessage.warning({ __key: 'accountManagement.sessionExpired' })
 }
 

@@ -79,6 +79,7 @@ import { appsState, getRunnerInfo, listApps, type RunnerInfo } from '@/api/ai'
 import { useThemeStore } from '@/stores/theme'
 import { useAppRunnerStore } from '@/stores/appRunner'
 import { appDisplayName } from '@/utils/appI18n'
+import { useFrameSkin } from '@/utils/frameSkin'
 
 const props = defineProps<{ fullscreen?: boolean; appId?: string; overlay?: boolean; hidden?: boolean; tabMode?: boolean }>()
 const emit = defineEmits<{ close: [] }>()
@@ -93,6 +94,7 @@ const resolved = ref(false)
 const runnerEl = ref<HTMLElement>()
 const frameKey = ref(0)
 const frameEl = ref<HTMLIFrameElement>()
+const syncFrameSkin = useFrameSkin(frameEl)
 const frameLoading = ref(true)
 const frameTitle = ref('')
 const frameActions = ref<{ id: string; label: string; icon?: string }[]>([])
@@ -376,6 +378,7 @@ function onFrameLoad(): void {
   closeGuard.value = false
   setTitleVisible(true)
   setTitleOverlay(false)
+  syncFrameSkin()
   syncTheme()
   postFullscreenState()
   void nextTick(sendInset)

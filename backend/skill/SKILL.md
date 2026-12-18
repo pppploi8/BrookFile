@@ -2,6 +2,12 @@
 
 把用户的网盘接到 AI 客户端：在用户授权的目录内读写文件、管理记忆、发送消息、提交与更新应用、建立内网穿透通道。
 
+## 开源仓库
+
+项目已开源：https://github.com/pppploi8/BrookFile
+
+内置小程序（离线下载、日程、云笔记、密码库、电子书、视频）的源码可以直接参考：前端页面与 `app.json` 位于仓库 `frontend/apps/<app_id>/`，后端脚本、小部件与静态资源位于 `backend/builtin-apps/<app_id>/`。开发新应用、适配皮肤或排查内置应用行为时，直接查看对应源码的实现、组件用法和样式变量，不要只凭文档猜测。
+
 ## 依赖
 
 - Python 3.8+
@@ -14,6 +20,8 @@
 ```
 python3 cli.py <命令> [参数]
 ```
+
+如果命令输出提示 `CLI 脚本有更新`，请从网盘地址重新下载 `/ai/skill/cli.py` 覆盖当前脚本后再继续；该提示只在 CLI 脚本功能变化后出现。
 
 ## 首次授权
 
@@ -100,21 +108,36 @@ python3 cli.py app logs <app_id> --user <用户ID>   # 管理员
 
 `app.json.icon` 必填：必须是包内相对路径且图标文件真实存在，支持单色线性 SVG（≤64 KB）或 PNG/JPEG/WebP/GIF 图片（≤512 KB）；提交和更新前 CLI 会先校验，缺失或格式不符会直接拒绝上传。
 
-调试应用时，提交后不会自动启动；必须由 Agent 用 `app dev bind` 为 `app.json.dirs` 中每个 key 指定 AI 授权目录内的路径，再执行 `app dev start`。后端没有默认调试目录。
+调试应用时提交后不会自动启动，但不需要设置目录：后端在全局 `dev-apps/<app_id>/<dir_key>` 下按 `app.json.dirs` 自动创建空调试目录，不依赖 AI 授权目录。Agent 和用户都可以随时启动或关闭调试。
 
 ```text
-python3 cli.py app dev bind --app-id <app_id> --key <key> --path <路径>
 python3 cli.py app dev start --app-id <app_id>
 python3 cli.py app dev status --app-id <app_id>
 python3 cli.py app dev close --app-id <app_id>
+python3 cli.py app dev clean --app-id <app_id>
 python3 cli.py app dev destroy --app-id <app_id>
 ```
+
+调试目录与 AI 授权目录无关，dev 运行时对声明的目录有完整读写删除权限。调试数据保留 30 天，转正不清理；可用 `app dev clean` 主动清理调试数据，30 天未启用调试会自动强制清理，`app dev destroy` 会同时删除调试包、会话和调试数据。
 
 如果应用只需要内存状态、不写硬盘，用 `app.json.background` 声明的常驻脚本保存模块级变量。入口函数、定时器和文件钩子每次执行都是新会话，页面或 Agent 需在入口函数里通过 `background.call` 读写常驻脚本；没有独立的 `memory` API。完整字段和示例见 `python3 cli.py docs app` 的「内存状态与常驻后台」。
 
 `app list` 返回当前已上架的应用，包含 `app_id`、名称、版本、启用状态、目录需求与已绑定目录；看不到待上架或已下架的应用。`app call` 用当前连接的用户身份调用已启用应用的导出函数；应用在 `app.json.cli` 声明函数后，只允许调用声明中的函数，未声明的导出函数返回 `APP_METHOD_INVALID`。函数参数通过 `--body` 传 JSON，结果直接以 JSON 输出。需要把本地文件交给应用时，用 `--file 字段=路径`（可重复，单文件上限 32 MB），CLI 会读取文件并 base64 编码后放入对应字段，不要手工拼接 base64。它适合饮食、消费等由 Agent 写入、页面只读的场景；调用前先用 `app status <app_id>` 查看 `cli` 函数列表与 `bound_dirs`。
 应用目录至少包含 `app.json`；提交、更新、源码下载与隧道接入只对管理员连接开放，普通连接会得到 `APP_FORBIDDEN`。提交后等待管理员在网盘「应用管理」确认上架，并为用户设置数据目录。
 同一 `app_id` 已上架时再次提交会形成「更新待确认」，管理员确认后才替换正在服务的版本。
+
+## 自定义皮肤
+
+皮肤是全局 UI 外观包，用于覆盖主框架和 PC/移动端首页。先读完整规范：`python3 cli.py docs skin`。皮肤包至少包含 `skin.json` 和样式文件（默认 `style.css`），可附带图片、字体和脚本（`scripts`）。
+
+```text
+python3 cli.py skin submit ./我的皮肤
+python3 cli.py skin list
+python3 cli.py skin status --skin-id <skin_id>
+python3 cli.py docs skin
+```
+
+`skin submit` 上传后进入待确认状态，不会立即影响线上界面；按输出里的 `preview_url`（格式 `/skins/preview/<skin_id>?target=pending`）让用户在浏览器打开预览页查看效果并确认。预览页桌面端固定提供“系统组件”和“系统设置”两个静态标签页（支持切换、不支持关闭），用于检查打开的标签栏、Element Plus 标准组件和设置页样式；PC 预览工具栏还支持切换 Windows / Mac Dock 模式，用于分别检查两种任务栏/Dock 样式；Element Plus 变量必须按 `python3 cli.py docs skin` 中的变量定制规范成组覆盖。宿主会把皮肤样式和脚本注入到内置/外置应用、应用开发预览、首页小部件与设置页的同源 iframe 中，脚本需兼容 `ctx.surface === 'frame'` 的 iframe 上下文，仅用于宿主页面的装饰层应在该上下文跳过。不要自己启动本地 HTTP 服务，也不要用文件接口或数据库直接写 `skins/` 目录。用户确认前可反复修改版本号后重新 `skin submit` 覆盖待确认包；用户确认后旧版本自动备份并生效。皮肤提交只对管理员连接开放，普通连接会得到 `SKIN_FORBIDDEN`。
 
 ## 日程
 

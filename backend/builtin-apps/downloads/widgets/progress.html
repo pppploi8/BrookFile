@@ -206,6 +206,7 @@
     text-align: center;
   }
   .state-retry {
+    flex: 0 0 auto;
     padding: 4px 10px;
     border: 1px solid var(--line);
     border-radius: 999px;
@@ -213,6 +214,7 @@
     color: var(--accent);
     font: inherit;
     font-size: 10px;
+    line-height: 1.4;
     cursor: pointer;
   }
 </style>
@@ -293,6 +295,7 @@
       var items = [];
       var daemon = null;
       var loading = false;
+      var reloadQueued = false;
       var loadedOnce = false;
       var loadError = false;
       var loadErrorText = '';
@@ -443,7 +446,7 @@
 
       function render() {
         renderSummary();
-        errorEl.hidden = !loadError;
+        errorEl.hidden = !loadError || !items.length;
         errorEl.textContent = loadError ? loadErrorText : '';
         listEl.innerHTML = '';
         if (loading && !loadedOnce) {
@@ -454,12 +457,18 @@
           return;
         }
         if (loadError && !items.length) {
+          var stateEl = document.createElement('div');
+          stateEl.className = 'state';
+          var stateTextEl = document.createElement('div');
+          stateTextEl.textContent = loadErrorText;
+          stateEl.appendChild(stateTextEl);
           var retryEl = document.createElement('button');
           retryEl.type = 'button';
-          retryEl.className = 'state state-retry';
+          retryEl.className = 'state-retry';
           retryEl.textContent = text.retry;
           retryEl.addEventListener('click', function () { load(); });
-          listEl.appendChild(retryEl);
+          stateEl.appendChild(retryEl);
+          listEl.appendChild(stateEl);
           return;
         }
         if (!items.length) {
@@ -475,7 +484,11 @@
       }
 
       function load() {
-        if (loading) return;
+        if (loading) {
+          reloadQueued = true;
+          return;
+        }
+        reloadQueued = false;
         loading = true;
         if (!loadedOnce) render();
         var bridge = window.bf;
@@ -494,12 +507,20 @@
           items = sortItems(result && Array.isArray(result.items) ? result.items : []);
           daemon = result && result.daemon ? result.daemon : null;
           render();
+          if (reloadQueued) {
+            reloadQueued = false;
+            load();
+          }
         }).catch(function (error) {
           loading = false;
           loadError = true;
           var code = error && error.fail_code;
           loadErrorText = (code === 'NOT_LOGGED_IN' || code === 'APP_NOT_AVAILABLE') ? text.unavailable : text.loadFailed;
           render();
+          if (reloadQueued) {
+            reloadQueued = false;
+            load();
+          }
         });
       }
 
@@ -508,6 +529,12 @@
         if (event.origin !== location.origin) return;
         if (event.data && event.data.type === 'bf-widget-refresh') load();
       });
+      if (window.bf && typeof window.bf.onPush === 'function') {
+        window.bf.onPush(function (data) {
+          if (data && data.type && String(data.type).indexOf('downloads.') !== 0) return;
+          load();
+        });
+      }
       document.addEventListener('visibilitychange', function () {
         if (document.visibilityState === 'visible') load();
       });

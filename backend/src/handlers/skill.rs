@@ -12,7 +12,9 @@ use std::sync::{Mutex, OnceLock};
 pub const SKILL_INSTALL_DOC: &str = include_str!("../../skill/INSTALL.md");
 pub const SKILL_PACKAGE_DOC: &str = include_str!("../../skill/SKILL.md");
 pub const SKILL_APP_DOC: &str = include_str!("../../../api/apps.md");
+pub const SKILL_SKIN_DOC: &str = include_str!("../../../api/skins.md");
 pub const SKILL_CLI: &str = include_str!("../../skill/cli.py");
+pub const SKILL_CLI_VERSION: &str = "1";
 
 fn ok(data: Value) -> HttpResponse {
     HttpResponse::Ok().json(json!({ "success": true, "data": data }))
@@ -1276,12 +1278,15 @@ fn start_dev_session(
     app_id: &str,
     target: &str,
 ) -> Result<(), String> {
+    let package = crate::handlers::apps::dev_package(app_id, target)?;
+    crate::handlers::apps::ensure_dev_dirs(app_id, &package.record.manifest.dirs)?;
     let revision = format!("{}", chrono::Utc::now().timestamp_millis());
     state
         .ai
         .models
         .dev_session_model
         .upsert(app_id, &conn.user_id, Some(&conn.id), target, &revision)?;
+    let _ = state.ai.models.dev_data_model.touch(app_id);
     state.apps.stop_dev_runtime(app_id, &conn.user_id);
     state.ai.models.dev_session_model.set_running(app_id, false)?;
     Ok(())
@@ -1837,6 +1842,10 @@ pub async fn docs_skill() -> HttpResponse {
 
 pub async fn docs_app() -> HttpResponse {
     HttpResponse::Ok().content_type("text/markdown; charset=utf-8").body(SKILL_APP_DOC)
+}
+
+pub async fn docs_skin() -> HttpResponse {
+    HttpResponse::Ok().content_type("text/markdown; charset=utf-8").body(SKILL_SKIN_DOC)
 }
 
 pub async fn docs_cli() -> HttpResponse {

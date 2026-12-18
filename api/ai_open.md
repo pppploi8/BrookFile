@@ -120,10 +120,11 @@ curl -X POST https://你的域名/api/open/v1/system/notify \
 | 接口 | 请求 | 说明 |
 | --- | --- | --- |
 | `/api/ai/admin/apps/list` | `{}` | 全部应用（含待上架、待确认更新）；含 `renderMode`、`devName`、`devRenderMode`、`permissions`、`pendingPermissions`、`devPermissions` |
-| `/api/ai/admin/apps/publish` | `{ id }` | 上架；上架后才对普通用户可见 |
+| `/api/ai/admin/apps/dev_open` | `{ id }` | 启动或唤醒调试会话，自动生成全局调试目录、启动 dev 运行时并刷新 TTL；会话不存在返回 `DEV_SESSION_NOT_FOUND` |
+| `/api/ai/admin/apps/publish` | `{ id }` | 上架；上架后才对普通用户可见，保留全局调试数据供后续调试复用 |
 | `/api/ai/admin/apps/unpublish` | `{ id }` | 下架并停止该应用的后台脚本与连接 |
-| `/api/ai/admin/apps/delete` | `{ id }` | 删除应用；运行中的后台脚本一并停止 |
-| `/api/ai/admin/apps/accept_update` | `{ id }` | 接受 `pending/` 更新并替换当前版本 |
+| `/api/ai/admin/apps/delete` | `{ id }` | 删除应用；运行中的后台脚本一并停止，并清理全局调试数据 |
+| `/api/ai/admin/apps/accept_update` | `{ id }` | 接受 `pending/` 更新并替换当前版本，保留全局调试数据 |
 | `/api/ai/admin/apps/reject_update` | `{ id }` | 拒绝更新并删除 `pending/` |
 | `/api/ai/admin/apps/export` | `{ id? }` | 返回 `application/zip` 包；不带 `id` 时导出全部 |
 | `/api/ai/admin/apps/import` | `multipart/form-data`，字段 `package` | 导入 zip；`meta.json` 决定 `app_id`，重复返回 `APP_ID_TAKEN` |

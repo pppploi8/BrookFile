@@ -160,6 +160,10 @@ backend/src/
 
 - 应用是「静态站点 + 可选 QuickJS 脚本」，清单规范见 `api/apps.md`，提交/上架/权限见 `api/ai_open.md`，Skill CLI 见 `api/skill.md`
 
+- Skill CLI 的 `CLI_VERSION` 与服务端 `handlers/skill.rs` 的 `SKILL_CLI_VERSION` 独立于服务端版本维护，遵循通用版本号规则：已提交后 `backend/skill/cli.py` 功能有变化时在下次提交同步递增一次，未提交的开发阶段不反复升级版本，CLI 本身无变化不修改；CLI 请求带 `X-BF-CLI-Version`，版本不一致或未携带版本时服务端在 JSON 响应顶层追加 `tips` 字段并附带 `X-BF-CLI-Update` / `X-BF-CLI-Notice` 响应头，CLI 将 `tips` 输出到 stdout 提示重新下载 `/ai/skill/cli.py`
+
+- 调试数据保存在工作目录全局 `dev-apps/<app_id>/<dir_key>`，保留 30 天；转正不清理，AI 可用 `app dev clean` 主动清理，30 天未启用调试由维护任务强制清理，`app dev destroy` 或管理员删除应用时立即清理
+
 - `app.json` 的 `icon` 必填，支持包内单色线性 SVG（≤64 KB）或 PNG/JPEG/WebP/GIF 图片（≤512 KB）；`render` 默认 `embedded`，仅用户明确要求全屏才用 `full`；首页小部件不单独声明图标，统一复用应用图标，AI 不需要为小部件上传图标
 
 - 更新包先进入 `pending/`，必须由管理员在应用管理中确认；不要在代码里自动接受更新
@@ -177,6 +181,8 @@ backend/src/
 - SQLite，连接池 r2d2，SQL 使用 `params![]` 宏
 
 - 表结构定义在 `database.rs` 的 `init_tables()` 中
+
+- 数据库 schema 版本号遵循通用规则：未提交的开发阶段可反复调整表结构，不得反复升级版本号；代码已提交（已有用户数据）后再修改表结构才升级版本并处理旧库兼容迁移
 
 - 修改表结构时必须同步更新 `database/{模块}.md` 文档
 
@@ -306,6 +312,8 @@ frontend/src/
 - 强目标定义允许独立循环推进，弱目标需要反复确认
 
 ## 通用规则
+
+- 所有版本号（数据库 schema 版本、CLI_VERSION / SKILL_CLI_VERSION 等）只在代码提交时递增：未提交说明仍在开发阶段，可以反复修改功能，不得反复更新版本号；已提交说明已有用户使用，之后修改对应功能或数据结构才需要升级版本并处理升级兼容
 
 - 计划修改后端/前端原有功能（非新增功能）之前，必须先向用户说明改动内容和影响，经用户确认后再执行
 

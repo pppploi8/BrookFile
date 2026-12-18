@@ -169,7 +169,57 @@
     };
   }
 
+  var bridgeChannels = {};
+
+  function bridgeChannel(name) {
+    var key = String(name || '');
+    var state = bridgeChannels[key];
+    if (!state) {
+      state = { apis: [], open: false };
+      bridgeChannels[key] = state;
+      postBridge('bf:bridge-channel-open', { appId: appId, channel: key });
+    }
+    var handlers = [];
+    var api = {
+      name: key,
+      onmessage: null,
+      onopen: null,
+      onclose: null,
+      onpeers: null,
+      onMessage: function (handler) {
+        if (typeof handler === 'function') handlers.push(handler);
+        return api;
+      },
+      send: function (data) {
+        if (!state.open) throw fail('APP_CHANNEL_CLOSED');
+        postBridge('bf:bridge-channel-send', { appId: appId, channel: key, data: data });
+        return api;
+      },
+      broadcast: function (data) {
+        return api.send(data);
+      },
+      peers: function () { return []; },
+      close: function () {
+        var index = state.apis.indexOf(entry);
+        if (index >= 0) state.apis.splice(index, 1);
+        if (!state.apis.length) {
+          delete bridgeChannels[key];
+          postBridge('bf:bridge-channel-close', { appId: appId, channel: key });
+        }
+      }
+    };
+    var entry = { api: api, handlers: handlers };
+    state.apis.push(entry);
+    if (state.open) {
+      setTimeout(function () {
+        if (state.open && typeof api.onopen === 'function') try { api.onopen(); } catch (e) {}
+      }, 0);
+    }
+    return api;
+  }
+
   function channel(name) {
+    if (useBridge) return bridgeChannel(name);
     var handlers = [];
     var peers = [];
     var socket = null;
@@ -884,6 +934,45 @@
       if (data.type === 'bf:bridge-push' && data.appId === appId) {
         for (var p = 0; p < pushHandlers.length; p++) {
           try { pushHandlers[p](data.data); } catch (e) {}
+        }
+        return;
+      }
+      if (data.type === 'bf:bridge-channel-ready' && data.appId === appId) {
+        var readyState = bridgeChannels[String(data.channel || '')];
+        if (readyState) {
+          readyState.open = true;
+          for (var c = 0; c < readyState.apis.length; c++) {
+            try {
+              if (typeof readyState.apis[c].api.onopen === 'function') readyState.apis[c].api.onopen();
+            } catch (e) {}
+          }
+        }
+        return;
+      }
+      if (data.type === 'bf:bridge-channel-closed' && data.appId === appId) {
+        var closedState = bridgeChannels[String(data.channel || '')];
+        if (closedState) {
+          closedState.open = false;
+          for (var cc = 0; cc < closedState.apis.length; cc++) {
+            try {
+              if (typeof closedState.apis[cc].api.onclose === 'function') closedState.apis[cc].api.onclose();
+            } catch (e) {}
+          }
+        }
+        return;
+      }
+      if (data.type === 'bf:bridge-channel-data' && data.appId === appId) {
+        var channelState = bridgeChannels[String(data.channel || '')];
+        if (channelState) {
+          for (var ci = 0; ci < channelState.apis.length; ci++) {
+            var entry = channelState.apis[ci];
+            for (var ch = 0; ch < entry.handlers.length; ch++) {
+              try { entry.handlers[ch](data.data); } catch (e) {}
+            }
+            try {
+              if (typeof entry.api.onmessage === 'function') entry.api.onmessage(data.data);
+            } catch (e) {}
+          }
         }
         return;
       }

@@ -4,6 +4,8 @@ const KEY = 'notes';
 const INDEX_PATH = '.brookfile/notes-notebooks.json';
 const SEARCH_DIR = '.brookfile/notes-index';
 const QUICK_NOTE_SETTING_PATH = '.brookfile/quick-note-widget.json';
+const SYNC_SETTING_PATH = '.brookfile/note-sync.json';
+const collabSeeding = {};
 
 function fail(message, code) {
   const err = new Error(message);
@@ -202,6 +204,85 @@ function noteFullPath(notebookId, path) {
   return cleanPath(notebookId) + '/' + cleanPath(path);
 }
 
+function syncKey(notebookId, path) {
+  return cleanPath(notebookId) + '/' + cleanPath(path);
+}
+
+function readSyncSettings() {
+  try {
+    const parsed = JSON.parse(fs.read(KEY, SYNC_SETTING_PATH));
+    const disabled = Array.isArray(parsed && parsed.disabled)
+      ? parsed.disabled.filter(function (item) { return typeof item === 'string' && item; })
+      : [];
+    return { disabled: disabled };
+  } catch (e) {
+    return { disabled: [] };
+  }
+}
+
+function writeSyncSettings(settings) {
+  try { fs(KEY).mkdir('.brookfile'); } catch (e) {}
+  const disabled = [];
+  for (const item of (settings && settings.disabled) || []) {
+    if (typeof item === 'string' && item && disabled.indexOf(item) < 0) disabled.push(item);
+  }
+  fs.write(KEY, SYNC_SETTING_PATH, JSON.stringify({ disabled: disabled }, null, 2));
+}
+
+function notebookEncrypted(notebookId) {
+  return !!exists(cleanPath(notebookId) + '/.notebook.sig');
+}
+
+function quickNoteSyncKey() {
+  const selection = readQuickNoteSetting();
+  return selection ? syncKey(selection.notebookId, selection.path) : '';
+}
+
+function getNoteSyncState(notebookId, path) {
+  const encrypted = notebookEncrypted(notebookId);
+  if (encrypted) return { sync_enabled: false, sync_forced: false };
+  const key = syncKey(notebookId, path);
+  const forced = quickNoteSyncKey() === key;
+  const settings = readSyncSettings();
+  return {
+    sync_enabled: forced || settings.disabled.indexOf(key) < 0,
+    sync_forced: forced
+  };
+}
+
+function moveSyncKey(oldKey, newKey) {
+  const settings = readSyncSettings();
+  const index = settings.disabled.indexOf(oldKey);
+  if (index >= 0) {
+    settings.disabled.splice(index, 1);
+    if (settings.disabled.indexOf(newKey) < 0) settings.disabled.push(newKey);
+    writeSyncSettings(settings);
+  }
+  const selection = readQuickNoteSetting();
+  if (selection && syncKey(selection.notebookId, selection.path) === oldKey) {
+    const slash = newKey.indexOf('/');
+    if (slash > 0) {
+      const notebookId = newKey.slice(0, slash);
+      const path = newKey.slice(slash + 1);
+      try { fs(KEY).mkdir('.brookfile'); } catch (e) {}
+      fs.write(KEY, QUICK_NOTE_SETTING_PATH, JSON.stringify({ notebook_id: notebookId, note_path: path }, null, 2));
+      return true;
+    }
+  }
+  return false;
+}
+
+function removeSyncKeys(keys) {
+  const remove = new Set(keys);
+  const settings = readSyncSettings();
+  const kept = settings.disabled.filter(function (item) { return !remove.has(item); });
+  if (kept.length !== settings.disabled.length) writeSyncSettings({ disabled: kept });
+}
+
+function notifyQuickNoteChanged() {
+  try { push.send({ type: 'notes.quick_note_changed' }); } catch (e) {}
+}
+
 export async function noteRead(payload) {
   const notebookId = cleanPath(payload.notebookId);
   const path = cleanPath(payload.path);
@@ -210,10 +291,37 @@ export async function noteRead(payload) {
   try {
     const content = fs.read(KEY, full);
     const result = hash.file(KEY, full, 'sha256');
-    return { success: true, content: content, hash: result.hash };
+    const sync = getNoteSyncState(notebookId, path);
+    return {
+      success: true,
+      content: content,
+      hash: result.hash,
+      sync_enabled: sync.sync_enabled,
+      sync_forced: sync.sync_forced
+    };
   } catch (e) {
     return { success: false, fail_code: 'FILE_READ_ERROR' };
   }
+}
+
+export async function noteSyncSet(payload) {
+  payload = payload || {};
+  const notebookId = cleanPath(payload.notebookId);
+  const path = cleanPath(payload.path);
+  const full = noteFullPath(notebookId, path);
+  if (!exists(full)) return { success: false, fail_code: 'NOTE_NOT_FOUND' };
+  if (notebookEncrypted(notebookId)) return { success: false, fail_code: 'ENCRYPTED_NOTEBOOK' };
+  const enabled = payload.enabled !== false;
+  const key = syncKey(notebookId, path);
+  if (!enabled && quickNoteSyncKey() === key) {
+    return { success: false, fail_code: 'QUICK_NOTE_WIDGET_IN_USE' };
+  }
+  const settings = readSyncSettings();
+  let disabled = settings.disabled.filter(function (item) { return item !== key; });
+  if (!enabled) disabled.push(key);
+  writeSyncSettings({ disabled: disabled });
+  const sync = getNoteSyncState(notebookId, path);
+  return { success: true, sync_enabled: sync.sync_enabled, sync_forced: sync.sync_forced };
 }
 
 export async function noteSave(payload) {
@@ -331,11 +439,27 @@ export async function quickNoteSelect(payload) {
   }
   try { fs(KEY).mkdir('.brookfile'); } catch (e) {}
   fs.write(KEY, QUICK_NOTE_SETTING_PATH, JSON.stringify({ notebook_id: notebookId, note_path: notePath }, null, 2));
-  return { success: true, notebook_id: notebookId, note_path: notePath, notebook_name: resolved.notebookName, title: resolved.title };
+  const key = syncKey(notebookId, notePath);
+  const settings = readSyncSettings();
+  const disabled = settings.disabled.filter(function (item) { return item !== key; });
+  if (disabled.length !== settings.disabled.length) writeSyncSettings({ disabled: disabled });
+  notifyQuickNoteChanged();
+  return {
+    success: true,
+    notebook_id: notebookId,
+    note_path: notePath,
+    notebook_name: resolved.notebookName,
+    title: resolved.title,
+    sync_enabled: true,
+    sync_forced: true
+  };
 }
 
 export async function quickNoteClear() {
+  let hadSelection = false;
+  try { hadSelection = !!fs.read(KEY, QUICK_NOTE_SETTING_PATH); } catch (e) {}
   try { fs.delete(KEY, QUICK_NOTE_SETTING_PATH); } catch (e) {}
+  if (hadSelection) notifyQuickNoteChanged();
   return { success: true };
 }
 
@@ -362,33 +486,17 @@ export async function quickNoteWidgetGet() {
       note_path: resolved.path,
       title: resolved.title,
       content: content,
-      hash: digest.hash
+      hash: digest.hash,
+      sync_enabled: true,
+      sync_forced: true
     };
   } catch (e) {
     return { success: true, configured: false, reason: 'NOTE_NOT_FOUND' };
   }
 }
 
-export async function quickNoteWidgetSave(payload) {
-  const selection = readQuickNoteSetting();
-  const resolved = resolveQuickNote(selection);
-  if (!resolved.ok) return { success: true, configured: false, reason: resolved.error };
-  const content = String(payload && payload.content != null ? payload.content : '');
-  const previousHash = String((payload && payload.hash) || '');
-  if (previousHash) {
-    try {
-      const current = hash.file(KEY, resolved.full, 'sha256');
-      if (current.hash !== previousHash) {
-        return { success: true, conflict: true, content: fs.read(KEY, resolved.full), hash: current.hash };
-      }
-    } catch (e) {}
-  }
-  fs.write(KEY, resolved.full, content);
-  try { fs.delete(KEY, resolved.full.replace(/\.md$/i, '.yjs')); } catch (e) {}
-  let hashValue = '';
-  try { hashValue = hash.file(KEY, resolved.full, 'sha256').hash; } catch (e) {}
-  try { background.submit('buildNoteIndex', { notebookId: resolved.notebookId }); } catch (e) {}
-  return { success: true, configured: true, hash: hashValue };
+export async function quickNoteWidgetSave() {
+  return { success: false, fail_code: 'REALTIME_SYNC_ONLY' };
 }
 
 export async function noteSaveConflict(payload) {
@@ -422,13 +530,15 @@ export async function noteRename(payload) {
   const full = noteFullPath(notebookId, oldPath);
   if (!exists(full)) return { success: false, fail_code: 'NOTE_NOT_FOUND' };
   if (newName === baseName(full)) return { success: true, new_path: oldPath };
+  const newPath = dirName(oldPath) ? dirName(oldPath) + '/' + newName : newName;
   try {
     fs.rename(KEY, full, newName);
   } catch (e) {
     return { success: false, fail_code: 'FILE_WRITE_ERROR' };
   }
   try { fs.rename(KEY, full.replace(/\.md$/i, '.yjs'), newName.replace(/\.md$/i, '.yjs')); } catch (e) {}
-  const newPath = dirName(oldPath) ? dirName(oldPath) + '/' + newName : newName;
+  const quickChanged = moveSyncKey(syncKey(notebookId, oldPath), syncKey(notebookId, newPath));
+  if (quickChanged) notifyQuickNoteChanged();
   return { success: true, new_path: newPath };
 }
 
@@ -446,19 +556,34 @@ export async function noteMove(payload) {
   const parent = dirName(target);
   if (parent) fs(KEY).mkdir(parent);
   fs.write(KEY, target, content);
+  const sourceYjs = full.replace(/\.md$/i, '.yjs');
+  const targetYjs = target.replace(/\.md$/i, '.yjs');
+  try {
+    if (exists(sourceYjs)) fs.write(KEY, targetYjs, fs.read(KEY, sourceYjs, 'base64'), 'base64');
+  } catch (e) {}
   fs.delete(KEY, full);
-  try { fs.delete(KEY, full.replace(/\.md$/i, '.yjs')); } catch (e) {}
+  try { fs.delete(KEY, sourceYjs); } catch (e) {}
+  const quickChanged = moveSyncKey(syncKey(notebookId, sourcePath), syncKey(notebookId, destination));
+  if (quickChanged) notifyQuickNoteChanged();
   return { success: true, new_path: destination };
 }
 
 export async function noteBatchDelete(payload) {
   const notebookId = cleanPath(payload.notebookId);
   const paths = Array.isArray(payload.paths) ? payload.paths : [];
+  const removedKeys = [];
+  const quickKey = quickNoteSyncKey();
+  let quickAffected = false;
   for (const item of paths) {
     const full = noteFullPath(notebookId, item);
+    const key = syncKey(notebookId, item);
+    removedKeys.push(key);
+    if (quickKey === key) quickAffected = true;
     try { fs.delete(KEY, full); } catch (e) {}
     try { fs.delete(KEY, full.replace(/\.md$/i, '.yjs')); } catch (e) {}
   }
+  removeSyncKeys(removedKeys);
+  if (quickAffected) notifyQuickNoteChanged();
   try { background.submit('buildNoteIndex', { notebookId: notebookId }); } catch (e) {}
   return { success: true };
 }
@@ -469,7 +594,15 @@ export async function noteDeleteFolder(payload) {
   if (rel === 'attachment' || rel.startsWith('attachment/')) return { success: false, fail_code: 'INVALID_PARAM' };
   const full = noteFullPath(notebookId, rel);
   if (!exists(full)) return { success: false, fail_code: 'PATH_NOT_FOUND' };
+  const prefix = syncKey(notebookId, rel) + '/';
+  const removedKeys = readSyncSettings().disabled.filter(function (item) {
+    return item === syncKey(notebookId, rel) || item.indexOf(prefix) === 0;
+  });
+  const quickKey = quickNoteSyncKey();
+  const quickAffected = quickKey === syncKey(notebookId, rel) || quickKey.indexOf(prefix) === 0;
+  removeSyncKeys(removedKeys);
   fs.delete(KEY, full);
+  if (quickAffected) notifyQuickNoteChanged();
   try { background.submit('buildNoteIndex', { notebookId: notebookId }); } catch (e) {}
   return { success: true };
 }
@@ -690,27 +823,62 @@ function collabKey(notebookId, path) {
   return notebookId + '/' + path;
 }
 
+function normalizeCollabTarget(target) {
+  if (!target || typeof target !== 'object') return null;
+  if (target.kind && target.kind !== 'notebook') return null;
+  const id = safeCleanPath(target.id);
+  const path = safeCleanPath(target.path);
+  if (!id || !path || !/\.md$/i.test(path)) return null;
+  if (path === 'attachment' || path.startsWith('attachment/')) return null;
+  return { target: { kind: 'notebook', id: id, path: path }, full: collabKey(id, path) };
+}
+
 channel.on('notes', function (data, from) {
-  if (!data || data.type === 'update') {
-    if (data && data.target) channel.broadcast('notes', data, from);
-    return;
-  }
-  const target = data.target || {};
-  if (!target.id || !target.path) return;
-  const full = collabKey(String(target.id), String(target.path));
+  if (!data || typeof data !== 'object') return;
+  const parsed = normalizeCollabTarget(data.target);
+  if (!parsed) return;
+  const full = parsed.full;
+  const target = parsed.target;
   if (data.type === 'join') {
+    const statePath = full.replace(/\.md$/i, '.yjs');
     let text = '';
     let state = '';
     try { text = fs.read(KEY, full); } catch (e) {}
-    try { state = fs.read(KEY, full.replace(/\.md$/i, '.yjs'), 'base64'); } catch (e) {}
-    channel.send(from, { type: 'snapshot', target: data.target, state: state || '', text: text });
+    try { state = fs.read(KEY, statePath, 'base64'); } catch (e) {}
+    if (state) {
+      delete collabSeeding[full];
+      channel.send(from, { type: 'snapshot', target: target, state: state });
+      return;
+    }
+    if (!text) {
+      delete collabSeeding[full];
+      channel.send(from, { type: 'snapshot', target: target, state: '', text: '' });
+      return;
+    }
+    const now = Date.now();
+    const seed = collabSeeding[full];
+    if (seed && seed.peer !== from && now - seed.at < 3000) {
+      channel.send(from, { type: 'wait', target: target });
+      return;
+    }
+    collabSeeding[full] = { peer: from, at: now };
+    channel.send(from, { type: 'snapshot', target: target, state: '', text: text, initialize: true });
     return;
   }
   if (data.type === 'snapshot') {
     const parent = dirName(full);
     if (parent) fs(KEY).mkdir(parent);
-    if (typeof data.text === 'string') fs.write(KEY, full, data.text);
-    if (data.state) fs.write(KEY, full.replace(/\.md$/i, '.yjs'), String(data.state), 'base64');
+    const statePath = full.replace(/\.md$/i, '.yjs');
+    if (typeof data.text === 'string') {
+      fs.write(KEY, full, data.text);
+      try { background.submit('buildNoteIndex', { notebookId: target.id }); } catch (e) {}
+    }
+    if (typeof data.state === 'string' && data.state) {
+      fs.write(KEY, statePath, data.state, 'base64');
+    }
+    delete collabSeeding[full];
+    channel.send(from, { type: 'ack', target: target, seq: Number(data.seq) || 0 });
+    return;
   }
 });
 

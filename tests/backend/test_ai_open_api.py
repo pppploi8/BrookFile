@@ -7,6 +7,7 @@ import base64
 import socket
 import struct
 import subprocess
+import requests
 import tempfile
 import threading
 import zipfile
@@ -207,10 +208,26 @@ def test_ai_open(session, root_path):
     cli = session.get(f'{BASE_URL}/ai/skill/cli.py')
     assert cli.status_code == 200 and cli.text.startswith('#!/usr/bin/env python3')
     assert 'skill.json' in cli.text and 'Path.home()' not in cli.text
+    cli_version = cli.text.split('CLI_VERSION = "', 1)[1].split('"', 1)[0]
 
     print('--- Skill 文件接口 ---')
     roots = skill(token, '/api/skill/fs/roots')
     assert roots['roots'][0]['permission'] == 'all'
+    headers = {'Authorization': 'Bearer ' + token}
+    mismatched = requests.post(f'{BASE_URL}/api/skill/fs/roots', json={}, headers={**headers, 'X-BF-CLI-Version': '0'})
+    mismatched_data = mismatched.json()
+    assert mismatched_data.get('success') and mismatched_data.get('tips'), mismatched_data
+    assert '/ai/skill/cli.py' in mismatched_data['tips'], mismatched_data
+    assert mismatched.headers.get('X-BF-CLI-Update') == cli_version, mismatched.headers
+    assert '/ai/skill/cli.py' in mismatched.headers.get('X-BF-CLI-Notice', ''), mismatched.headers
+    matched = requests.post(f'{BASE_URL}/api/skill/fs/roots', json={}, headers={**headers, 'X-BF-CLI-Version': cli_version})
+    matched_data = matched.json()
+    assert matched_data.get('success') and 'tips' not in matched_data, matched_data
+    assert 'X-BF-CLI-Update' not in matched.headers, matched.headers
+    plain = requests.post(f'{BASE_URL}/api/skill/fs/roots', json={}, headers=headers)
+    plain_data = plain.json()
+    assert plain_data.get('success') and 'tips' in plain_data and '/ai/skill/cli.py' in plain_data['tips'], plain_data
+    assert plain.headers.get('X-BF-CLI-Update') == cli_version, plain.headers
 
     skill(token, '/api/skill/fs/write', {'path': 'docs/a.txt', 'data': 'hello brookfile'})
     body = skill(token, '/api/skill/fs/read', {'path': 'docs/a.txt'}, raw=True).content.decode()
@@ -406,6 +423,8 @@ export function pingBg() { return { ok: true }; }
         'id': 'schedule', 'bindings': [{'dir_key': 'data', 'path': 'schedule'}],
     })
     assert resp.json().get('success'), resp.text
+    resp = session.post(f'{BASE_URL}/api/ai/apps/enable', json={'id': 'schedule', 'enabled': True})
+    assert resp.json().get('success'), resp.text
 
     print('--- 日程：CLI 管理 ---')
     cli_list = skill(token, '/api/skill/app/call', {
@@ -438,6 +457,8 @@ export function pingBg() { return { ok: true }; }
     resp = session.post(f'{BASE_URL}/api/ai/apps/bindings/save', json={
         'id': 'notes', 'bindings': [{'dir_key': 'notes', 'path': 'docs'}],
     })
+    assert resp.json().get('success'), resp.text
+    resp = session.post(f'{BASE_URL}/api/ai/apps/enable', json={'id': 'notes', 'enabled': True})
     assert resp.json().get('success'), resp.text
     opened = session.post(f'{BASE_URL}/api/apps/notes/notebookOpen', json={
         'path': 'hook-note', 'name': '钩子笔记', 'description': '', 'encrypted': False,
@@ -649,11 +670,88 @@ export function pingBg() { return { ok: true }; }
     call = session.post(f'{BASE_URL}/api/apps/test-app/hello', json={})
     assert call.json()['data']['v'] == 2
 
-    print('--- 应用：dev 启动必须由 CLI 绑定目录 ---')
+    print('--- 应用：dev 自动生成全局调试目录 ---')
+    resp = session.post(f'{BASE_URL}/api/ai/access/save', json={'dirs': [], 'memory_dir': None})
+    assert resp.json().get('success'), resp.text
     package = io.BytesIO()
     with zipfile.ZipFile(package, 'w') as zf:
         zf.writestr('app.json', json.dumps({
             'api': 1, 'name': 'Dev Dir App', 'version': '1.0.0', 'form': 'static', 'render': 'full',
+            'icon': 'icon.svg',
+            'dirs': [{'key': 'data', 'name': '调试数据'}, {'key': 'cache', 'name': '缓存'}],
+            'entry': {'script': 'main.js', 'method': 'hello'},
+            'page': 'index.html',
+        }, ensure_ascii=False))
+        zf.writestr('meta.json', json.dumps({'app_id': 'dev-dir-test'}))
+        zf.writestr('icon.svg', ICON_SVG)
+        zf.writestr('main.js', "import { fs, dirs } from 'bf';\n"
+                              "export function hello() { return { ok: true }; }\n"
+                              "export function probe() {\n"
+                              "  fs.write('data', 'probe.txt', 'debug-access');\n"
+                              "  const text = fs.read('data', 'probe.txt');\n"
+                              "  fs.remove('data', 'probe.txt');\n"
+                              "  return { text, dir: dirs.path('data') };\n"
+                              "}\n")
+        zf.writestr('index.html', '<html><body>dev</body></html>')
+    files = {'package': ('package.zip', package.getvalue(), 'application/zip')}
+    resp = session.post(f'{BASE_URL}/api/skill/app/submit', params={'dev': '1'}, files=files,
+                        headers={'Authorization': 'Bearer ' + token}, timeout=60)
+    data = resp.json()
+    assert data.get('success') and data['data']['status'] == 'dev', data
+    workdir = os.path.dirname(os.path.normpath(root_path))
+    expected_root = os.path.join(workdir, 'dev-apps', 'dev-dir-test')
+    expected = os.path.join(expected_root, 'data')
+    expected_cache = os.path.join(expected_root, 'cache')
+    assert os.path.isdir(expected) and os.listdir(expected) == [], expected
+    assert os.path.isdir(expected_cache) and os.listdir(expected_cache) == [], expected_cache
+    status = skill(token, '/api/skill/app/dev/status', {'app_id': 'dev-dir-test'})
+    assert status['running'] is False, status
+    assert 'missing_dirs' not in status, status
+    assert os.path.normpath(status['dirs'][0]['path']) == os.path.normpath(expected), status
+    assert os.path.normpath(status['dirs'][1]['path']) == os.path.normpath(expected_cache), status
+    admin = session.post(f'{BASE_URL}/api/ai/admin/apps/list', json={}).json()['data']['items']
+    dev_admin = next(i for i in admin if i['id'] == 'dev-dir-test')
+    assert dev_admin['devName'] == 'Dev Dir App', dev_admin
+    assert dev_admin['devRenderMode'] == 'fullscreen', dev_admin
+    resp = session.post(f'{BASE_URL}/api/skill/app/dev/bind', json={'app_id': 'dev-dir-test', 'key': 'data', 'path': 'docs'},
+                        headers={'Authorization': 'Bearer ' + token})
+    assert resp.status_code == 404 or '<html' in resp.text, resp.text
+    resp = session.post(f'{BASE_URL}/api/ai/admin/apps/dev_open', json={'id': 'dev-dir-test'})
+    assert resp.json().get('success'), resp.text
+    status = skill(token, '/api/skill/app/dev/status', {'app_id': 'dev-dir-test'})
+    assert status['running'] is True and status['available'] is True, status
+    probe = session.post(f'{BASE_URL}/api/dev-apps/dev-dir-test/probe', json={}).json()
+    assert probe.get('success'), probe
+    assert probe['data']['text'] == 'debug-access', probe
+    probe_dir = probe['data']['dir']
+    if probe_dir.startswith('\\\\?\\'):
+        probe_dir = probe_dir[4:]
+    assert os.path.normpath(probe_dir) == os.path.normpath(expected), probe
+    assert os.listdir(expected) == [], os.listdir(expected)
+    persist_file = os.path.join(expected, 'persist.txt')
+    with open(persist_file, 'w', encoding='utf-8') as f:
+        f.write('keep-dev-data')
+    assert not os.path.exists(os.path.join(root_path, 'dev-apps')), 'dev dirs must not live in user root'
+    resp = session.post(f'{BASE_URL}/api/ai/admin/apps/dev_close', json={'id': 'dev-dir-test'})
+    assert resp.json().get('success'), resp.text
+    status = skill(token, '/api/skill/app/dev/status', {'app_id': 'dev-dir-test'})
+    assert status['running'] is False, status
+    resp = session.post(f'{BASE_URL}/api/skill/app/dev/resume', json={'app_id': 'dev-dir-test'},
+                        headers={'Authorization': 'Bearer ' + token})
+    assert resp.json().get('success'), resp.text
+    status = skill(token, '/api/skill/app/dev/status', {'app_id': 'dev-dir-test'})
+    assert status['running'] is True and status['available'] is True, status
+    resp = session.post(f'{BASE_URL}/api/ai/admin/apps/publish', json={'id': 'dev-dir-test'})
+    assert resp.json().get('success'), resp.text
+    assert os.path.isfile(persist_file), 'promotion must retain dev data'
+    resp = session.post(f'{BASE_URL}/api/skill/app/dev/status', json={'app_id': 'dev-dir-test'},
+                        headers={'Authorization': 'Bearer ' + token})
+    assert resp.json().get('fail_code') == 'DEV_SESSION_NOT_FOUND', resp.text
+
+    package = io.BytesIO()
+    with zipfile.ZipFile(package, 'w') as zf:
+        zf.writestr('app.json', json.dumps({
+            'api': 1, 'name': 'Dev Dir App', 'version': '1.1.0', 'form': 'static', 'render': 'full',
             'icon': 'icon.svg',
             'dirs': [{'key': 'data', 'name': '调试数据'}],
             'entry': {'script': 'main.js', 'method': 'hello'},
@@ -661,48 +759,30 @@ export function pingBg() { return { ok: true }; }
         }, ensure_ascii=False))
         zf.writestr('meta.json', json.dumps({'app_id': 'dev-dir-test'}))
         zf.writestr('icon.svg', ICON_SVG)
-        zf.writestr('main.js', 'export function hello() { return { ok: true }; }\n')
-        zf.writestr('index.html', '<html><body>dev</body></html>')
+        zf.writestr('main.js', "import { fs } from 'bf';\n"
+                              "export function hello() { fs.write('data', 'x.txt', 'v11'); return { v: 11 }; }\n")
+        zf.writestr('index.html', '<html><body>dev11</body></html>')
     files = {'package': ('package.zip', package.getvalue(), 'application/zip')}
-    resp = session.post(f'{BASE_URL}/api/skill/app/submit', params={'dev': '1'}, files=files,
+    resp = session.post(f'{BASE_URL}/api/skill/app/update', params={'dev': '1'}, files=files,
                         headers={'Authorization': 'Bearer ' + token}, timeout=60)
     data = resp.json()
     assert data.get('success') and data['data']['status'] == 'dev', data
-    status = skill(token, '/api/skill/app/dev/status', {'app_id': 'dev-dir-test'})
-    assert status['running'] is False, status
-    assert status['missing_dirs'] == ['data'], status
-    assert status['dirs'] == [], status
-    admin = session.post(f'{BASE_URL}/api/ai/admin/apps/list', json={}).json()['data']['items']
-    dev_admin = next(i for i in admin if i['id'] == 'dev-dir-test')
-    assert dev_admin['devName'] == 'Dev Dir App', dev_admin
-    assert dev_admin['devRenderMode'] == 'fullscreen', dev_admin
-    resp = session.post(f'{BASE_URL}/api/skill/app/dev/resume', json={'app_id': 'dev-dir-test'},
-                        headers={'Authorization': 'Bearer ' + token})
-    assert resp.json()['fail_code'] == 'DEV_DIR_NOT_BOUND', resp.text
-    assert not os.path.exists(os.path.join(root_path, '.dev-apps'))
-    expected = os.path.normpath(os.path.join(root_path, 'docs', 'dev-apps', 'dev-dir-test', 'data'))
-    resp = session.post(f'{BASE_URL}/api/skill/app/dev/bind', json={
-        'app_id': 'dev-dir-test', 'key': 'data', 'path': 'docs/dev-apps/dev-dir-test/data',
-    }, headers={'Authorization': 'Bearer ' + token})
+    assert os.path.isdir(expected) and os.path.isfile(persist_file), expected
+    resp = session.post(f'{BASE_URL}/api/ai/admin/apps/dev_open', json={'id': 'dev-dir-test'})
     assert resp.json().get('success'), resp.text
-    status = skill(token, '/api/skill/app/dev/status', {'app_id': 'dev-dir-test'})
-    actual = os.path.normpath(status['dirs'][0]['path'])
-    assert actual == expected, (actual, expected)
-    assert status['missing_dirs'] == [] and status['running'] is False, status
-    assert not os.path.exists(os.path.join(root_path, '.dev-apps'))
-    resp = session.post(f'{BASE_URL}/api/skill/app/dev/bind', json={
-        'app_id': 'dev-dir-test', 'key': 'data', 'path': '.dev-apps/dev-dir-test/data',
-    }, headers={'Authorization': 'Bearer ' + token})
-    assert resp.json()['fail_code'] == 'DEV_DIR_INVALID', resp.text
-    resp = session.post(f'{BASE_URL}/api/skill/app/dev/resume', json={'app_id': 'dev-dir-test'},
-                        headers={'Authorization': 'Bearer ' + token})
+    resp = session.post(f'{BASE_URL}/api/dev-apps/dev-dir-test/hello', json={})
+    assert resp.json()['data']['v'] == 11, resp.text
+    assert os.path.exists(os.path.join(expected, 'x.txt'))
+    resp = session.post(f'{BASE_URL}/api/ai/admin/apps/accept_update', json={'id': 'dev-dir-test'})
     assert resp.json().get('success'), resp.text
-    status = skill(token, '/api/skill/app/dev/status', {'app_id': 'dev-dir-test'})
-    assert status['running'] is True and status['available'] is True, status
-    resp = session.post(f'{BASE_URL}/api/skill/app/dev/destroy', json={'app_id': 'dev-dir-test'},
+    assert os.path.isfile(os.path.join(expected, 'x.txt')) and os.path.isfile(persist_file), 'accept update must retain dev data'
+    resp = session.post(f'{BASE_URL}/api/skill/app/dev/status', json={'app_id': 'dev-dir-test'},
                         headers={'Authorization': 'Bearer ' + token})
-    assert resp.json().get('success'), resp.text
-    assert not os.path.exists(expected)
+    assert resp.json().get('fail_code') == 'DEV_SESSION_NOT_FOUND', resp.text
+    skill(token, '/api/skill/app/dev/clean', {'app_id': 'dev-dir-test'})
+    assert not os.path.exists(expected_root), 'dev clean must remove dev data'
+    assert not os.path.exists(os.path.join(workdir, 'dev-apps'))
+    print('dev 全局调试目录、自由开关、转正保留与主动清理通过')
 
     print('--- 断开连接 ---')
     resp = session.post(f'{BASE_URL}/api/skill/auth/logout', json={},

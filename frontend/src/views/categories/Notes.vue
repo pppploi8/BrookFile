@@ -109,7 +109,7 @@
             <el-icon><ArrowLeft /></el-icon>
             <span>{{ noteTitle }}</span>
           </div>
-          <el-button v-if="!isCollabMode" size="small" type="primary" :loading="noteStore.currentNote?.isSaving" @click="handleSaveNote">
+          <el-button v-if="!autoSyncEnabled" size="small" type="primary" :loading="noteStore.currentNote?.isSaving" @click="handleSaveNote">
             {{ t('notes.save') }}
           </el-button>
         </div>
@@ -119,8 +119,8 @@
         <div v-else class="mobile-editor">
           <textarea
             class="mobile-textarea"
-            :value="noteStore.currentNote?.content"
-            @input="noteStore.updateContent(($event.target as HTMLTextAreaElement).value)"
+            :value="mobileEditorValue"
+            @input="handleMobileInput(($event.target as HTMLTextAreaElement).value)"
           />
         </div>
         <div class="mobile-fab" @click="mobilePreviewMode = !mobilePreviewMode">
@@ -208,10 +208,10 @@
         <div v-if="noteStore.currentNote" class="editor-container">
           <div class="editor-header">
             <span class="note-title">{{ noteTitle }}</span>
-            <template v-if="isCollabMode">
+            <template v-if="autoSyncEnabled">
               <span v-if="collabStatus === 'connected'" class="save-status"><span class="status-dot connected"></span>{{ t('notes.collabConnected') }}</span>
-              <span v-else-if="collabStatus === 'syncing'" class="save-status"><span class="status-dot syncing"></span>{{ t('notes.collabSyncing') }}</span>
               <span v-else-if="collabStatus === 'disconnected'" class="save-status unsaved"><span class="status-dot disconnected"></span>{{ t('notes.collabDisconnected') }}</span>
+              <span v-else class="save-status"><span class="status-dot syncing"></span>{{ t('notes.collabSyncing') }}</span>
             </template>
             <template v-else>
               <span v-if="noteStore.currentNote.isSaving" class="save-status">{{ t('notes.saving') }}</span>
@@ -219,11 +219,11 @@
             </template>
             <el-switch
               v-if="currentNotebook && !currentNotebook.encrypted"
-              v-model="autoSyncEnabled"
+              :model-value="autoSyncEnabled"
               size="small"
               :active-text="t('notes.autoSync')"
               class="auto-sync-switch"
-              @change="handleAutoSyncToggle"
+              :before-change="handleAutoSyncBeforeChange"
             />
           </div>
           <div class="editor-wrapper">
@@ -233,7 +233,7 @@
                 :model-value="editorDoc"
                 :collab="isCollabMode"
                 :extensions="editorExtensions"
-                :show-save="!isCollabMode"
+                :show-save="!autoSyncEnabled"
                 :show-upload="true"
                 :upload="uploadAttachment"
                 @update:model-value="noteStore.updateContent($event)"
@@ -594,7 +594,7 @@ import {
   type NotebookItem,
   type FileTreeNode,
 } from '../../../apps/notes/src/api'
-import { saveNote as apiSaveNote, readNote as readNoteApi, getAttachmentUrl, searchNotes, createNotebookFolder } from '../../../apps/notes/src/api'
+import { saveNote as apiSaveNote, readNote as readNoteApi, getAttachmentUrl, searchNotes, createNotebookFolder, setNoteSync } from '../../../apps/notes/src/api'
 
 import { EditorView } from '@codemirror/view'
 import type { Extension } from '@codemirror/state'
@@ -608,6 +608,7 @@ import MarkdownEditor from '@/components/MarkdownEditor.vue'
 
 const { t } = useI18n()
 let chromeCloseOff: (() => void) | null = null
+let pushOff: (() => void) | null = null
 const notebookStore = useNotebookStore()
 const noteStore = useNoteStore()
 const cryptoStore = useCryptoStore()
@@ -618,21 +619,14 @@ const ydoc = shallowRef<Y.Doc | null>(null)
 const collabProvider = shallowRef<NoteCollabProvider | null>(null)
 const collabStatus = ref<CollabStatus | null>(null)
 const isCollabMode = ref(false)
-const autoSyncNotes = ref<Set<string>>(new Set(JSON.parse(localStorage.getItem('brookfile_auto_sync_notes') || '[]')))
-const autoSyncEnabled = computed({
-  get: () => {
-    const note = noteStore.currentNote
-    if (!note) return false
-    return autoSyncNotes.value.has(`${note.notebookId}:${note.path}`)
-  },
-  set: (val: boolean) => {
-    const note = noteStore.currentNote
-    if (!note) return
-    const key = `${note.notebookId}:${note.path}`
-    if (val) autoSyncNotes.value.add(key)
-    else autoSyncNotes.value.delete(key)
-    localStorage.setItem('brookfile_auto_sync_notes', JSON.stringify([...autoSyncNotes.value]))
+const ydocVersion = ref(0)
+const autoSyncEnabled = computed(() => noteStore.currentNote?.syncEnabled === true)
+const mobileEditorValue = computed(() => {
+  if (isCollabMode.value && ydoc.value) {
+    void ydocVersion.value
+    return ydoc.value.getText('content').toString()
   }
+  return noteStore.currentNote?.content || ''
 })
 
 interface TreeNodeData {
@@ -1197,6 +1191,7 @@ function clearMobileSearch() {
 }
 
 async function confirmUnsaved(): Promise<boolean> {
+  if (autoSyncEnabled.value) return true
   if (!noteStore.currentNote?.isDirty) return true
   try {
     await ElMessageBox.confirm(
@@ -1561,7 +1556,7 @@ const editorExtensions = computed<Extension[]>(() => {
 })
 
 async function handleSaveNote() {
-  if (!currentNotebook.value) return
+  if (!currentNotebook.value || autoSyncEnabled.value) return
   const res = await noteStore.saveCurrentNote(currentNotebook.value.encrypted)
   if (res.success) {
     ElMessage.success({ __key: 'notes.saveSuccess' })
@@ -1609,8 +1604,9 @@ async function handleSaveNote() {
 
 function destroyCollab() {
   if (collabProvider.value) {
-    collabProvider.value.destroy()
+    const provider = collabProvider.value
     collabProvider.value = null
+    provider.destroy()
   }
   if (ydoc.value) {
     ydoc.value.destroy()
@@ -1618,6 +1614,36 @@ function destroyCollab() {
   }
   isCollabMode.value = false
   collabStatus.value = null
+  ydocVersion.value += 1
+}
+
+async function startRealtimeSync() {
+  const note = noteStore.currentNote
+  const nb = currentNotebook.value
+  if (!note || !nb || nb.encrypted || !note.syncEnabled) return
+  if (collabProvider.value && ydoc.value && isCollabMode.value) return
+  destroyCollab()
+  const doc = new Y.Doc()
+  ydoc.value = doc
+  const provider = new NoteCollabProvider(
+    { kind: 'notebook', id: note.notebookId, path: note.path },
+    doc,
+    note.content || ''
+  )
+  provider.onStatusChange = (status) => {
+    if (collabProvider.value === provider) collabStatus.value = status
+  }
+  collabProvider.value = provider
+  await provider.ready
+  if (collabProvider.value !== provider || ydoc.value !== doc) return
+  isCollabMode.value = true
+  doc.getText('content').observe(() => {
+    ydocVersion.value += 1
+    if (renderTimer) clearTimeout(renderTimer)
+    renderTimer = setTimeout(() => updateRenderedContent(), 300)
+  })
+  ydocVersion.value += 1
+  updateRenderedContent()
 }
 
 watch(() => noteStore.currentNote, (note, oldNote) => {
@@ -1629,63 +1655,86 @@ watch(() => noteStore.currentNote, (note, oldNote) => {
 
 watch(() => noteStore.currentNote?.isLoading, async (loading) => {
   if (loading === false && noteStore.currentNote) {
-    const nb = currentNotebook.value
-    if (nb && !nb.encrypted && autoSyncEnabled.value) {
-      destroyCollab()
-      const doc = new Y.Doc()
-      ydoc.value = doc
-      const provider = new NoteCollabProvider(
-        { kind: 'notebook', id: noteStore.currentNote.notebookId, path: noteStore.currentNote.path },
-        doc,
-        noteStore.currentNote.content || ''
-      )
-      provider.onStatusChange = (status) => { collabStatus.value = status }
-      collabProvider.value = provider
-      await provider.ready
-      isCollabMode.value = true
-      doc.getText('content').observe(() => {
-        if (renderTimer) clearTimeout(renderTimer)
-        renderTimer = setTimeout(() => updateRenderedContent(), 300)
-      })
-      updateRenderedContent()
+    const note = noteStore.currentNote
+    if (note.syncEnabled && !currentNotebook.value?.encrypted) {
+      await startRealtimeSync()
     }
   }
 })
 
-async function handleAutoSyncToggle(enabled: boolean | string | number) {
-  const val = Boolean(enabled)
-  if (!noteStore.currentNote || noteStore.currentNote.isLoading) return
+async function handleAutoSyncBeforeChange(): Promise<boolean> {
+  const note = noteStore.currentNote
   const nb = currentNotebook.value
-  if (!nb || nb.encrypted) return
-  if (!val && ydoc.value && isCollabMode.value) {
-    const content = ydoc.value.getText('content').toString()
-    const note = noteStore.currentNote
-    note.content = content
-    const data = new TextEncoder().encode(content)
-    const hashBuffer = await crypto.subtle.digest('SHA-256', data)
-    note.hash = Array.from(new Uint8Array(hashBuffer)).map(b => b.toString(16).padStart(2, '0')).join('')
-    note.isDirty = false
+  if (!note || !nb || nb.encrypted || note.isLoading) return false
+  const next = !note.syncEnabled
+  const res = await setNoteSync({ notebook_id: note.notebookId, path: note.path, enabled: next })
+  if (!res.success) {
+    if (res.fail_code === 'QUICK_NOTE_WIDGET_IN_USE') {
+      ElMessage.warning({ __key: 'notes.syncLockedByWidget' })
+    } else {
+      ElMessage.error({ __key: res.fail_code ? `errors.${res.fail_code}` : 'common.error' })
+    }
+    return false
   }
-  destroyCollab()
-  if (val) {
-    const doc = new Y.Doc()
-    ydoc.value = doc
-    const provider = new NoteCollabProvider(
-      { kind: 'notebook', id: noteStore.currentNote.notebookId, path: noteStore.currentNote.path },
-      doc,
-      noteStore.currentNote.content || ''
-    )
-    provider.onStatusChange = (status) => { collabStatus.value = status }
-    collabProvider.value = provider
-    await provider.ready
-    isCollabMode.value = true
-    doc.getText('content').observe(() => {
-      if (renderTimer) clearTimeout(renderTimer)
-      renderTimer = setTimeout(() => updateRenderedContent(), 300)
-    })
-    updateRenderedContent()
+  if (res.sync_enabled !== undefined) note.syncEnabled = res.sync_enabled === true
+  note.syncForced = res.sync_forced === true
+  if (note.syncEnabled) {
+    await startRealtimeSync()
   } else {
+    if (ydoc.value && isCollabMode.value) {
+      const content = ydoc.value.getText('content').toString()
+      note.content = content
+      try {
+        const data = new TextEncoder().encode(content)
+        const hashBuffer = await crypto.subtle.digest('SHA-256', data)
+        note.hash = Array.from(new Uint8Array(hashBuffer)).map(b => b.toString(16).padStart(2, '0')).join('')
+      } catch { /* ignore */ }
+      note.isDirty = false
+    }
+    destroyCollab()
     updateRenderedContent()
+  }
+  return true
+}
+
+function handleMobileInput(value: string) {
+  const note = noteStore.currentNote
+  if (!note) return
+  if (isCollabMode.value && ydoc.value) {
+    const yText = ydoc.value.getText('content')
+    const current = yText.toString()
+    if (current === value) return
+    let start = 0
+    const minLength = Math.min(current.length, value.length)
+    while (start < minLength && current[start] === value[start]) start += 1
+    let endCurrent = current.length
+    let endValue = value.length
+    while (endCurrent > start && endValue > start && current[endCurrent - 1] === value[endValue - 1]) {
+      endCurrent -= 1
+      endValue -= 1
+    }
+    const insert = value.slice(start, endValue)
+    const remove = endCurrent - start
+    ydoc.value.transact(() => {
+      if (remove > 0) yText.delete(start, remove)
+      if (insert) yText.insert(start, insert)
+    })
+    return
+  }
+  noteStore.updateContent(value)
+}
+
+async function refreshCurrentNoteSyncState() {
+  const current = noteStore.currentNote
+  if (!current) return
+  const res = await readNoteApi({ notebook_id: current.notebookId, path: current.path })
+  if (!('success' in res) || !res.success || !('content' in res)) return
+  const note = noteStore.currentNote
+  if (!note || note.notebookId !== current.notebookId || note.path !== current.path) return
+  note.syncEnabled = res.sync_enabled === true
+  note.syncForced = res.sync_forced === true
+  if (note.syncEnabled && !isCollabMode.value && !note.isLoading && !currentNotebook.value?.encrypted) {
+    await startRealtimeSync()
   }
 }
 
@@ -2109,7 +2158,7 @@ async function submitRename() {
 function handleKeydown(e: KeyboardEvent) {
   if ((e.ctrlKey || e.metaKey) && e.key === 's') {
     e.preventDefault()
-    if (isCollabMode.value) return
+    if (autoSyncEnabled.value) return
     if (noteStore.currentNote?.isSaving) return
     handleSaveNote()
   }
@@ -2136,6 +2185,12 @@ onMounted(async () => {
   if (chrome && typeof chrome.onBeforeClose === 'function') {
     chromeCloseOff = chrome.onBeforeClose(() => confirmUnsaved())
   }
+  const bfApi = (window as any).bf
+  if (bfApi && typeof bfApi.onPush === 'function') {
+    pushOff = bfApi.onPush((data: any) => {
+      if (data && data.type === 'notes.quick_note_changed') void refreshCurrentNoteSyncState()
+    })
+  }
   await notebookStore.fetchNotebooks()
   treeData.value = [{ id: 'root', label: t('home.categories.notes'), isRoot: true, isLeaf: false }]
   await nextTick()
@@ -2158,6 +2213,10 @@ onUnmounted(() => {
   if (chromeCloseOff) {
     chromeCloseOff()
     chromeCloseOff = null
+  }
+  if (pushOff) {
+    pushOff()
+    pushOff = null
   }
   destroyCollab()
   if (renderTimer) { clearTimeout(renderTimer); renderTimer = null }

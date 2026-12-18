@@ -103,6 +103,19 @@ export interface ReadNoteResponse {
   success: boolean
   content: string
   hash: string
+  sync_enabled?: boolean
+  sync_forced?: boolean
+}
+
+export interface SyncNoteRequest {
+  notebook_id: string
+  path: string
+  enabled: boolean
+}
+
+export interface SyncNoteResponse extends ApiResponse {
+  sync_enabled?: boolean
+  sync_forced?: boolean
 }
 
 export interface ReadNoteErrorResponse {
@@ -251,6 +264,10 @@ export async function readNote(data: ReadNoteRequest): Promise<ReadNoteResponse 
 
 export async function saveNote(data: SaveNoteRequest): Promise<SaveNoteResponse> {
   return invoke('noteSave', { notebookId: data.notebook_id, path: data.path, content: data.content, hash: data.hash })
+}
+
+export async function setNoteSync(data: SyncNoteRequest): Promise<SyncNoteResponse> {
+  return invoke('noteSyncSet', { notebookId: data.notebook_id, path: data.path, enabled: data.enabled })
 }
 
 export async function saveConflict(data: SaveConflictRequest): Promise<SaveConflictResponse> {

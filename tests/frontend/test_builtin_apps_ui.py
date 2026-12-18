@@ -166,9 +166,9 @@ def test_builtin_apps_ui(page, agent, root_path, workdir):
             old_api_hits.append(req.url)
     page.on('request', track_old_api)
 
-    page.goto(FRONTEND_URL + '/apps')
+    page.goto(FRONTEND_URL + '/apps/manage')
     page.evaluate("() => localStorage.setItem('locale', 'zh')")
-    page.goto(FRONTEND_URL + '/apps')
+    page.goto(FRONTEND_URL + '/apps/manage')
     page.locator('.app-card').filter(has_text='云笔记').wait_for(timeout=20000)
     card = page.locator('.app-card').filter(has_text='云笔记')
     assert 'off' in (card.get_attribute('class') or '').split(), '内置应用首次出现应默认停用'
@@ -332,20 +332,36 @@ def test_builtin_apps_ui(page, agent, root_path, workdir):
     frame.locator('.tree-node').filter(has_text='测试笔记').first.click()
     frame.locator('.tree-node').filter(has_text='hello').first.click()
     frame.locator('.editor-container').wait_for(timeout=10000)
-    assert '独立云笔记应用' in frame.locator('.cm-content').inner_text()
+    frame.locator('.cm-content').filter(has_text='Yjs 协作状态').wait_for(timeout=10000)
+    assert frame.locator('.auto-sync-switch.is-checked').count() == 1, '云笔记默认应开启实时同步'
+    assert frame.locator('.save-status').filter(has_text='已同步').count() == 1, '实时同步连接后应显示已同步'
+    post_json(page, '/api/apps/notes/quickNoteSelect', {'notebookId': 'test', 'path': 'hello.md'})
+    page.wait_for_timeout(500)
     frame.locator('.auto-sync-switch').click()
-    page.wait_for_timeout(1000)
-    assert 'Yjs 协作状态' in frame.locator('.cm-content').inner_text(), '开启自动同步后编辑器内容不应丢失'
-    assert 'Yjs 协作状态' in frame.locator('.preview-container').inner_text(), '开启自动同步后预览内容不应丢失'
+    frame.locator('.el-message').filter(has_text='笔记已被小部件使用，无法关闭').wait_for(timeout=5000)
+    assert frame.locator('.auto-sync-switch.is-checked').count() == 1, '被小部件引用的笔记不应关闭实时同步'
+    post_json(page, '/api/apps/notes/quickNoteClear', {})
+    page.wait_for_timeout(500)
+    frame.locator('.auto-sync-switch').click()
+    page.wait_for_timeout(800)
+    assert frame.locator('.auto-sync-switch.is-checked').count() == 0, '取消小部件引用后应可关闭实时同步'
+    assert 'Yjs 协作状态' in frame.locator('.cm-content').inner_text(), '关闭实时同步后编辑器内容不应丢失'
+    assert 'Yjs 协作状态' in frame.locator('.preview-container').inner_text(), '关闭实时同步后预览内容不应丢失'
+    for _ in range(20):
+        flushed = post_json(page, '/api/apps/notes/noteRead', {'notebookId': 'test', 'path': 'hello.md'})
+        if 'Yjs 协作状态' in ((flushed.get('data') or {}).get('content') or ''):
+            break
+        page.wait_for_timeout(200)
+    assert 'Yjs 协作状态' in ((flushed.get('data') or {}).get('content') or ''), '关闭实时同步时应将最新内容落盘到笔记'
     frame.locator('.tree-node').filter(has_text='other').first.click()
     frame.locator('.note-title').filter(has_text='other').wait_for(timeout=10000)
     frame.locator('.tree-node').filter(has_text='hello').first.click()
-    page.wait_for_timeout(1200)
-    assert 'Yjs 协作状态' in frame.locator('.cm-content').inner_text(), '重新打开已开启自动同步的笔记内容不应丢失'
+    frame.locator('.cm-content').filter(has_text='Yjs 协作状态').wait_for(timeout=10000)
     frame.locator('.auto-sync-switch').click()
-    page.wait_for_timeout(500)
-    assert 'Yjs 协作状态' in frame.locator('.cm-content').inner_text(), '关闭自动同步后编辑器内容不应丢失'
-    assert 'Yjs 协作状态' in frame.locator('.preview-container').inner_text(), '关闭自动同步后预览内容不应丢失'
+    page.wait_for_timeout(1000)
+    assert frame.locator('.auto-sync-switch.is-checked').count() == 1, '重新开启实时同步后开关应保持开启'
+    assert 'Yjs 协作状态' in frame.locator('.cm-content').inner_text(), '开启实时同步后编辑器内容不应丢失'
+    assert 'Yjs 协作状态' in frame.locator('.preview-container').inner_text(), '开启实时同步后预览内容不应丢失'
     frame.locator('.cm-content').click()
     page.keyboard.press('End')
     page.keyboard.type('X')
@@ -384,7 +400,7 @@ def test_builtin_apps_ui(page, agent, root_path, workdir):
         assert old_path not in page.url, (old_path, page.url)
 
     page.route('**/api/ai/apps/list', lambda route: route.fulfill(json={'success': True, 'data': {'items': [], 'prefs': []}}))
-    page.goto(FRONTEND_URL + '/apps')
+    page.goto(FRONTEND_URL + '/apps/manage')
     page.locator('.apps-empty').wait_for(timeout=10000)
     assert '没有可用的应用' in page.locator('.apps-empty').inner_text()
     assert page.locator('.apps-empty .el-button').count() == 0, '空状态不应引导到 AI 接入指南'

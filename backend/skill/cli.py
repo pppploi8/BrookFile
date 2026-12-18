@@ -9,8 +9,9 @@
   python3 cli.py memory list|read|write|edit|delete|search
   python3 cli.py notify --title <标题> [--body ...]
   python3 cli.py app list|submit <目录>|status <app_id>|update <目录>|source <app_id>|logs <app_id> [--level ...] [--source ...]|call <app_id> <method> [--body <JSON>]
+  python3 cli.py skin list|submit <目录>|status <skin_id>
   python3 cli.py tunnel --app <app_id> --name <通道名> --type http|ws|tcp --upstream <地址>
-  python3 cli.py docs install|skill|app
+  python3 cli.py docs install|skill|app|skin
 """
 
 import argparse
@@ -28,6 +29,8 @@ from pathlib import Path
 CONFIG_DIR = Path.cwd() / ".brookfile"
 CONFIG_FILE = CONFIG_DIR / "skill.json"
 CHUNK = 512 * 1024
+CLI_VERSION = "1"
+_cli_update_notified = False
 
 
 class ApiError(Exception):
@@ -75,29 +78,64 @@ def token():
     return value
 
 
+def _print_cli_tip(tip):
+    global _cli_update_notified
+    if _cli_update_notified or not tip:
+        return
+    _cli_update_notified = True
+    print(str(tip), flush=True)
+
+
+def _print_cli_update(server, headers):
+    latest = ""
+    for key, value in (headers or {}).items():
+        if key.lower() == "x-bf-cli-update":
+            latest = str(value).strip()
+            break
+    if not latest or latest == CLI_VERSION:
+        return
+    _print_cli_tip(
+        "CLI 脚本有更新（本地版本 %s，服务端版本 %s），请重新下载 %s/ai/skill/cli.py 覆盖当前脚本。"
+        % (CLI_VERSION, latest, server.rstrip("/"))
+    )
+
+
 def request(server, path, payload=None, raw=False, timeout=60, method="POST"):
     body = None
-    headers = {"Content-Type": "application/json", "Accept": "application/json"}
+    headers = {
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+        "X-BF-CLI-Version": CLI_VERSION,
+    }
     if payload is not None:
         body = json.dumps(payload).encode("utf-8")
     if path.startswith(("/api/skill/", "/api/dev-apps/")) and path not in ("/api/skill/auth/start", "/api/skill/auth/poll"):
         headers["Authorization"] = "Bearer " + token()
     req = urllib.request.Request(server + path, data=body, headers=headers, method=method)
+    resp_headers = {}
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             data = resp.read()
+            resp_headers = dict(resp.headers)
             if raw:
-                return data, dict(resp.headers)
+                _print_cli_update(server, resp_headers)
+                return data, resp_headers
             parsed = json.loads(data.decode("utf-8"))
     except urllib.error.HTTPError as exc:
+        resp_headers = dict(exc.headers or {})
         data = exc.read()
         try:
             parsed = json.loads(data.decode("utf-8"))
         except Exception:
+            _print_cli_update(server, resp_headers)
             raise ApiError("HTTP_%d" % exc.code)
     except urllib.error.URLError as exc:
         raise ApiError("NETWORK_ERROR", str(exc))
 
+    if isinstance(parsed, dict) and parsed.get("tips"):
+        _print_cli_tip(parsed.get("tips"))
+    else:
+        _print_cli_update(server, resp_headers)
     if not parsed.get("success"):
         raise ApiError(parsed.get("fail_code", "UNKNOWN"), parsed.get("detail", ""))
     return parsed.get("data")
@@ -471,14 +509,24 @@ def upload_zip(server, endpoint, path, app_id=None, dev=False):
     req = urllib.request.Request(url, data=body.getvalue(), method="POST")
     req.add_header("Content-Type", "multipart/form-data; boundary=%s" % boundary)
     req.add_header("Authorization", "Bearer " + token())
+    req.add_header("X-BF-CLI-Version", CLI_VERSION)
     try:
         with urllib.request.urlopen(req, timeout=300) as resp:
             parsed = json.loads(resp.read().decode("utf-8"))
+            if isinstance(parsed, dict) and parsed.get("tips"):
+                _print_cli_tip(parsed.get("tips"))
+            else:
+                _print_cli_update(server, dict(resp.headers))
     except urllib.error.HTTPError as exc:
         try:
             parsed = json.loads(exc.read().decode("utf-8"))
         except Exception:
+            _print_cli_update(server, dict(exc.headers or {}))
             raise ApiError("HTTP_%d" % exc.code)
+        if isinstance(parsed, dict) and parsed.get("tips"):
+            _print_cli_tip(parsed.get("tips"))
+        else:
+            _print_cli_update(server, dict(exc.headers or {}))
     if not parsed.get("success"):
         errors = parsed.get("errors")
         if errors:
@@ -521,7 +569,7 @@ def cmd_app(args):
         data = upload_zip(server, "/api/skill/app/submit", args.dir, args.app_id, getattr(args, "dev", False))
         print("已提交 app_id=%s，状态=%s" % (data.get("app_id"), data.get("status")))
         if getattr(args, "dev", False):
-            print("请按 app.json.dirs 逐项执行 app dev bind 指定目录，再执行 app dev start 启动。")
+            print("已创建调试会话；调试目录已自动生成，执行 app dev start 启动调试。")
         else:
             print("请让用户在网盘「应用管理」中确认上架并设置数据目录。")
         return 0
@@ -529,7 +577,7 @@ def cmd_app(args):
         data = upload_zip(server, "/api/skill/app/update", args.dir, args.app_id, getattr(args, "dev", False))
         print("已提交更新 app_id=%s，状态=%s" % (data.get("app_id"), data.get("status")))
         if getattr(args, "dev", False):
-            print("请按 app.json.dirs 逐项执行 app dev bind 指定目录，再执行 app dev start 启动。")
+            print("已创建调试会话；调试目录已自动生成，执行 app dev start 启动调试。")
         else:
             print("等待用户确认更新")
         return 0
@@ -591,15 +639,6 @@ def cmd_app(args):
         if not app_id:
             print("请用 --app-id 指定 app_id", file=sys.stderr)
             return 2
-        if action == "bind":
-            key = args.key or ""
-            path = args.path or ""
-            if not key or not path:
-                print("用法：app dev bind --app-id X --key notes --path <AI 授权目录内的路径>", file=sys.stderr)
-                return 2
-            data = request(server, "/api/skill/app/dev/bind", {"app_id": app_id, "key": key, "path": path})
-            print("已绑定 %s=%s；全部目录绑定后执行 app dev start 启动" % (data.get("key"), data.get("path")))
-            return 0
         if action == "call":
             method = args.method or ""
             if not method:
@@ -618,13 +657,15 @@ def cmd_app(args):
             data = request(server, "/api/skill/app/dev/settings", {"app_id": app_id, "ttl_minutes": args.ttl})
             print("TTL=%s 分钟" % data.get("ttl_minutes"))
             return 0
-        if action in ("status", "close", "resume", "destroy", "start"):
+        if action in ("status", "close", "resume", "destroy", "clean", "start"):
             endpoint = "resume" if action == "start" else action
             data = request(server, "/api/skill/app/dev/%s" % endpoint, {"app_id": app_id})
             if action == "status":
                 print(json.dumps(data, ensure_ascii=False, indent=2))
             elif action == "start":
                 print("启动完成")
+            elif action == "clean":
+                print("调试数据已清理")
             else:
                 print("%s 完成" % action)
             return 0
@@ -867,12 +908,62 @@ def cmd_tunnel(args):
         return 0
 
 
+def cmd_skin(args):
+    server = base_url()
+    if args.action == "list":
+        data = request(server, "/api/skill/skin/list", {})
+        if getattr(args, "json_output", False):
+            print(json.dumps(data, ensure_ascii=False, indent=2))
+            return 0
+        items = data.get("items") or []
+        if not items:
+            print("还没有皮肤")
+            return 0
+        for item in items:
+            state = []
+            if item.get("is_active"):
+                state.append("当前使用")
+            if item.get("has_active"):
+                active = item.get("active") or {}
+                state.append("线上 %s" % active.get("version", ""))
+            if item.get("has_pending"):
+                pending = item.get("pending") or {}
+                state.append("待确认 %s" % pending.get("version", ""))
+            print("%-24s %-20s %s" % (item.get("id") or "", item.get("name") or "", "，".join(state)))
+            if item.get("preview_url"):
+                print("  预览：%s%s" % (server, item.get("preview_url")))
+        return 0
+    if args.action == "submit":
+        skin_dir = args.value
+        if not skin_dir:
+            print("请指定皮肤目录，例如：skin submit ./my-skin", file=sys.stderr)
+            return 2
+        data = upload_zip(server, "/api/skill/skin/submit", skin_dir)
+        print("已提交 skin_id=%s，状态=%s" % (data.get("skin_id"), data.get("status")))
+        preview_url = data.get("preview_url") or ""
+        if preview_url:
+            print("预览地址：%s%s" % (server, preview_url))
+        print("请在浏览器打开预览地址查看效果，确认后再应用到首页。")
+        return 0
+    if args.action == "status":
+        skin_id = args.skin_id or args.value
+        if not skin_id:
+            print("请用 --skin-id 指定皮肤 id", file=sys.stderr)
+            return 2
+        data = request(server, "/api/skill/skin/status", {"skin_id": skin_id})
+        print(json.dumps(data, ensure_ascii=False, indent=2))
+        return 0
+    print("未知皮肤动作：%s" % args.action, file=sys.stderr)
+    return 2
+
+
 def cmd_docs(args):
     server = base_url()
     path = {
         "install": "/api/skill/docs/install",
         "skill": "/api/skill/docs/skill",
         "app": "/api/skill/docs/app",
+        "skin": "/api/skill/docs/skin",
     }[args.which]
     data, _ = request(server, path, None, raw=True, method="GET")
     sys.stdout.write(data.decode("utf-8"))
@@ -963,15 +1054,20 @@ def main():
     p.add_argument("--level", choices=["debug", "warn", "error"], help="按日志级别筛选")
     p.add_argument("--source", help="按日志来源筛选，如 http、timer、background、lifecycle")
     p.add_argument("--json", action="store_true", dest="json_output")
-    p.add_argument("--dev", action="store_true", help="上传后创建 dev 调试会话（未启动，需 bind 后 start）")
-    p.add_argument("--key", help="dev 绑定的目录 key")
-    p.add_argument("--path", help="dev 绑定的目录路径")
+    p.add_argument("--dev", action="store_true", help="上传后创建 dev 调试会话（默认休眠，可用 app dev start 启动）")
     p.add_argument("--method", help="应用函数名")
     p.add_argument("--body", help="调用参数的 JSON")
     p.add_argument("--body-file", dest="body_file", help="从文件读取调用参数的 JSON")
     p.add_argument("--file", dest="files", action="append", help="上传本地文件并以 base64 放入调用参数，格式 字段=路径，可重复")
     p.add_argument("--ttl", type=int, default=10, help="dev 会话无访问休眠时间（分钟）")
     p.set_defaults(func=cmd_app)
+
+    p = sub.add_parser("skin", help="自定义皮肤")
+    p.add_argument("action", choices=["list", "submit", "status"])
+    p.add_argument("value", nargs="?")
+    p.add_argument("--skin-id", dest="skin_id")
+    p.add_argument("--json", action="store_true", dest="json_output")
+    p.set_defaults(func=cmd_skin)
 
     p = sub.add_parser("tunnel", help="建立通道")
     p.add_argument("--app", required=True)
@@ -981,9 +1077,9 @@ def main():
     p.add_argument("--dev", action="store_true", help="注册为 dev 应用的通道")
     p.set_defaults(func=cmd_tunnel)
 
-    p = sub.add_parser("docs", help="打印文档（app 为应用开发文档）")
-    p.add_argument("which", nargs="?", default="install", choices=["install", "skill", "app"],
-                   help="install 安装说明 / skill Skill 说明 / app 应用开发文档")
+    p = sub.add_parser("docs", help="打印文档（app 为应用开发文档，skin 为皮肤开发文档）")
+    p.add_argument("which", nargs="?", default="install", choices=["install", "skill", "app", "skin"],
+                   help="install 安装说明 / skill Skill 说明 / app 应用开发文档 / skin 皮肤开发文档")
     p.set_defaults(func=cmd_docs)
 
     args = parser.parse_args()

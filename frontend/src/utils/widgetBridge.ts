@@ -10,6 +10,8 @@ interface BridgeMessage {
   appId?: string
   method?: string
   params?: unknown
+  channel?: string
+  data?: unknown
 }
 
 interface ServerFrame {
@@ -21,11 +23,21 @@ interface ServerFrame {
   message?: string
   detail?: string
   app?: string
+  channel?: string
+  ok?: boolean
+}
+
+interface ChannelBinding {
+  appId: string
+  channel: string
+  sources: Set<Window>
+  ready: boolean
 }
 
 const sources = new Set<Window>()
 const sourceSubscriptions = new Map<Window, Set<string>>()
 const appSubscriptionCounts = new Map<string, number>()
+const channelBindings = new Map<string, ChannelBinding>()
 const pending = new Map<number, PendingCall>()
 const outbox: Record<string, unknown>[] = []
 let socket: WebSocket | null = null
@@ -33,6 +45,32 @@ let reconnectTimer: number | null = null
 let reconnectAttempts = 0
 let hasConnected = false
 let seq = 0
+
+function liveSocket(): WebSocket | null {
+  return socket && socket.readyState === WebSocket.OPEN ? socket : null
+}
+
+function channelKey(appId: string, channel: string): string {
+  return `${appId}\u0000${channel}`
+}
+
+function postChannelState(binding: ChannelBinding, type: string): void {
+  for (const source of binding.sources) {
+    postToChild(source, { type, appId: binding.appId, channel: binding.channel })
+  }
+}
+
+function closeChannelBinding(binding: ChannelBinding, sendServer: boolean): void {
+  if (sendServer) {
+    const ws = liveSocket()
+    if (ws) {
+      try {
+        ws.send(JSON.stringify({ t: 'channel-close', app: binding.appId, channel: binding.channel }))
+      } catch {
+      }
+    }
+  }
+}
 
 function postToChild(source: Window, payload: Record<string, unknown>): void {
   try {
@@ -106,6 +144,26 @@ function handleServerFrame(data: ServerFrame): void {
         data: data.data === undefined ? null : data.data,
       })
     }
+    return
+  }
+  if (data.t === 'channel-opened' && typeof data.app === 'string' && typeof data.channel === 'string') {
+    const binding = channelBindings.get(channelKey(data.app, data.channel))
+    if (!binding) return
+    binding.ready = data.ok === true
+    postChannelState(binding, binding.ready ? 'bf:bridge-channel-ready' : 'bf:bridge-channel-closed')
+    return
+  }
+  if (data.t === 'channel' && typeof data.app === 'string' && typeof data.channel === 'string') {
+    const binding = channelBindings.get(channelKey(data.app, data.channel))
+    if (!binding) return
+    for (const source of binding.sources) {
+      postToChild(source, {
+        type: 'bf:bridge-channel-data',
+        appId: data.app,
+        channel: data.channel,
+        data: data.data === undefined ? null : data.data,
+      })
+    }
   }
 }
 
@@ -130,6 +188,11 @@ function ensureSocket(): void {
     for (const [appId, count] of appSubscriptionCounts) {
       if (count > 0) ws.send(JSON.stringify({ t: 'subscribe', app: appId }))
     }
+    for (const binding of channelBindings.values()) {
+      if (!binding.sources.size) continue
+      binding.ready = false
+      ws.send(JSON.stringify({ t: 'channel-open', app: binding.appId, channel: binding.channel }))
+    }
     if (hasConnected) {
       for (const source of sources) {
         postToChild(source, { type: 'bf-widget-refresh' })
@@ -151,6 +214,10 @@ function ensureSocket(): void {
     if (socket !== ws) return
     socket = null
     failPending('APP_BRIDGE_DISCONNECTED')
+    for (const binding of channelBindings.values()) {
+      binding.ready = false
+      if (binding.sources.size) postChannelState(binding, 'bf:bridge-channel-closed')
+    }
     scheduleReconnect()
   }
   ws.onerror = () => {
@@ -231,6 +298,48 @@ function onWindowMessage(event: MessageEvent): void {
   }
   if (data.type === 'bf:bridge-unsubscribe' && typeof data.appId === 'string') {
     unsubscribe(source, data.appId)
+    return
+  }
+  if (data.type === 'bf:bridge-channel-open' && typeof data.appId === 'string' && typeof data.channel === 'string') {
+    sources.add(source)
+    const key = channelKey(data.appId, data.channel)
+    let binding = channelBindings.get(key)
+    if (!binding) {
+      binding = { appId: data.appId, channel: data.channel, sources: new Set(), ready: false }
+      channelBindings.set(key, binding)
+    }
+    binding.sources.add(source)
+    const ws = liveSocket()
+    if (ws) {
+      if (binding.ready) {
+        postToChild(source, { type: 'bf:bridge-channel-ready', appId: binding.appId, channel: binding.channel })
+      } else {
+        ws.send(JSON.stringify({ t: 'channel-open', app: binding.appId, channel: binding.channel }))
+      }
+    } else {
+      ensureSocket()
+    }
+    return
+  }
+  if (data.type === 'bf:bridge-channel-send' && typeof data.appId === 'string' && typeof data.channel === 'string') {
+    const binding = channelBindings.get(channelKey(data.appId, data.channel))
+    const ws = liveSocket()
+    if (!binding || !binding.sources.has(source) || !ws) return
+    try {
+      ws.send(JSON.stringify({ t: 'channel-send', app: data.appId, channel: data.channel, data: data.data === undefined ? null : data.data }))
+    } catch {
+    }
+    return
+  }
+  if (data.type === 'bf:bridge-channel-close' && typeof data.appId === 'string' && typeof data.channel === 'string') {
+    const key = channelKey(data.appId, data.channel)
+    const binding = channelBindings.get(key)
+    if (!binding) return
+    binding.sources.delete(source)
+    if (binding.sources.size === 0) {
+      channelBindings.delete(key)
+      closeChannelBinding(binding, true)
+    }
   }
 }
 
@@ -252,6 +361,14 @@ export function unregisterWidgetSource(source: Window | null | undefined): void 
     for (const appId of Array.from(apps)) unsubscribe(source, appId)
   }
   sourceSubscriptions.delete(source)
+  for (const [key, binding] of Array.from(channelBindings)) {
+    if (!binding.sources.has(source)) continue
+    binding.sources.delete(source)
+    if (binding.sources.size === 0) {
+      channelBindings.delete(key)
+      closeChannelBinding(binding, true)
+    }
+  }
   for (const [id, entry] of Array.from(pending)) {
     if (entry.source !== source) continue
     window.clearTimeout(entry.timer)
@@ -280,4 +397,5 @@ export function closeWidgetBridge(): void {
   sources.clear()
   sourceSubscriptions.clear()
   appSubscriptionCounts.clear()
+  channelBindings.clear()
 }

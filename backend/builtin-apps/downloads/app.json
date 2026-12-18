@@ -1,7 +1,7 @@
 {
   "api": 1,
   "name": "离线下载",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "基于 aria2 的离线下载，支持 HTTP、FTP、BT、磁力链接和 .torrent 种子文件上传；可配置公共 Tracker、全局上传上限和 BT 做种分享率",
   "icon": "assets/downloads.svg",
   "form": "static",
@@ -49,5 +49,5 @@
     { "name": "daemonRestart", "description": "重启 aria2 下载服务，已有任务会从会话文件恢复；用于下载服务异常时恢复。", "input": "{}" }
   ],
   "permissions": { "process": true },
-  "requires": ["fs", "http", "process"]
+  "requires": ["fs", "http", "process", "push"]
 }

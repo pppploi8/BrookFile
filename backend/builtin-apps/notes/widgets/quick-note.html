@@ -210,6 +210,7 @@
       <button class="state-btn" id="stateBtn" type="button" hidden></button>
     </div>
   </div>
+<script src="/api/apps/notes/site/vendor/yjs.js"></script>
   <script>
     (function () {
       'use strict';
@@ -232,13 +233,9 @@
           unavailable: '云笔记暂不可用',
           retry: '重试',
           placeholder: '在这里输入速记…',
-          saved: '已保存',
-          saving: '保存中…',
-          unsaved: '未保存',
-          saveFailed: '保存失败，重试',
-          conflictShort: '已更新',
-          conflict: '笔记已在其他地方更新',
-          reloadLatest: '载入最新内容'
+          synced: '已同步',
+          syncing: '同步中…',
+          disconnected: '连接断开，重连中…'
         },
         en: {
           defaultTitle: 'Quick note',
@@ -251,13 +248,9 @@
           unavailable: 'Notes is unavailable',
           retry: 'Retry',
           placeholder: 'Type a quick note…',
-          saved: 'Saved',
-          saving: 'Saving…',
-          unsaved: 'Unsaved',
-          saveFailed: 'Save failed, retry',
-          conflictShort: 'Updated',
-          conflict: 'This note was updated elsewhere',
-          reloadLatest: 'Load latest'
+          synced: 'Synced',
+          syncing: 'Syncing…',
+          disconnected: 'Disconnected, reconnecting…'
         }
       }[lang];
 
@@ -265,8 +258,6 @@
       var notebookEl = document.getElementById('notebook');
       var statusEl = document.getElementById('status');
       var noticeEl = document.getElementById('notice');
-      var noticeTextEl = document.getElementById('noticeText');
-      var noticeActionEl = document.getElementById('noticeAction');
       var editorEl = document.getElementById('editor');
       var stateEl = document.getElementById('state');
       var spinnerEl = document.getElementById('spinner');
@@ -275,320 +266,495 @@
 
       statusEl.title = '';
       editorEl.placeholder = text.placeholder;
+      noticeEl.hidden = true;
 
       var model = {
         configured: false,
         loading: true,
         loadError: false,
+        unavailable: false,
         reason: '',
         title: '',
         notebookName: '',
-        content: '',
-        savedContent: '',
-        hash: '',
-        saving: false,
-        queued: false,
-        saveError: false,
-        conflict: false,
-        conflictContent: '',
-        conflictHash: '',
-        loadSeq: 0,
-        saveTimer: null,
-        savePromise: null
+        notebookId: '',
+        notePath: '',
+        initialContent: '',
+        loadSeq: 0
       };
+      var session = null;
 
       function reasonText(reason) {
         if (reason === 'NOTEBOOK_ENCRYPTED') return text.notebookEncrypted;
         if (reason === 'NOTEBOOK_NOT_FOUND') return text.notebookMissing;
         if (reason === 'NOTE_NOT_FOUND') return text.noteMissing;
+        if (reason === '') return text.loading;
         return text.notSelected;
       }
 
-      function updateStatus() {
-        var kind = 'saved';
-        var label = text.saved;
-        if (model.saving) {
-          kind = 'saving';
-          label = text.saving;
-        } else if (model.conflict) {
-          kind = 'error';
-          label = text.conflictShort;
-        } else if (model.saveError) {
-          kind = 'error';
-          label = text.saveFailed;
-        } else if (model.content !== model.savedContent) {
-          kind = 'dirty';
-          label = text.unsaved;
+      function toBase64(bytes) {
+        var binary = '';
+        var chunkSize = 8192;
+        for (var i = 0; i < bytes.length; i += chunkSize) {
+          binary += String.fromCharCode.apply(null, bytes.slice(i, i + chunkSize));
         }
-        statusEl.textContent = label;
-        statusEl.dataset.kind = kind;
-        statusEl.disabled = model.saving || (kind !== 'error' && kind !== 'dirty') || model.conflict;
+        return btoa(binary);
+      }
+
+      function fromBase64(value) {
+        var binary = atob(value);
+        var bytes = new Uint8Array(binary.length);
+        for (var i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+        return bytes;
+      }
+
+      function currentTarget() {
+        return { kind: 'notebook', id: model.notebookId, path: model.notePath };
+      }
+
+      function sameTarget(a, b) {
+        return !!(a && b && String(a.id || '') === String(b.id || '') && String(a.path || '') === String(b.path || ''));
+      }
+
+      function updateStatus(targetSession) {
+        var s = targetSession || session;
+        if (!s || s.destroyed) {
+          statusEl.hidden = true;
+          return;
+        }
+        statusEl.hidden = false;
+        if (!s.open) {
+          statusEl.textContent = text.disconnected;
+          statusEl.dataset.kind = 'error';
+          statusEl.disabled = false;
+          return;
+        }
+        if (s.received && s.editSeq <= s.ackedSeq) {
+          statusEl.textContent = text.synced;
+          statusEl.dataset.kind = 'saved';
+          statusEl.disabled = true;
+          return;
+        }
+        statusEl.textContent = text.syncing;
+        statusEl.dataset.kind = 'dirty';
+        statusEl.disabled = false;
+      }
+
+      function syncEditorValue() {
+        if (!session) return;
+        var value = session.yText.toString();
+        if (editorEl.value === value) return;
+        editorEl.value = value;
       }
 
       function render() {
-        if (model.configured) {
-          titleEl.textContent = model.title || text.defaultTitle;
+        titleEl.textContent = model.title || text.defaultTitle;
+        if (model.notebookName) {
           notebookEl.textContent = model.notebookName;
-          notebookEl.hidden = !model.notebookName;
-          statusEl.hidden = false;
-          noticeEl.hidden = !model.conflict;
-          if (model.conflict) {
-            noticeTextEl.textContent = text.conflict;
-            noticeActionEl.textContent = text.reloadLatest;
-          }
-          stateEl.hidden = true;
-          editorEl.hidden = false;
-          updateStatus();
-          return;
+          notebookEl.hidden = false;
+        } else {
+          notebookEl.hidden = true;
         }
-        titleEl.textContent = text.defaultTitle;
-        notebookEl.hidden = true;
-        statusEl.hidden = true;
-        noticeEl.hidden = true;
-        editorEl.hidden = true;
-        stateEl.hidden = false;
-        spinnerEl.hidden = !model.loading;
-        if (model.loading) {
-          stateTextEl.textContent = text.loading;
-          stateBtnEl.hidden = true;
-          return;
-        }
-        if (model.loadError) {
-          stateTextEl.textContent = model.reason === 'UNAVAILABLE' ? text.unavailable : text.loadFailed;
+        if (model.loading || !model.configured || model.loadError || !session || !session.received) {
+          editorEl.hidden = true;
+          stateEl.hidden = false;
+          var failed = model.loadError || model.unavailable;
+          spinnerEl.hidden = model.loadError || model.unavailable;
+          stateBtnEl.hidden = !failed;
           stateBtnEl.textContent = text.retry;
-          stateBtnEl.hidden = false;
+          if (model.loading) stateTextEl.textContent = text.loading;
+          else if (model.loadError) stateTextEl.textContent = text.loadFailed;
+          else if (model.unavailable) stateTextEl.textContent = text.unavailable;
+          else stateTextEl.textContent = reasonText(model.reason);
+          if (!model.loading) statusEl.hidden = true;
           return;
         }
-        stateTextEl.textContent = reasonText(model.reason);
-        stateBtnEl.hidden = true;
+        stateEl.hidden = true;
+        editorEl.hidden = false;
+        syncEditorValue();
+        updateStatus(session);
       }
 
-      function clearSaveTimer() {
-        if (model.saveTimer) {
-          clearTimeout(model.saveTimer);
-          model.saveTimer = null;
+      function clearTimer(targetSession, key) {
+        if (targetSession && targetSession[key]) {
+          clearTimeout(targetSession[key]);
+          targetSession[key] = null;
         }
       }
 
-      function load(options) {
-        var silent = !!(options && options.silent);
-        if (model.saving) return Promise.resolve();
-        var seq = model.loadSeq + 1;
-        model.loadSeq = seq;
-        if (!silent) {
-          model.loading = true;
-          model.loadError = false;
-          render();
+      function detachSession(s) {
+        var channel = s.channel;
+        s.channel = null;
+        s.open = false;
+        if (!channel) return;
+        channel.onopen = null;
+        channel.onclose = null;
+        channel.onmessage = null;
+        try { channel.close(); } catch (e) {}
+      }
+
+      function clearSessionTimers(s) {
+        clearTimer(s, 'snapshotTimer');
+        clearTimer(s, 'joinTimer');
+        clearTimer(s, 'reconnectTimer');
+        clearTimer(s, 'fallbackTimer');
+      }
+
+      function destroySession(flush) {
+        var s = session;
+        session = null;
+        if (!s) return;
+        if (flush) sendSnapshotNow(s);
+        s.destroyed = true;
+        clearSessionTimers(s);
+        detachSession(s);
+        try { s.doc.destroy(); } catch (e) {}
+      }
+
+      function sendJoin(s) {
+        if (!s || s.destroyed || !s.channel || !s.open) return;
+        try { s.channel.send({ type: 'join', target: currentTarget() }); } catch (e) {}
+      }
+
+      function scheduleJoin(s, delay) {
+        if (!s || s.destroyed) return;
+        clearTimer(s, 'joinTimer');
+        s.joinTimer = setTimeout(function () {
+          s.joinTimer = null;
+          if (s.destroyed || s.received || !s.open) return;
+          sendJoin(s);
+          if (!s.received) scheduleJoin(s, 1500);
+        }, delay);
+      }
+
+      function scheduleReconnect(s) {
+        if (!s || s.destroyed || s.reconnectTimer) return;
+        s.attempts += 1;
+        var delay = Math.min(15000, 800 * Math.pow(2, Math.min(s.attempts - 1, 4)));
+        s.reconnectTimer = setTimeout(function () {
+          s.reconnectTimer = null;
+          connectSession();
+        }, delay);
+      }
+
+      function connectSession() {
+        var s = session;
+        if (!s || s.destroyed) return;
+        if (!window.bf || typeof window.bf.channel !== 'function') {
+          updateStatus(s);
+          scheduleReconnect(s);
+          return;
         }
-        var bridge = window.bf;
-        if (!bridge || typeof bridge.call !== 'function') {
-          if (seq !== model.loadSeq) return Promise.resolve();
+        detachSession(s);
+        var channel;
+        try {
+          channel = window.bf.channel('notes');
+        } catch (e) {
+          updateStatus(s);
+          scheduleReconnect(s);
+          return;
+        }
+        s.channel = channel;
+        channel.onopen = function () {
+          if (session !== s || s.destroyed) return;
+          s.open = true;
+          s.attempts = 0;
+          sendJoin(s);
+          scheduleJoin(s, 1500);
+          updateStatus(s);
+        };
+        channel.onclose = function () {
+          if (session !== s || s.destroyed) return;
+          detachSession(s);
+          clearTimer(s, 'joinTimer');
+          updateStatus(s);
+          scheduleReconnect(s);
+        };
+        channel.onmessage = function (data) {
+          if (session !== s || s.destroyed) return;
+          handleMessage(s, data);
+        };
+      }
+
+      function markReady(s) {
+        if (s.destroyed) return;
+        model.configured = true;
+        model.loading = false;
+        model.loadError = false;
+        model.reason = '';
+        clearTimer(s, 'fallbackTimer');
+        render();
+      }
+
+      function applyRemote(s, bytes) {
+        try { window.Y.applyUpdate(s.doc, bytes, 'remote'); } catch (e) {}
+      }
+
+      function handleMessage(s, data) {
+        if (!data || !sameTarget(data.target, currentTarget())) return;
+        if (data.type === 'wait') {
+          if (!s.received) scheduleJoin(s, 250);
+          return;
+        }
+        if (data.type === 'update' && data.update) {
+          var bytes;
+          try { bytes = fromBase64(String(data.update)); } catch (e) { return; }
+          if (!s.received) s.pendingUpdates.push(bytes);
+          else applyRemote(s, bytes);
+          return;
+        }
+        if (data.type === 'ack') {
+          var seq = Number(data.seq) || 0;
+          if (seq > s.ackedSeq) s.ackedSeq = seq;
+          updateStatus(s);
+          return;
+        }
+        if (data.type !== 'snapshot') return;
+        var wasReceived = s.received;
+        var dirtyBefore = s.editSeq > s.ackedSeq;
+        if (data.state) {
+          try { applyRemote(s, fromBase64(String(data.state))); } catch (e) {}
+        } else if (typeof data.text === 'string' && data.text && s.yText.length === 0) {
+          if (data.initialize) {
+            s.doc.transact(function () { s.yText.insert(0, String(data.text)); }, 'seed');
+            s.editSeq += 1;
+            s.received = true;
+            clearTimer(s, 'joinTimer');
+            var initializedQueued = s.pendingUpdates.splice(0);
+            for (var j = 0; j < initializedQueued.length; j += 1) applyRemote(s, initializedQueued[j]);
+            markReady(s);
+            updateStatus(s);
+            sendSnapshotNow(s);
+            return;
+          }
+          s.doc.transact(function () { s.yText.insert(0, String(data.text)); }, 'remote');
+        }
+        s.received = true;
+        clearTimer(s, 'joinTimer');
+        var queued = s.pendingUpdates.splice(0);
+        for (var i = 0; i < queued.length; i += 1) applyRemote(s, queued[i]);
+        markReady(s);
+        updateStatus(s);
+        if (wasReceived && dirtyBefore) sendSnapshotNow(s);
+      }
+
+      function scheduleSnapshot(s) {
+        clearTimer(s, 'snapshotTimer');
+        s.snapshotTimer = setTimeout(function () {
+          s.snapshotTimer = null;
+          sendSnapshotNow(s);
+        }, 1200);
+      }
+
+      function sendSnapshotNow(s) {
+        if (!s || s.destroyed || !s.channel || !s.open) return false;
+        try {
+          s.channel.send({
+            type: 'snapshot',
+            target: currentTarget(),
+            state: toBase64(window.Y.encodeStateAsUpdate(s.doc)),
+            text: s.yText.toString(),
+            seq: s.editSeq
+          });
+          return true;
+        } catch (e) {
+          return false;
+        }
+      }
+
+      function handleLocalUpdate(s, update, origin) {
+        if (session !== s || s.destroyed || origin === 'remote' || origin === 'seed') return;
+        s.editSeq += 1;
+        if (s.channel && s.open) {
+          try {
+            s.channel.send({ type: 'update', target: currentTarget(), update: toBase64(update) });
+          } catch (e) {}
+        }
+        updateStatus(s);
+        scheduleSnapshot(s);
+      }
+
+      function startSession() {
+        destroySession(true);
+        model.configured = true;
+        model.loading = true;
+        model.loadError = false;
+        model.reason = '';
+        render();
+        if (!window.Y || typeof window.Y.Doc !== 'function') {
           model.loading = false;
           model.loadError = true;
-          model.configured = false;
-          model.reason = '';
           render();
-          return Promise.resolve();
+          return;
         }
-        return bridge.call('quickNoteWidgetGet', {}).then(function (result) {
-          if (seq !== model.loadSeq) return;
+        var doc = new window.Y.Doc();
+        var s = {
+          doc: doc,
+          yText: doc.getText('content'),
+          channel: null,
+          open: false,
+          received: false,
+          editSeq: 0,
+          ackedSeq: 0,
+          pendingUpdates: [],
+          attempts: 0,
+          destroyed: false,
+          snapshotTimer: null,
+          joinTimer: null,
+          reconnectTimer: null,
+          fallbackTimer: null
+        };
+        session = s;
+        s.yText.observe(function () {
+          if (session !== s) return;
+          syncEditorValue();
+        });
+        doc.on('update', function (update, origin) {
+          handleLocalUpdate(s, update, origin);
+        });
+        s.fallbackTimer = setTimeout(function () {
+          s.fallbackTimer = null;
+          if (session !== s || s.destroyed || s.received) return;
+          if (s.yText.length === 0 && model.initialContent) {
+            doc.transact(function () { s.yText.insert(0, String(model.initialContent)); }, 'seed');
+          }
+          s.received = true;
+          markReady(s);
+        }, 4000);
+        connectSession();
+      }
+
+      function loadMeta() {
+        var seq = ++model.loadSeq;
+        var bridge = window.bf;
+        if (!bridge || typeof bridge.call !== 'function') {
+          destroySession(true);
+          model.configured = false;
           model.loading = false;
           model.loadError = false;
+          model.unavailable = true;
+          model.reason = '';
+          render();
+          return;
+        }
+        model.unavailable = false;
+        if (!session) {
+          model.loading = true;
+          render();
+        }
+        bridge.call('quickNoteWidgetGet', {}).then(function (result) {
+          if (seq !== model.loadSeq) return;
           if (!result || !result.configured) {
+            destroySession(true);
             model.configured = false;
-            model.reason = result && result.reason ? result.reason : '';
+            model.loading = false;
+            model.loadError = false;
+            model.reason = (result && result.reason) || 'QUICK_NOTE_NOT_SELECTED';
             model.title = '';
             model.notebookName = '';
-            model.content = '';
-            model.savedContent = '';
-            model.hash = '';
-            model.saving = false;
-            model.queued = false;
-            model.saveError = false;
-            model.conflict = false;
-            clearSaveTimer();
+            model.notebookId = '';
+            model.notePath = '';
+            model.initialContent = '';
             render();
             return;
           }
-          model.configured = true;
-          model.reason = '';
+          var notebookId = String(result.notebook_id || '');
+          var notePath = String(result.note_path || '');
           model.title = result.title || text.defaultTitle;
           model.notebookName = result.notebook_name || '';
-          model.content = typeof result.content === 'string' ? result.content : '';
-          model.savedContent = model.content;
-          model.hash = result.hash || '';
-          model.saving = false;
-          model.queued = false;
-          model.saveError = false;
-          model.conflict = false;
-          clearSaveTimer();
-          editorEl.value = model.content;
-          render();
-        }).catch(function (error) {
-          if (seq !== model.loadSeq) return;
-          model.loading = false;
-          if (silent && model.configured) return;
-          model.configured = false;
-          model.loadError = true;
-          model.reason = error && error.fail_code === 'NOT_LOGGED_IN' ? 'UNAVAILABLE' : '';
-          render();
-        });
-      }
-
-      function scheduleSave() {
-        if (!model.configured || model.conflict) return;
-        clearSaveTimer();
-        model.saveTimer = setTimeout(function () {
-          model.saveTimer = null;
-          flushSave();
-        }, 600);
-      }
-
-      function flushSave() {
-        clearSaveTimer();
-        if (!model.configured || model.conflict) return Promise.resolve();
-        if (model.saving) {
-          model.queued = true;
-          return model.savePromise || Promise.resolve();
-        }
-        if (model.content === model.savedContent && !model.saveError) {
-          render();
-          return Promise.resolve();
-        }
-        var bridge = window.bf;
-        if (!bridge || typeof bridge.call !== 'function') {
-          model.saveError = true;
-          render();
-          return Promise.resolve();
-        }
-        var contentToSave = model.content;
-        model.saving = true;
-        model.queued = false;
-        model.saveError = false;
-        render();
-        var promise = bridge.call('quickNoteWidgetSave', {
-          content: contentToSave,
-          hash: model.hash
-        }).then(function (result) {
-          model.saving = false;
-          if (!result || result.configured === false) {
-            model.savePromise = null;
-            model.configured = false;
-            model.reason = result && result.reason ? result.reason : '';
-            model.content = '';
-            model.savedContent = '';
-            model.hash = '';
-            model.queued = false;
-            model.conflict = false;
-            model.saveError = false;
+          model.initialContent = typeof result.content === 'string' ? result.content : '';
+          if (session && !session.destroyed && model.notebookId === notebookId && model.notePath === notePath) {
+            model.configured = true;
+            model.loading = false;
+            model.loadError = false;
+            model.reason = '';
             render();
+            updateStatus(session);
             return;
           }
-          if (result.conflict) {
-            model.savePromise = null;
-            model.conflict = true;
-            model.conflictContent = typeof result.content === 'string' ? result.content : '';
-            model.conflictHash = result.hash || '';
-            model.queued = false;
-            render();
-            return;
-          }
-          model.savedContent = contentToSave;
-          model.hash = result.hash || model.hash;
-          model.saveError = false;
-          if (model.content !== model.savedContent) {
-            model.savePromise = null;
-            if (model.queued) {
-              model.queued = false;
-              flushSave();
-            } else {
-              render();
-            }
-            return;
-          }
-          model.savePromise = null;
-          model.queued = false;
-          render();
+          model.notebookId = notebookId;
+          model.notePath = notePath;
+          startSession();
         }).catch(function () {
-          model.saving = false;
-          model.queued = false;
-          model.saveError = true;
-          model.savePromise = null;
+          if (seq !== model.loadSeq) return;
+          if (session && session.received) return;
+          destroySession(true);
+          model.configured = false;
+          model.loading = false;
+          model.loadError = true;
+          model.unavailable = false;
           render();
         });
-        model.savePromise = promise;
-        return promise;
       }
 
-      function maybeRefresh() {
-        if (!model.configured || model.saving || model.conflict || model.saveError) return;
-        if (document.activeElement === editorEl) return;
-        if (model.content !== model.savedContent) return;
-        load({ silent: true });
-      }
-
-      function reloadLatest() {
-        if (!model.conflict) return;
-        model.content = model.conflictContent;
-        model.savedContent = model.conflictContent;
-        model.hash = model.conflictHash;
-        model.conflict = false;
-        model.saveError = false;
-        model.queued = false;
-        clearSaveTimer();
-        editorEl.value = model.content;
-        render();
+      function applyEditorInput(value) {
+        if (!session || session.destroyed) return;
+        var current = session.yText.toString();
+        if (current === value) return;
+        var minLength = Math.min(current.length, value.length);
+        var start = 0;
+        while (start < minLength && current[start] === value[start]) start += 1;
+        var endCurrent = current.length;
+        var endValue = value.length;
+        while (endCurrent > start && endValue > start && current[endCurrent - 1] === value[endValue - 1]) {
+          endCurrent -= 1;
+          endValue -= 1;
+        }
+        var insert = value.slice(start, endValue);
+        var remove = endCurrent - start;
+        var targetSession = session;
+        targetSession.doc.transact(function () {
+          if (remove > 0) targetSession.yText.delete(start, remove);
+          if (insert) targetSession.yText.insert(start, insert);
+        });
       }
 
       editorEl.addEventListener('input', function () {
-        if (!model.configured) return;
-        model.content = editorEl.value;
-        model.saveError = false;
-        if (model.conflict) {
-          render();
-          return;
-        }
-        if (model.saving) {
-          model.queued = true;
-          render();
-          return;
-        }
-        render();
-        scheduleSave();
-      });
-      editorEl.addEventListener('blur', function () {
-        flushSave();
+        applyEditorInput(editorEl.value);
       });
       editorEl.addEventListener('keydown', function (event) {
-        if ((event.ctrlKey || event.metaKey) && event.key === 's') {
+        if ((event.ctrlKey || event.metaKey) && String(event.key).toLowerCase() === 's') {
           event.preventDefault();
-          flushSave();
         }
       });
       statusEl.addEventListener('click', function () {
-        if (model.saving || model.conflict) return;
-        if (model.saveError || model.content !== model.savedContent) flushSave();
+        var s = session;
+        if (!s || s.destroyed) return;
+        if (!s.open) {
+          clearTimer(s, 'reconnectTimer');
+          connectSession();
+          return;
+        }
+        if (!s.received) {
+          sendJoin(s);
+          scheduleJoin(s, 1500);
+        }
       });
       stateBtnEl.addEventListener('click', function () {
-        if (model.loading) return;
-        if (model.loadError) load();
+        loadMeta();
       });
-      noticeActionEl.addEventListener('click', reloadLatest);
-
       window.addEventListener('message', function (event) {
         if (event.origin !== location.origin) return;
-        if (event.data && event.data.type === 'bf-widget-refresh') maybeRefresh();
+        if (event.data && event.data.type === 'bf-widget-refresh') loadMeta();
       });
+      if (window.bf && typeof window.bf.onPush === 'function') {
+        window.bf.onPush(function (data) {
+          if (data && data.type === 'notes.quick_note_changed') loadMeta();
+        });
+      }
       document.addEventListener('visibilitychange', function () {
-        if (document.visibilityState === 'hidden') flushSave();
-        else maybeRefresh();
+        if (document.visibilityState === 'hidden' && session) {
+          clearTimer(session, 'snapshotTimer');
+          sendSnapshotNow(session);
+        }
       });
       window.addEventListener('pagehide', function () {
-        flushSave();
+        if (session) sendSnapshotNow(session);
       });
-      setInterval(maybeRefresh, 60000);
+      window.addEventListener('beforeunload', function () {
+        if (session) sendSnapshotNow(session);
+      });
 
-      load();
+      loadMeta();
     })();
   </script>
 </body>

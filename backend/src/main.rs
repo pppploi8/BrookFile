@@ -13,6 +13,8 @@ mod storage;
 mod backup;
 mod restore;
 mod static_files;
+mod skins;
+mod pwa_icons;
 mod update;
 
 use actix_web::{web, App, HttpServer};
@@ -122,7 +124,9 @@ async fn main() -> std::io::Result<()> {
 
     {
         let hub = Arc::clone(&app_hub);
+        let cleanup_state = app_state_for_start.clone();
         std::thread::spawn(move || {
+            crate::handlers::apps::cleanup_expired_dev_data(&cleanup_state);
             hub.start_enabled_apps();
             hub.start_dev_runtimes();
         });
@@ -159,9 +163,11 @@ async fn main() -> std::io::Result<()> {
     crate::apps::file_watch::start(Arc::clone(&app_hub));
     println!("File watcher started");
 
+    let state_for_maintenance = app_state.clone();
     std::thread::spawn(move || loop {
         std::thread::sleep(Duration::from_secs(60));
         ai_hub.maintenance();
+        crate::handlers::apps::cleanup_expired_dev_data(&state_for_maintenance);
     });
 
     {
@@ -195,6 +201,7 @@ async fn main() -> std::io::Result<()> {
         App::new()
             .wrap(middleware::AuthMiddleware::new(Arc::clone(&session_manager)))
             .wrap(middleware::SessionMiddleware::new(Arc::clone(&session_manager)))
+            .wrap(actix_web::middleware::from_fn(middleware::skill_cli_version))
             .configure(|app| routes::configure(app, app_state.clone()))
     })
     .bind(("0.0.0.0", config.port))?

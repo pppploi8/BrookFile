@@ -3,6 +3,10 @@ frontend/node_modules
 backend/target
 updater/target
 backend/apps
+backend/skins
+backend/dev-apps
+backend/builtin-apps/*/meta.json
+examples/skins/
 backend/ai-agents
 backend/.builtin-apps
 backend/builtin-apps/*/site/

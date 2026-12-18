@@ -78,6 +78,10 @@ pub fn apps_root() -> PathBuf {
     work_root().join("apps")
 }
 
+pub fn dev_data_root() -> PathBuf {
+    work_root().join("dev-apps")
+}
+
 pub fn builtin_root() -> PathBuf {
     if let Ok(value) = std::env::var("BROOKFILE_BUILTIN_APPS_DIR") {
         if !value.trim().is_empty() {

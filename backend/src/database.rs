@@ -59,23 +59,10 @@ impl Database {
             [],
         )?;
         conn.execute(
-            "CREATE TABLE IF NOT EXISTS app_dev_bindings (
-                id TEXT PRIMARY KEY,
-                user_id TEXT NOT NULL REFERENCES users(id),
-                app_id TEXT NOT NULL,
-                dir_key TEXT NOT NULL,
-                path TEXT NOT NULL,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            "CREATE TABLE IF NOT EXISTS app_dev_data (
+                app_id TEXT PRIMARY KEY,
+                last_used_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
             )",
-            [],
-        )?;
-        conn.execute(
-            "CREATE UNIQUE INDEX IF NOT EXISTS idx_app_dev_bindings_user_app_key ON app_dev_bindings(user_id, app_id, dir_key)",
-            [],
-        )?;
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_app_dev_bindings_app ON app_dev_bindings(app_id)",
             [],
         )?;
         conn.execute(

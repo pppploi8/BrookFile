@@ -90,18 +90,19 @@
 - `actions` 最多 16 个合法的导出函数名（不重复），列出小部件及设置页会通过 `bf.call` 调用的函数；对应函数必须在入口脚本中导出。
 - 宽高统一用桌面单元格数量表示；PC 布局按绝对格坐标定位，宽度不受 `max_width` 限制并按桌面网格区域缩放；移动端布局按 4 列流式网格跨格排布并受 `max_width`（最多 4 列）限制。PC 与移动端布局分别保存在 `pc_layout` / `mobile_layout`。
 - 小部件入口通过 `GET /api/apps/{app_id}/widget/{widget_id}` 访问，需要登录、应用处于 `active` 状态且声明了对应 `widget_id`；声明 `settings` 时，设置页通过 `GET /api/apps/{app_id}/widget/{widget_id}/settings` 访问。两个路由都以 `text/html; charset=utf-8`、`Cache-Control: no-store` 返回注入 SDK 后的 HTML，并设置 `window.BF_APP.mode = "widget"`。
-- 小部件与设置页的 SDK 使用共享 WebSocket 模式：首页只维护一条 `GET /api/widgets/ws` 连接，页面内的 `bf.call`、`bf.onPush` 由 `bf.js` 通过 `postMessage` 交给宿主，在共享连接上按请求 ID 多路复用；响应和推送再转发回对应 iframe。页面代码无需感知传输方式，也不能自行 `fetch`、`XMLHttpRequest` 或 `new WebSocket` 请求应用接口/通知，否则会绕过首页共享连接。普通应用页面保持 `mode = "http"`，`bf.call` 直接走 HTTP，`bf.onPush` 走应用独立推送连接。
+- 小部件与设置页的 SDK 使用共享 WebSocket 模式：首页只维护一条 `GET /api/widgets/ws` 连接，页面内的 `bf.call`、`bf.onPush`、`bf.channel` 都由 `bf.js` 通过 `postMessage` 交给宿主，在共享连接上按请求 ID / 应用与频道多路复用；响应、推送和频道消息再转发回对应 iframe。页面代码无需感知传输方式，也不能自行 `fetch`、`XMLHttpRequest` 或 `new WebSocket` 请求应用接口/通知，否则会绕过首页共享连接。普通应用页面保持 `mode = "http"`，`bf.call` 直接走 HTTP，`bf.onPush` 走应用独立推送连接。
 - `POST /api/ai/launcher/widgets/list` 返回当前用户可添加的小部件目录，每项含 `id`、`appId`、`widgetId`、`name`、`description`、`appName`、`iconUrl`（复用应用图标）、`entryUrl`、`settingsUrl`（未声明为 `null`）、`width`、`height`、`minWidth`、`minHeight`、`maxWidth`、`maxHeight`、`actions`。
 
 ### 页面与宿主交互规范
 
-- 小部件 HTML 必须是自包含的单文件页面，CSS 与 JS 内联，不引用包内其他相对路径静态资源或外部 CDN；页面在 iframe 内以 `100%` 宽高渲染，`html, body` 设置 `margin: 0; height: 100%; overflow: hidden`，内容超出时由内部列表滚动，不得固定假设默认格数宽度。
+- 小部件 HTML 必须是自包含的单文件页面，CSS 与 JS 内联，不引用包内其他相对路径静态资源或外部 CDN；仅内置小部件允许通过同源绝对路径 `/api/apps/{app_id}/site/...` 加载随应用打包的本地脚本（如离线实时同步所需的浏览器版 Yjs），仍禁止加载任意外部网络脚本。页面在 iframe 内以 `100%` 宽高渲染，`html, body` 设置 `margin: 0; height: 100%; overflow: hidden`，内容超出时由内部列表滚动，不得固定假设默认格数宽度。
 - 必须适配 `min_width/min_height` 到最大尺寸的所有可用空间：窄尺寸下标题、文件名等单行省略，宽尺寸下允许展示更多信息，不能出现横向滚动条或内容溢出。
 - 主题通过 `?theme=light|dark|ink` 传入：将 `document.documentElement.dataset.theme` 设为该值，三套主题都要保证文字、背景、边框、进度条、错误/成功状态的对比度；不要依赖宿主的 Element Plus CSS 变量（iframe 内不加载）。字体使用系统无衬线字体栈。
 - 语言通过 `?lang=zh|en` 传入：设置 `document.documentElement.lang`，所有标题、按钮、状态、错误和空态文案都要提供中英文；内置应用的目录名称和描述在宿主 `frontend/src/i18n/locales/{zh,en}.ts` 的 `launcher.widgets.{appId}_{widgetId}` 中同步提供。
-- 宿主会在顶部固定覆盖约 26px 的拖拽条用于拖动小部件，内容需预留顶部空间（建议 `padding-top: 28px`）；右下角有宿主常驻的「⋯」菜单（PC 还有缩放手柄），不要把关键按钮放在右下角，必要时增加底部或右侧留白。小部件内部交互（点击、输入、标记完成等）必须通过 `bf.call(method, payload)` 调用本应用导出函数完成；通知必须通过 `bf.onPush(handler)` 订阅。不要直接请求 `/api/apps/...` 接口或自建 WebSocket，也不要依赖 `alert` / `confirm` / 原生右键菜单。
+- 宿主会在顶部固定覆盖约 26px 的拖拽条用于拖动小部件，内容需预留顶部空间（建议 `padding-top: 28px`）；右下角有宿主常驻的「⋯」菜单（PC 还有缩放手柄），不要把关键按钮放在右下角，必要时增加底部或右侧留白。小部件内部交互（点击、输入、标记完成等）必须通过 `bf.call(method, payload)` 调用本应用导出函数完成；通知必须通过 `bf.onPush(handler)` 订阅；实时协作/频道消息必须使用 `bf.channel(name)`，禁止直接请求 `/api/apps/...` 接口或自建 WebSocket，也不要依赖 `alert` / `confirm` / 原生右键菜单。
 - 必须处理加载中、加载失败重试、空数据、正常内容和操作失败提示；异步操作要防重复点击，失败时回滚乐观更新并展示可读错误（`NOT_LOGGED_IN` / `APP_NOT_AVAILABLE` 等不可用状态不要显示原始错误码）。
 - 宿主在窗口重新聚焦、页面恢复可见或关闭设置弹窗后会通过 `postMessage` 发送 `{ type: 'bf-widget-refresh' }`；小部件监听 `message` 时先校验 `event.origin === location.origin`，收到后按需重新拉取数据。也可以监听 `visibilitychange` 在页面可见时刷新；定时刷新只在页面可见时执行，并避免上一次请求未完成时重复发起。后台刷新成功后直接更新已有内容，不要整块闪回加载态。
+- 内置小部件的数据更新统一采用「低频轮询兜底 + 应用 `push.send` 推送实时刷新 + 宿主 `bf-widget-refresh`」：写操作完成后由应用脚本发送明确的变更事件（如 `schedule.changed`、`downloads.changed`），小部件通过 `bf.onPush` 订阅后立即刷新；轮询间隔保持低频（任务进度类可用 3 秒，普通列表类不超过 60 秒）。刷新必须做防重入与合并队列：正在加载或本地操作未完成时只标记待刷新一次，完成后补拉最新数据，不并发重复请求、不丢弃推送、不清空正在提交的乐观状态。
 
 ### 设置菜单协议
 
@@ -113,9 +114,9 @@
 
 ### 内置小部件说明
 
-- 内置日程应用提供 `today_events`（今日事项）小部件，调用 `eventList` 与 `eventSetCompleted` 读写完成状态。
-- 内置云笔记应用提供 `quick_note`（快速记录）小部件，声明 `settings` 页 `widgets/quick-note-settings.html`；设置页用 `quickNoteOptions` / `quickNoteSelect` / `quickNoteClear` 选择或取消一篇非加密笔记，仅在点击弹窗底部「保存」后提交选择，小部件用 `quickNoteWidgetGet` / `quickNoteWidgetSave` 展示内容并自动保存速记，加密笔记本会被拒绝。
-- 内置离线下载应用提供 `progress`（下载进度）小部件，使用 `taskList` 每 3 秒刷新任务列表、进度、下载/上传速度与做种/错误状态，只读展示。
+- 内置日程应用提供 `today_events`（今日事项）小部件，调用 `eventList` 与 `eventSetCompleted` 读写完成状态；日程新增、修改、删除与完成状态变更后脚本发送 `schedule.changed` 推送，小部件订阅 `bf.onPush` 立即刷新，并保留 60 秒轮询兜底。
+- 内置云笔记应用提供 `quick_note`（快速记录）小部件，声明 `settings` 页 `widgets/quick-note-settings.html`；设置页用 `quickNoteOptions` / `quickNoteSelect` / `quickNoteClear` 选择或取消一篇非加密笔记，仅在点击弹窗底部「保存」后提交选择。小部件用 `quickNoteWidgetGet` 读取所选笔记元数据，通过 `bf.channel('notes')` 加入同一 Yjs 文档实时编辑并自动同步，没有保存按钮、保存操作或冲突弹窗；加密笔记本会被拒绝。通过 `noteSyncSet` 可以按笔记开启或关闭实时同步（默认开启），被快速记录小部件引用的笔记强制开启且拒绝关闭（`QUICK_NOTE_WIDGET_IN_USE`），选择该笔记作为快速记录目标时会自动清除其禁用状态。
+- 内置离线下载应用提供 `progress`（下载进度）小部件，使用 `taskList` 每 3 秒轮询兜底刷新任务列表、进度、下载/上传速度与做种/错误状态，同时订阅 `downloads.changed` 推送在新增、启动、暂停、取消、删除、删除文件与重启守护进程后立即刷新。
 
 ### 开发验收清单
 
@@ -272,7 +273,7 @@ curl -X POST https://<BrookFile 地址>/api/open/v1/apps/<app_id>/<method> \
 
 页面里的 `bf` 提供 `call(method, payload)`、`file(method, payload)`、`openFile(method, payload, options)`、`save(method, fileOrBlob, payload)`、`onPush(handler)`、`channel(name)`、`tunnel(name)`、`app`、`setTheme`、`onTheme`、`chrome`。`bf.file` 返回 `Blob`；`bf.openFile` 返回按区间读取文件的句柄（见「应用调用」）；`bf.save` 先调用脚本方法取得上传票据，再把文件以 `multipart/form-data` 直接流式写入 Rust，文件内容不经过 QuickJS。`bf.app` 为 `{ id, appId, name, version, revision, api, mode, tunnels }`，`mode` 为 `http`（普通应用页面）或 `widget`（首页小部件与设置页）；`bf.site(path)` 返回当前应用带 revision 的静态资源地址；`bf.tunnel(name)` 对 `http` 返回 `{ url(path), request(path, init) }`，对 `ws`/`tcp` 返回 `{ connect() }`。`bf.channel(name)` 支持 `send`、`onmessage`、`onopen`、`onclose`、`onpeers` 属性与指数退避重连。
 
-`bf.theme()` 返回当前主题 `light` / `dark` / `ink`；`bf.onTheme(handler)` 注册后立即以当前主题回调一次，运行中主题切换时再次回调。宿主打开应用时在 iframe URL 带 `?theme=light|dark|ink`，运行中通过 `bf:theme` `postMessage` 同步；应用可直接用 `html.dark` / `html.ink` 选择器适配，也可订阅 `bf.onTheme` 手动切换样式。
+`bf.theme()` 返回当前主题 `light` / `dark` / `ink`；`bf.onTheme(handler)` 注册后立即以当前主题回调一次，运行中主题切换时再次回调。宿主打开应用时在 iframe URL 带 `?theme=light|dark|ink`，运行中通过 `bf:theme` `postMessage` 同步；应用可直接用 `html.dark` / `html.ink` 选择器适配，也可订阅 `bf.onTheme` 手动切换样式。宿主还会把当前启用的自定义皮肤注入到应用与设置页 iframe（设置 `html[data-skin]`、追加皮肤样式和脚本），使用 Element Plus `--el-*` 变量或宿主变量的界面会自动跟随皮肤；写死颜色不会跟随，且不要移除或覆盖宿主注入的 `data-skin` 属性和皮肤样式节点。
 
 `bf.chrome` 用于修改宿主应用工具栏：`available` 表示当前是否嵌在宿主中；`setTitle(title)` 修改标题；`hideTitle()` / `showTitle()` 隐藏或显示宿主标题栏（全屏模式为 `AiAppRunner` 顶部工具栏，局部模式为 `Home` 顶部标题栏），`isTitleVisible()` 返回最近一次设置的状态；`setTitleOverlay(enabled)` 让标题栏改为覆盖在应用内容之上、不占据布局高度，显隐不改变 iframe 尺寸，`isTitleOverlay()` 返回当前状态，`onInset(handler)` 立即回调并持续推送顶栏高度（用于应用自行预留顶部留白），返回取消监听函数；`setActions([{ id, label, icon }])` 设置最多 6 个扩展按钮，`addAction(action)` 追加一个，`removeAction(id)` 删除一个，`clearActions()` 清空；`icon` 可选 `back`、`refresh`、`folder`、`star`、`bookmark`、`toc`、`fullscreen`、`notes`、`settings`、`document`、`plus`、`edit`、`delete`、`lock`、`key`、`search`；`onAction(handler)` 监听按钮点击，返回取消监听函数。`onBeforeClose(handler)` 注册关闭前拦截，`handler` 返回 `true` 表示允许关闭、`false` 表示取消，异步返回也支持；未注册时宿主直接关闭。
 
@@ -282,7 +283,7 @@ curl -X POST https://<BrookFile 地址>/api/open/v1/apps/<app_id>/<method> \
 
 ## 调试模式（dev）
 
-`app submit --dev` / `app update --dev` 复用同一套上传与包存储：新应用写 `apps/<app_id>/`；尚未上架的 dev 应用再次更新也覆盖根包；只有已上架应用的更新写 `apps/<app_id>/pending/`。不创建独立调试仓库。dev 会话由 CLI 创建，默认 TTL 10 分钟；到期休眠会同时停止 dev 后台、后台任务和定时器，不删除包、绑定、日志或数据，`app dev resume` 用同一个包恢复。dev 会话完整启动 `background.js` 和定时器，后台与正式应用隔离。
+`app submit --dev` / `app update --dev` 复用同一套上传与包存储：新应用写 `apps/<app_id>/`；尚未上架的 dev 应用再次更新也覆盖根包；只有已上架应用的更新写 `apps/<app_id>/pending/`。不创建独立调试仓库。dev 会话由 CLI 或管理员创建，默认 TTL 10 分钟；到期休眠会同时停止 dev 后台、后台任务和定时器，不删除包、日志或数据，`app dev resume` 或管理员启动调试用同一个包恢复。dev 会话完整启动 `background.js` 和定时器，后台与正式应用隔离。
 
 | 接口 | 说明 |
 | --- | --- |
@@ -292,14 +293,14 @@ curl -X POST https://<BrookFile 地址>/api/open/v1/apps/<app_id>/<method> \
 | `POST /api/dev-apps/{app_id}/upload?ticket={token}` | dev 文件上传，票据与正式上传相同 |
 | `GET /api/dev-apps/{app_id}/ws`、`GET /api/dev-apps/{app_id}/ws/{channel}` | dev 推送流与频道 WS，房间为 `dev:<app_id>` 前缀 |
 | `ANY /api/dev-apps/{app_id}/tunnel/{name}[/{tail:.*}]` | dev HTTP/WS 隧道，走 dev 会话与 dev 包，未连接返回 503 |
-| `POST /api/skill/app/dev/bind` | `{ app_id, key, path }` 由 Agent 指定 dev 目录；必须在启动前为每个目录 key 绑定 |
+| `POST /api/skill/app/submit?dev=1` / `POST /api/skill/app/update?dev=1` | 上传后创建 dev 调试会话并自动生成全局调试目录，默认未启动 |
 | `POST /api/skill/app/dev/settings` | `{ app_id, ttl_minutes }` 设置 1–1440 分钟 TTL |
-| `POST /api/skill/app/dev/status` | 查看 dev 会话、包版本、已绑定目录、`missing_dirs`、`cli` 函数声明、后台状态和预览地址 |
-| `POST /api/skill/app/dev/close` / `resume` / `destroy` | 休眠 / 启动 / 删除 dev 包、会话、绑定和 `dev-apps/<app_id>` 专用目录 |
+| `POST /api/skill/app/dev/status` | 查看 dev 会话、包版本、自动生成的全局调试目录、`cli` 函数声明、后台状态和预览地址 |
+| `POST /api/skill/app/dev/close` / `resume` / `destroy` / `clean` | 休眠 / 用同一全局调试目录启动 / 删除 dev 包、会话和 `dev-apps/<app_id>` 全局调试目录 / 只清理 `dev-apps/<app_id>` 调试数据并保留调试包与会话 |
 
-dev 页面注入的 `BF_APP.api` 为 `/api/dev-apps`，因此 `bf.call`、`bf.file`、`bf.save` 自动走 dev 接口。后端没有默认调试目录，也不按 AI 授权目录顺序挑选；`submit --dev` / `update --dev` 只创建未启动的调试会话，Agent 必须对 `app.json.dirs` 的每个 key 执行 `app dev bind` 指定路径，再用 `app dev start` 启动。缺少目录绑定返回 `DEV_DIR_NOT_BOUND`；显式绑定不能使用 `.dev-apps` 或越界路径，且必须命中权限为 `all` 的 AI 授权目录。正式 `app_bindings` 不会自动用于调试。`app dev bind` 会停止当前 dev 运行时，路径变更后必须重新启动。预览按调试包的 `render` 声明选择全屏或局部，与转正后的正式应用一致。
+dev 页面注入的 `BF_APP.api` 为 `/api/dev-apps`，因此 `bf.call`、`bf.file`、`bf.save` 自动走 dev 接口。调试目录使用服务器工作目录下的全局目录 `dev-apps/<app_id>/<dir_key>`，按 `app.json.dirs` 自动生成，不依赖用户根目录、AI 授权目录或正式 `app_bindings`，不需要也不支持设置目录。AI 和用户均可自由启动或关闭调试；dev 运行时对声明的调试目录拥有完整读写删除权限。缺少目录配置时启动会直接创建，不再返回 DEV_DIR_NOT_BOUND。预览按调试包的 `render` 声明选择全屏或局部，与转正后的正式应用一致。调试数据默认保留 30 天，AI 可通过 `app dev clean` 主动清理，30 天未启用过调试会自动强制清理；转正不清理，`app dev destroy` 或管理员删除应用时立即清理。
 
-管理员可在「应用管理」看到 `dev` 状态，并执行强制关闭、删除或转正；转正复用现有上架 / 接受更新流程，不重新打包上传。
+管理员可在「应用管理」看到 `dev` 状态，并执行启动调试、关闭、删除或转正；转正（上架或接受更新）复用现有流程，不重新打包上传，保留 `dev-apps/<app_id>` 全局调试数据。
 
 ## 内置应用
 

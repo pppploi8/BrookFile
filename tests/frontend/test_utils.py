@@ -1,6 +1,7 @@
 import subprocess
 import tempfile
 import os
+import re
 import sys
 import shutil
 from playwright.sync_api import sync_playwright, Page
@@ -117,13 +118,13 @@ def _do_init(page, agent, root_path, recycle_bin_path):
         agent.set_reactive_field(uid, 'form', 'recycleBinPath', recycle_bin_path)
 
     agent.call_method(uid, 'handleInit')
-    page.wait_for_url('**/login', timeout=5000)
+    page.wait_for_url(re.compile(r'.*/login(\?.*)?$'), timeout=5000)
     print('系统初始化成功')
 
 
 def _do_login(page, agent):
     print('=== 登录 ===')
-    page.wait_for_url('**/login', timeout=5000)
+    page.wait_for_url(re.compile(r'.*/login(\?.*)?$'), timeout=5000)
     agent.wait_ready()
 
     comps = agent.find_components_by_name('Login')
@@ -134,7 +135,7 @@ def _do_login(page, agent):
     agent.set_reactive_field(uid, 'form', 'password', DEFAULT_PASSWORD)
 
     agent.call_method(uid, 'handleLogin')
-    page.wait_for_url('**/files', timeout=5000)
+    page.wait_for_url('**/home', timeout=5000)
     print('登录成功')
 
 

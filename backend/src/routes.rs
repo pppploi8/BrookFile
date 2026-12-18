@@ -324,6 +324,7 @@ pub fn configure(app: &mut web::ServiceConfig, app_state: web::Data<AppState>) {
         .route("/api/ai/admin/apps/delete", web::post().to(handlers::ai::admin_delete))
         .route("/api/ai/admin/apps/accept_update", web::post().to(handlers::ai::admin_accept_update))
         .route("/api/ai/admin/apps/reject_update", web::post().to(handlers::ai::admin_reject_update))
+        .route("/api/ai/admin/apps/dev_open", web::post().to(handlers::ai::admin_dev_open))
         .route("/api/ai/admin/apps/dev_close", web::post().to(handlers::ai::admin_dev_close))
         .route("/api/ai/admin/apps/dev_destroy", web::post().to(handlers::ai::admin_dev_destroy))
         .route("/api/ai/admin/apps/export", web::post().to(handlers::ai::admin_export))
@@ -393,6 +394,7 @@ pub fn configure(app: &mut web::ServiceConfig, app_state: web::Data<AppState>) {
         .route("/api/skill/docs/install", web::get().to(handlers::skill::docs_install))
         .route("/api/skill/docs/skill", web::get().to(handlers::skill::docs_skill))
         .route("/api/skill/docs/app", web::get().to(handlers::skill::docs_app))
+        .route("/api/skill/docs/skin", web::get().to(handlers::skill::docs_skin))
         .route("/api/skill/docs/cli", web::get().to(handlers::skill::docs_cli))
         .route("/api/skill/docs/cli_download", web::get().to(handlers::skill::docs_cli_download))
         .route("/ai/skill", web::get().to(handlers::skill::docs_install))
@@ -400,6 +402,7 @@ pub fn configure(app: &mut web::ServiceConfig, app_state: web::Data<AppState>) {
         .route("/ai/skill/SKILL.md", web::get().to(handlers::skill::docs_skill))
         .route("/ai/skill/cli.py", web::get().to(handlers::skill::docs_cli))
         .configure(handlers::apps::register)
+        .configure(handlers::skins::register)
         .service(
             web::scope("/dav")
                 .wrap(dav_cors)

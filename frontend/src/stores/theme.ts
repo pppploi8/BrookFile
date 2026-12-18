@@ -47,6 +47,12 @@ export const useThemeStore = defineStore('theme', () => {
     applyThemeToDom(newTheme)
   }
 
+  const previewTheme = (newTheme: Theme) => {
+    if (!isTheme(newTheme)) return
+    theme.value = newTheme
+    applyThemeToDom(newTheme)
+  }
+
   const setTheme = (newTheme: Theme) => {
     if (!isTheme(newTheme)) return
     theme.value = newTheme
@@ -76,6 +82,7 @@ export const useThemeStore = defineStore('theme', () => {
     theme,
     isDark,
     isInk,
+    previewTheme,
     setTheme,
     toggleTheme,
     initTheme,

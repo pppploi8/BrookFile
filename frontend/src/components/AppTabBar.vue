@@ -1,5 +1,5 @@
 <template>
-  <div v-if="isMacDock" class="tabbar mac-tabbar">
+  <div v-if="isMacDock" class="tabbar mac-tabbar" :class="{ 'is-skin-render': isSkinRender }">
     <div class="mac-dock">
       <button
         type="button"
@@ -38,6 +38,7 @@
               <span class="mac-dock-dot visible"></span>
             </button>
             <button
+              v-if="!isSkinRender"
               type="button"
               class="mac-dock-close"
               :title="t('launcher.closeTab')"
@@ -55,7 +56,7 @@
       </div>
     </div>
   </div>
-  <div v-else class="tabbar">
+  <div v-else class="tabbar" :class="{ 'is-skin-render': isSkinRender }">
     <div class="tabbar-left">
       <button class="tab-home" :class="{ active: isHome }" :title="t('launcher.home')" @click="goHome">
         <el-icon :size="18"><HomeFilled /></el-icon>
@@ -74,7 +75,7 @@
           <AppIcon v-else-if="tab.kind === 'builtin' && tabCustomIcon(tab)" :app="{ name: tabLabel(tab) }" :icon-url="tabCustomIcon(tab)" :size="16" />
           <el-icon v-else-if="tab.kind === 'builtin'" class="tab-builtin-icon"><component :is="builtinIcon(tab)" /></el-icon>
           <span class="tab-label" :title="tabLabel(tab)">{{ tabLabel(tab) }}</span>
-          <span class="tab-close" :title="t('launcher.closeTab')" @click.stop="closeTab(tab.appId)">
+          <span v-if="!isSkinRender" class="tab-close" :title="t('launcher.closeTab')" @click.stop="closeTab(tab.appId)">
             <el-icon><Close /></el-icon>
           </span>
         </div>
@@ -90,7 +91,7 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { Close, Delete, Document, Folder, HomeFilled, Setting } from '@element-plus/icons-vue'
+import { Close, Delete, Document, Folder, Grid, HomeFilled, Setting } from '@element-plus/icons-vue'
 import AppIcon from '@/components/ai/AppIcon.vue'
 import { appsState } from '@/api/ai'
 import { useAppTabsStore, type AppTab } from '@/stores/appTabs'
@@ -104,7 +105,8 @@ const tabsStore = useAppTabsStore()
 const desktopStore = useDesktopStore()
 const stripEl = ref<HTMLElement>()
 
-const isHome = computed(() => route.name === 'HomeLauncher')
+const isHome = computed(() => route.name === 'HomeLauncher' || route.meta.skinHome === true)
+const isSkinRender = computed(() => route.meta.skinRender === true)
 const isMacDock = computed(() => desktopStore.appearance === 'mac' && !isMobileClient())
 
 const appOf = (appId: string) => appsState.find(item => item.id === appId)
@@ -127,19 +129,38 @@ function builtinIcon(tab: AppTab) {
   if (tab.builtinKey === 'settings') return Setting
   if (tab.builtinKey === 'recycle') return Delete
   if (tab.builtinKey === 'manage') return Setting
+  if (tab.builtinKey === 'skin-components') return Grid
+  if (tab.builtinKey === 'skin-settings') return Setting
   return Folder
 }
 
+const SKIN_PREVIEW_TAB_ROUTES: Record<string, string> = {
+  'builtin:skin-components': '/skin-render/desktop/components',
+  'builtin:skin-settings': '/skin-render/desktop/settings',
+}
+
 function goHome(): void {
+  if (isSkinRender.value) {
+    if (route.path !== '/skin-render/desktop') router.push({ path: '/skin-render/desktop', query: route.query })
+    return
+  }
   if (route.name !== 'HomeLauncher') router.push('/home')
 }
 
 function selectTab(appId: string): void {
+  if (isSkinRender.value) {
+    const path = SKIN_PREVIEW_TAB_ROUTES[appId]
+    if (!path) return
+    tabsStore.activate(appId)
+    if (route.path !== path) router.push({ path, query: route.query })
+    return
+  }
   tabsStore.activate(appId)
   if (route.name !== 'AppWorkspace') router.push('/apps')
 }
 
 function closeTab(appId: string): void {
+  if (isSkinRender.value) return
   tabsStore.close(appId)
   if (!tabsStore.tabs.length) {
     if (route.name !== 'HomeLauncher') router.push('/home')
@@ -438,5 +459,9 @@ watch(() => tabsStore.activeId, async () => {
   align-items: center;
   height: 100%;
   flex-shrink: 0;
+}
+.tabbar.is-skin-render .tabbar-right,
+.mac-tabbar.is-skin-render .mac-dock-tray {
+  pointer-events: none;
 }
 </style>

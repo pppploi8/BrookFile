@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import {
   deleteLauncherBackground,
   deleteLauncherIcon,
@@ -19,7 +19,9 @@ export const useDesktopStore = defineStore('desktop', () => {
   const backgroundImage = ref('')
   const backgroundImages = ref<string[]>([])
   const openMode = ref<DesktopOpenMode>('double')
-  const appearance = ref<DesktopAppearance>('windows')
+  const savedAppearance = ref<DesktopAppearance>('windows')
+  const previewAppearance = ref<DesktopAppearance | null>(null)
+  const appearance = computed(() => previewAppearance.value ?? savedAppearance.value)
   const iconLibrary = ref<string[]>([])
   const iconOverrides = ref<Record<string, string>>({})
   let loadPromise: Promise<void> | null = null
@@ -71,12 +73,12 @@ export const useDesktopStore = defineStore('desktop', () => {
     if (settingsPromise) return settingsPromise
     if (clear) {
       openMode.value = 'double'
-      appearance.value = 'windows'
+      savedAppearance.value = 'windows'
     }
     settingsPromise = getLauncherSettings()
       .then(state => {
         openMode.value = state.openMode
-        appearance.value = state.appearance
+        savedAppearance.value = state.appearance
       })
       .catch(() => {})
       .finally(() => {
@@ -96,7 +98,11 @@ export const useDesktopStore = defineStore('desktop', () => {
   async function saveDesktopSettings(nextOpenMode: DesktopOpenMode, nextAppearance: DesktopAppearance): Promise<void> {
     await saveLauncherSettings({ openMode: nextOpenMode, appearance: nextAppearance })
     openMode.value = nextOpenMode
-    appearance.value = nextAppearance
+    savedAppearance.value = nextAppearance
+  }
+
+  function setPreviewAppearance(nextAppearance: DesktopAppearance | null): void {
+    previewAppearance.value = nextAppearance
   }
 
   async function fetchIcons(clear: boolean): Promise<void> {
@@ -162,6 +168,7 @@ export const useDesktopStore = defineStore('desktop', () => {
     loadSettings,
     refreshSettings,
     saveDesktopSettings,
+    setPreviewAppearance,
     loadIcons,
     refreshIcons,
     addIcon,

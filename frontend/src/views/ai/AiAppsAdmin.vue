@@ -90,7 +90,8 @@
           </div>
           <div class="card-actions">
             <el-button size="small" @click="openDevPreview(app)">{{ t('aiOpen.devPreview') }}</el-button>
-            <el-button v-if="app.devRunning" size="small" @click="closeDev(app)">{{ t('aiOpen.devClose') }}</el-button>
+            <el-button v-if="!app.devRunning" size="small" type="primary" plain :loading="!!devStarting[app.id]" @click="startDev(app)">{{ t('aiOpen.devStart') }}</el-button>
+            <el-button v-else size="small" @click="closeDev(app)">{{ t('aiOpen.devClose') }}</el-button>
             <el-button size="small" type="primary" @click="promoteDev(app)">{{ t('aiOpen.devPromote') }}</el-button>
             <el-button size="small" type="danger" plain @click="removeDev(app)">{{ t('aiOpen.removeApp') }}</el-button>
           </div>
@@ -236,6 +237,7 @@ import {
   publishApp,
   rejectAppUpdate,
   restoreAppArchive,
+  startDevApp,
   unpublishApp,
   uploadAppIcon,
   type AdminApp,
@@ -269,6 +271,7 @@ const restoreApps = ref<BackupArchiveApp[]>([])
 const restoreIds = ref<string[]>([])
 const inspectLoading = ref(false)
 const restoreLoading = ref(false)
+const devStarting = ref<Record<string, boolean>>({})
 let inspectSeq = 0
 
 const pendingApps = computed(() => appList.value.filter(a => a.status === 'pending'))
@@ -489,9 +492,45 @@ async function publish(app: AiApp): Promise<void> {
   } catch {}
 }
 
-function openDevPreview(app: AiApp): void {
+async function ensureDevRunning(app: AiApp): Promise<boolean> {
+  if (app.devRunning) return true
+  if (devStarting.value[app.id]) return false
+  devStarting.value[app.id] = true
+  try {
+    await startDevApp(app.id)
+    app.devRunning = true
+    app.devAvailable = true
+    ElMessage.success(t('aiOpen.devStarted'))
+    loadAdmin().catch(() => {})
+    return true
+  } catch {
+    return false
+  } finally {
+    delete devStarting.value[app.id]
+  }
+}
+
+async function startDev(app: AiApp): Promise<void> {
+  await ensureDevRunning(app)
+}
+
+async function openDevPreview(app: AiApp): Promise<void> {
   const href = router.resolve({ name: 'AiDevPreview', params: { id: app.id } }).href
-  window.open(href, '_blank')
+  if (app.devRunning) {
+    window.open(href, '_blank')
+    return
+  }
+  const win = window.open('about:blank', '_blank')
+  const ok = await ensureDevRunning(app)
+  if (!ok) {
+    win?.close()
+    return
+  }
+  if (win) {
+    win.location.href = href
+  } else {
+    window.open(href, '_blank')
+  }
 }
 
 async function closeDev(app: AiApp): Promise<void> {

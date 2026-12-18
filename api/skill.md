@@ -2,6 +2,8 @@
 
 `/api/skill/*` 面向外部 Agent CLI。除 `auth/start`、`auth/poll` 与 `docs/*` 外，均需 `Authorization: Bearer <token>`；未初始化系统返回 `SYSTEM_NOT_INITIALIZED`，令牌无效返回 `UNAUTHORIZED`。接口统一 `POST` JSON（上传/应用包为 `multipart/form-data`），响应 `{ success, data }` 或 `{ success:false, fail_code }`。
 
+CLI 每次请求携带 `X-BF-CLI-Version`（值为 cli.py 的 CLI_VERSION 常量）。服务端检测到版本不一致，或请求未携带版本头（旧版 CLI）时，在 JSON 响应顶层追加 `tips` 字段，并附加响应头 `X-BF-CLI-Update` 和 `X-BF-CLI-Notice: CLI script update available; redownload /ai/skill/cli.py`；内容为提示重新下载 `/ai/skill/cli.py` 覆盖当前脚本，CLI 将 `tips` 输出到 stdout。CLI_VERSION 独立于服务端版本，只在代码提交时按相对上一提交的 `cli.py` 功能变化与 SKILL_CLI_VERSION 同步递增一次；未提交的开发阶段不反复升级版本号，CLI 本身无变化时不修改。
+
 ## 授权
 
 | 接口 | 请求 | 说明 |
@@ -59,15 +61,15 @@
 | 接口 | 请求 | 说明 |
 | --- | --- | --- |
 | `/api/skill/app/list` | `{}` | 已上架应用列表；含 `app_id`、`name`、`version`、`form`、`enabled`、`dirs`、`bound_dirs`、`dir_ready` |
-| `/api/skill/app/submit` | `multipart` 字段 `package`；可选 query `dev=1` | 提交新应用包，进入待上架；`dev=1` 创建 dev 会话但保持未启动，需逐项 bind 后 start |
-| `/api/skill/app/update` | `multipart` 字段 `package` + `meta.json`；可选 query `dev=1` | 提交更新包到 `pending/`，等待管理员确认；`dev=1` 调试 `pending/`，同样需显式绑定目录 |
+| `/api/skill/app/submit` | `multipart` 字段 `package`；可选 query `dev=1` | 提交新应用包，进入待上架；`dev=1` 创建 dev 会话并自动生成全局调试目录，保持未启动 |
+| `/api/skill/app/update` | `multipart` 字段 `package` + `meta.json`；可选 query `dev=1` | 提交更新包到 `pending/`，等待管理员确认；`dev=1` 调试 `pending/`，自动生成全局调试目录 |
 | `/api/skill/app/status` | `{ app_id }` | 返回上架状态、版本、待确认更新、dev 会话状态 |
-| `/api/skill/app/dev/bind` | `{ app_id, key, path }` | 启动前由 Agent 指定 dev 目录；路径必须在 AI 授权目录内且权限为 `all`；后端不设置默认路径 |
 | `/api/skill/app/dev/settings` | `{ app_id, ttl_minutes }` | 设置 dev 无访问休眠时间，1–1440 分钟 |
-| `/api/skill/app/dev/status` | `{ app_id }` | 返回 `running`、`available`、`missing_dirs`、`target`、`ttl_minutes`、`dirs`、`preview_url`；不创建目录 |
+| `/api/skill/app/dev/status` | `{ app_id }` | 返回 `running`、`available`、`target`、`ttl_minutes`、`dirs`、`preview_url`；`dirs` 为自动生成的全局调试目录绝对路径 |
 | `/api/skill/app/dev/close` | `{ app_id }` | 强制休眠；接口不可访问，包和数据保留 |
-| `/api/skill/app/dev/resume` | `{ app_id }` | 用同一个包恢复 dev 会话；目录未绑定或无效时返回 `DEV_DIR_NOT_BOUND`，并保持未启动 |
-| `/api/skill/app/dev/destroy` | `{ app_id }` | 删除 dev 包、会话和 dev 绑定；更新包场景只删 `pending/` |
+| `/api/skill/app/dev/resume` | `{ app_id }` | 用同一个包和同一个全局调试目录恢复 dev 会话；目录自动存在，不依赖 AI 授权目录 |
+| `/api/skill/app/dev/clean` | `{ app_id }` | 主动清理 `dev-apps/<app_id>` 全局调试目录；运行中会先停止调试，保留调试包与会话，再次 resume 会重新生成空目录 |
+| `/api/skill/app/dev/destroy` | `{ app_id }` | 删除 dev 包、会话、`dev-apps/<app_id>` 全局调试目录及调试数据记录；更新包场景只删 `pending/` |
 | `/api/skill/app/source` | `{ app_id }` | 下载应用源码包（zip） |
 | `/api/skill/app/logs` | `{ app_id, limit, cursor, level, source, user? }` | 增量拉取应用日志；普通连接只返回自己的记录，管理员可传 `user` 查看指定用户 |
 
@@ -75,7 +77,17 @@ CLI 支持 `app logs <app_id> --level error --source timer` 按级别和来源�
 
 应用包格式与清单校验见 `api/apps.md`。提交、更新、源码下载与隧道接入只对管理员连接开放，非管理员返回 `APP_FORBIDDEN`；`app status` 任意有效连接可查。
 
-CLI 调试命令：`app submit <目录> --dev`、`app update <app_id> <目录> --dev`、`app dev status|close|resume|destroy --app-id X`、`app dev bind --app-id X --key notes --path /ai_file_test`、`app dev settings --app-id X --ttl 30`、`app dev call --app-id X --method ping --body '{"k":1}'`；dev 隧道使用 `tunnel --app dev --name local --type http --upstream http://127.0.0.1:8123 --dev`。dev 页面地址为 `/ai/dev/<app_id>`，SDK 自动指向 `/api/dev-apps`。
+CLI 调试命令：`app submit <目录> --dev`、`app update <app_id> <目录> --dev`、`app dev status|close|resume|destroy|clean --app-id X`、`app dev settings --app-id X --ttl 30`、`app dev call --app-id X --method ping --body '{"k":1}'`；dev 隧道使用 `tunnel --app dev --name local --type http --upstream http://127.0.0.1:8123 --dev`。dev 页面地址为 `/ai/dev/<app_id>`，SDK 自动指向 `/api/dev-apps`。AI 和用户均可自由启动/关闭调试，不需要也不支持设置目录。全局调试数据保留 30 天；转正、接受或拒绝更新不清理数据，AI 可通过 `app dev clean` 主动清理；30 天未启用过调试由维护任务强制清理；`app dev destroy` 或管理员删除应用时立即清理。
+
+## 皮肤
+
+| 接口 | 请求 | 说明 |
+| --- | --- | --- |
+| `/api/skill/skin/list` | `{}` | 列出全部皮肤，含线上/待确认版本与预览地址 |
+| `/api/skill/skin/status` | `{ skin_id }` | 返回某皮肤线上/待确认包详情与预览路径 |
+| `/api/skill/skin/submit` | `multipart` 字段 `package`（zip） | 上传或更新皮肤，写入全局 `skins/<skin_id>/pending/`；返回 `skin_id`、`status`（`pending`/`update_pending`）、`preview_url` |
+
+皮肤包格式、CSS 框架与开发规范见 `api/skins.md`。提交只对管理员连接开放，否则返回 `SKIN_FORBIDDEN`。皮肤全局存储在 `skins/<skin_id>/`：已确认版本在根目录，待确认包在 `pending/`，旧版本备份在 `backup/`；当前启用的皮肤 id 记录在 `skins/state.json`。用户通过 `/skins/preview/<skin_id>?target=pending` 预览，确认后才会替换线上版本并自动备份旧版本；确认/放弃/启用/删除通过登录态管理员接口 `/api/skins/accept|reject|activate|delete` 和 `/api/skins/list|detail|state` 完成。CLI 命令：`skin list`、`skin submit <目录>`、`skin status --skin-id <id>`、`docs skin`。
 
 ## 文档
 
@@ -87,6 +99,7 @@ CLI 调试命令：`app submit <目录> --dev`、`app update <app_id> <目录> -
 | `GET /api/skill/docs/install` | 兼容旧地址的安装说明 Markdown |
 | `GET /api/skill/docs/skill` | 兼容旧地址的 `SKILL.md` |
 | `GET /api/skill/docs/app` | 应用开发文档 Markdown，仅供 `cli.py docs app` 读取 |
+| `GET /api/skill/docs/skin` | 皮肤开发文档 Markdown，仅供 `cli.py docs skin` 读取 |
 | `GET /api/skill/docs/cli` | 兼容旧地址的 `cli.py` 源码 |
 | `GET /api/skill/docs/cli_download` | 兼容旧地址的 `cli.py` 附件下载 |
 

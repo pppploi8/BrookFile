@@ -26,6 +26,7 @@ import { Close, Refresh } from '@element-plus/icons-vue'
 import { listAdminApps } from '@/api/ai'
 import { useAppRunnerStore } from '@/stores/appRunner'
 import { useThemeStore } from '@/stores/theme'
+import { useFrameSkin } from '@/utils/frameSkin'
 
 const props = defineProps<{ fullscreen?: boolean }>()
 const route = useRoute()
@@ -36,6 +37,7 @@ const runnerStore = useAppRunnerStore()
 const fullscreen = computed(() => props.fullscreen === true)
 const frameKey = ref(0)
 const frameEl = ref<HTMLIFrameElement>()
+const syncFrameSkin = useFrameSkin(frameEl)
 const appId = computed(() => String(route.params.id ?? ''))
 const appName = ref('')
 const themeAtLoad = ref(themeStore.theme)
@@ -55,6 +57,7 @@ function onFrameLoad(): void {
   const frameWindow = frameEl.value?.contentWindow as (Window & { BF_APP?: { name?: string } }) | null
   const name = frameWindow?.BF_APP?.name
   if (name && name.trim()) appName.value = name.trim()
+  syncFrameSkin()
   syncTheme()
 }
 

@@ -1541,6 +1541,34 @@ fn refresh_states(state: &AppState) {
     let _ = state.ai.models.app_state_model.delete_orphans(&alive);
 }
 
+pub async fn admin_dev_open(
+    http_req: HttpRequest,
+    state: web::Data<AppState>,
+    body: web::Json<AppIdRequest>,
+) -> HttpResponse {
+    let _ = match check_admin(&http_req, &state) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    let session = match state.ai.models.dev_session_model.get(&body.id).ok().flatten() {
+        Some(s) => s,
+        None => return fail_response("DEV_SESSION_NOT_FOUND"),
+    };
+    if crate::handlers::apps::dev_package(&body.id, &session.target).is_err() {
+        return fail_response("DEV_PACKAGE_NOT_FOUND");
+    }
+    if state.ai.models.dev_session_model.set_running(&body.id, true).is_err() {
+        return crate::handlers::response::internal_error_response("/api/ai/admin/apps/dev_open", "failed");
+    }
+    if let Err(code) = crate::handlers::apps::start_dev_runtime(&state, &session.owner_user_id, &body.id) {
+        let _ = state.ai.models.dev_session_model.set_running(&body.id, false);
+        return fail_response(&code);
+    }
+    let _ = state.ai.models.dev_session_model.touch(&body.id);
+    let _ = state.ai.models.dev_data_model.touch(&body.id);
+    ok(json!({ "running": true }))
+}
+
 pub async fn admin_dev_close(
     http_req: HttpRequest,
     state: web::Data<AppState>,
@@ -1579,9 +1607,8 @@ pub async fn admin_dev_destroy(
         return fail_response(&code);
     }
     state.apps.stop_dev_runtime(&body.id, &session.owner_user_id);
-    let bindings = state.ai.models.dev_binding_model.list(&session.owner_user_id, &body.id).unwrap_or_default();
-    crate::handlers::apps::remove_dev_sandbox(&state, &session.owner_user_id, &body.id, &bindings);
-    let _ = state.ai.models.dev_binding_model.delete_by_app(&body.id);
+    crate::handlers::apps::remove_dev_data(&body.id);
+    let _ = state.ai.models.dev_data_model.delete(&body.id);
     let _ = state.ai.models.dev_session_model.delete(&body.id);
     ok(json!({ "ok": true }))
 }
@@ -1673,13 +1700,10 @@ pub async fn admin_delete(
     let _ = state.ai.models.app_state_model.delete(&body.id);
     let _ = state.ai.models.binding_model.delete_by_app(&body.id);
     let _ = state.ai.models.program_binding_model.delete_by_app(&body.id);
-    if let Some(dev) = state.ai.models.dev_session_model.get(&body.id).ok().flatten() {
-        let bindings = state.ai.models.dev_binding_model.list(&dev.owner_user_id, &body.id).unwrap_or_default();
-        crate::handlers::apps::remove_dev_sandbox(&state, &dev.owner_user_id, &body.id, &bindings);
-    }
-    let _ = state.ai.models.dev_session_model.delete(&body.id);
-    let _ = state.ai.models.dev_binding_model.delete_by_app(&body.id);
     state.apps.stop_all_dev_runtime_for(&body.id);
+    crate::handlers::apps::remove_dev_data(&body.id);
+    let _ = state.ai.models.dev_data_model.delete(&body.id);
+    let _ = state.ai.models.dev_session_model.delete(&body.id);
     let _ = state.ai.models.pref_model.delete_by_app(&body.id);
     let _ = state.ai.models.app_log_model.delete_by_app(&body.id);
     ok(json!({ "ok": true }))

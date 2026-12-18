@@ -264,6 +264,8 @@
       var listEl = document.getElementById('list');
       var items = [];
       var loading = false;
+      var loadQueued = false;
+      var mutating = 0;
       var loaded = false;
       var loadError = false;
       var pending = {};
@@ -381,7 +383,11 @@
       }
 
       function load() {
-        if (loading) return;
+        if (loading || mutating > 0) {
+          loadQueued = true;
+          return;
+        }
+        loadQueued = false;
         loading = true;
         if (!loaded) render();
         var today = todayKey();
@@ -412,12 +418,20 @@
           pending = {};
           showError('');
           render();
+          if (loadQueued) {
+            loadQueued = false;
+            load();
+          }
         }).catch(function (error) {
           loading = false;
           loaded = true;
           loadError = true;
           showError(error && error.fail_code === 'NOT_LOGGED_IN' ? text.unavailable : '');
           render();
+          if (loadQueued) {
+            loadQueued = false;
+            load();
+          }
         });
       }
 
@@ -427,6 +441,7 @@
         var next = !item.completed;
         var previous = item.completed;
         pending[index] = true;
+        mutating += 1;
         item.completed = next;
         render();
         window.bf.call('eventSetCompleted', {
@@ -435,13 +450,23 @@
           completed: next
         }).then(function (result) {
           pending[index] = false;
+          mutating -= 1;
           item.completed = result && typeof result.completed === 'boolean' ? result.completed : next;
           render();
+          if (loadQueued && mutating === 0) {
+            loadQueued = false;
+            load();
+          }
         }).catch(function () {
           pending[index] = false;
+          mutating -= 1;
           item.completed = previous;
           render();
           showError(text.actionFailed);
+          if (loadQueued && mutating === 0) {
+            loadQueued = false;
+            load();
+          }
         });
       }
 
@@ -449,6 +474,12 @@
         if (event.origin !== location.origin) return;
         if (event.data && event.data.type === 'bf-widget-refresh') load();
       });
+      if (window.bf && typeof window.bf.onPush === 'function') {
+        window.bf.onPush(function (data) {
+          if (data && data.type && String(data.type).indexOf('schedule.') !== 0) return;
+          load();
+        });
+      }
       document.addEventListener('visibilitychange', function () {
         if (document.visibilityState === 'visible') load();
       });

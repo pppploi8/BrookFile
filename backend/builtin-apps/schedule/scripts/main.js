@@ -1,4 +1,4 @@
-import { sqlite, notify, log, http } from 'bf';
+import { sqlite, notify, log, http, push } from 'bf';
 
 const KEY = 'data';
 const DB_PATH = 'schedule.db';
@@ -9,6 +9,12 @@ const HOLIDAY_CDN = 'https://cdn.jsdelivr.net/gh/NateScarlet/holiday-cn@master/'
 const HOLIDAY_FALLBACK = 'https://pinjia.day/api/v1/holidays?year=';
 
 let dbPromise = null;
+
+function notifyScheduleChanged() {
+  try {
+    push.send({ type: 'schedule.changed' });
+  } catch (e) {}
+}
 
 function fail(message, code) {
   const err = new Error(message);
@@ -533,6 +539,7 @@ export async function eventSetCompleted(payload) {
   } else {
     await db.exec('DELETE FROM event_completions WHERE event_id = ? AND occurrence_id = ?', [id, occurrenceId]);
   }
+  notifyScheduleChanged();
   return { success: true, id: id, occurrence_id: occurrenceId, completed: completed };
 }
 
@@ -579,6 +586,7 @@ export async function eventSave(payload) {
       ]
     );
   }
+  notifyScheduleChanged();
   return { success: true, id: event.id };
 }
 
@@ -588,6 +596,7 @@ export async function eventDelete(payload) {
   const db = await openDb();
   await db.exec('DELETE FROM events WHERE id = ?', [id]);
   await db.exec('DELETE FROM event_completions WHERE event_id = ?', [id]);
+  notifyScheduleChanged();
   return { success: true };
 }
 

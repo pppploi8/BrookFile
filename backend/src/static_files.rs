@@ -30,6 +30,16 @@ fn mime_type(path: &str) -> &'static str {
 pub async fn serve_static(req: HttpRequest) -> HttpResponse {
     let path = req.path().trim_start_matches('/');
 
+    if path == "manifest.webmanifest" {
+        if let Some(file) = Asset::get(path) {
+            return crate::pwa_icons::serve_manifest(&req, &file.data);
+        }
+    }
+
+    if let Some(response) = crate::pwa_icons::serve_icon(path) {
+        return response;
+    }
+
     if !path.is_empty() {
         if let Some(file) = Asset::get(path) {
             // Vite 产物带内容哈希，可长期缓存；入口 HTML 与未哈希文件必须每次回源，

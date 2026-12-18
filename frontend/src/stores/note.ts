@@ -19,6 +19,8 @@ export interface NoteState {
   isDirty: boolean
   isSaving: boolean
   isLoading: boolean
+  syncEnabled: boolean
+  syncForced: boolean
 }
 
 export const useNoteStore = defineStore('note', () => {
@@ -35,6 +37,8 @@ export const useNoteStore = defineStore('note', () => {
       isDirty: false,
       isSaving: false,
       isLoading: true,
+      syncEnabled: !encrypted,
+      syncForced: false,
     }
 
     const res = await apiReadNote({ notebook_id: notebookId, path })
@@ -53,6 +57,8 @@ export const useNoteStore = defineStore('note', () => {
       if (currentNote.value && currentNote.value.notebookId === notebookId && currentNote.value.path === path) {
         currentNote.value.content = content
         currentNote.value.hash = res.hash
+        currentNote.value.syncEnabled = res.sync_enabled === true
+        currentNote.value.syncForced = res.sync_forced === true
         currentNote.value.isLoading = false
       }
     } else {

@@ -114,6 +114,11 @@ const routes: RouteRecordRaw[] = [
         name: 'Settings',
         component: () => import('@/views/Settings.vue'),
       },
+      {
+        path: 'skins',
+        name: 'SkinCenter',
+        component: () => import('@/views/skins/SkinCenter.vue'),
+      },
     ],
   },
   {
@@ -128,6 +133,46 @@ const routes: RouteRecordRaw[] = [
     component: () => import('@/views/ai/AiDevPreview.vue'),
     props: { fullscreen: true },
     meta: { requiresAuth: true },
+  },
+  {
+    path: '/skins/preview/:id',
+    name: 'SkinPreview',
+    component: () => import('@/views/skins/SkinPreview.vue'),
+    meta: { requiresAuth: true },
+  },
+  {
+    path: '/skin-render/desktop',
+    name: 'SkinRenderDesktop',
+    component: () => import('@/views/home/HomeDesktop.vue'),
+    meta: { requiresAuth: true, skinRender: true, skinHome: true },
+    children: [
+      {
+        path: 'components',
+        name: 'SkinRenderDesktopComponents',
+        component: () => import('@/views/skins/SkinComponentShowcase.vue'),
+        meta: { requiresAuth: true, skinRender: true, skinHome: false, skinPageTitle: 'skin.previewComponents' },
+      },
+      {
+        path: 'settings',
+        name: 'SkinRenderDesktopSettings',
+        component: () => import('@/views/skins/SkinSettingsShowcase.vue'),
+        meta: { requiresAuth: true, skinRender: true, skinHome: false, skinPageTitle: 'skin.previewSettings', skinContentFull: true },
+      },
+    ],
+  },
+  {
+    path: '/skin-render/mobile',
+    component: () => import('@/views/home/HomeMobile.vue'),
+    meta: { requiresAuth: true, skinRender: true },
+    children: [
+      {
+        path: 'home',
+        name: 'SkinRenderMobileHome',
+        component: () => import('@/views/Launcher.vue'),
+        props: { platform: 'mobile' },
+        meta: { requiresAuth: true, skinRender: true, skinHome: true },
+      },
+    ],
   },
   {
     path: '/ai/authorize',
@@ -192,6 +237,10 @@ router.beforeEach((to) => {
   if (!builtin) return
   useAppTabsStore().openBuiltin(builtin.key, builtin.titleKey)
   return { path: '/apps' }
+})
+
+router.beforeEach((to, from) => {
+  if (from.meta.skinRender && !to.meta.skinRender) return false
 })
 
 export default router

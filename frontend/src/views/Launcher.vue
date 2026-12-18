@@ -621,6 +621,7 @@ import { ElMessage } from '@/utils/message'
 import { appDisplayName } from '@/utils/appI18n'
 import { isMobileClient } from '@/utils/viewport'
 import { closeWidgetBridge, registerWidgetSource, unregisterWidgetSource } from '@/utils/widgetBridge'
+import { useFrameSkin } from '@/utils/frameSkin'
 
 interface SysItem {
   id: string
@@ -628,6 +629,8 @@ interface SysItem {
   path: string
   icon: Component
 }
+
+const props = defineProps<{ platform?: LauncherPlatform }>()
 
 const { t, te, locale } = useI18n()
 const router = useRouter()
@@ -655,6 +658,7 @@ const widgetDialogLoading = ref(false)
 const widgetSettingsOpen = ref(false)
 const widgetSettingsEntry = ref<WidgetEntry | null>(null)
 const widgetSettingsFrameRef = ref<HTMLIFrameElement | null>(null)
+const syncWidgetSettingsFrameSkin = useFrameSkin(widgetSettingsFrameRef)
 let widgetSettingsWindow: Window | null = null
 const widgetSettingsSaving = ref(false)
 const widgetSettingsReady = ref(false)
@@ -666,7 +670,7 @@ const PC_CELL_H = 78
 const PC_GRID_GAP = 4
 const PC_PITCH_X = PC_CELL_W + PC_GRID_GAP
 const PC_PITCH_Y = PC_CELL_H + PC_GRID_GAP
-const launcherPlatform: LauncherPlatform = isMobileClient() ? 'mobile' : 'pc'
+const launcherPlatform: LauncherPlatform = props.platform ?? (isMobileClient() ? 'mobile' : 'pc')
 const folderIconSize = launcherPlatform === 'pc' ? 12 : 15
 
 const dragKey = ref('')
@@ -718,12 +722,18 @@ const sysItems = computed<SysItem[]>(() => {
 })
 
 const enabledApps = computed<AiApp[]>(() => {
+  const prefMap = new Map(prefsState.map(pref => [pref.appId, pref]))
   const orderMap = new Map(prefsState.map(pref => [pref.appId, pref.order]))
   return appsState
-    .filter(app => app.status === 'active' && app.enabled)
+    .filter(app => {
+      if (app.status !== 'active') return false
+      const pref = prefMap.get(app.id)
+      return pref ? pref.enabled : app.enabled
+    })
     .slice()
     .sort((a, b) => (orderMap.get(a.id) ?? Number.MAX_SAFE_INTEGER) - (orderMap.get(b.id) ?? Number.MAX_SAFE_INTEGER))
 })
+const enabledAppIds = computed(() => new Set(enabledApps.value.map(app => app.id)))
 
 const defaultKeys = computed<string[]>(() => [
   'sys:files',
@@ -734,10 +744,16 @@ const defaultKeys = computed<string[]>(() => [
 const folders = computed(() => entries.value.filter((entry): entry is FolderEntry => entry.type === 'folder'))
 const activeFolder = computed(() => folders.value.find(folder => folder.id === activeFolderId.value) || null)
 const visibleEntries = computed<Entry[]>(() =>
-  launcherPlatform === 'pc' ? entries.value.filter(entry => entry.type !== 'widget') : entries.value
+  entries.value.filter(entry => {
+    if (entry.type !== 'widget') return true
+    if (!enabledAppIds.value.has(entry.appId)) return false
+    return launcherPlatform !== 'pc'
+  })
 )
 const pcWidgets = computed<WidgetEntry[]>(() =>
-  entries.value.filter((entry): entry is WidgetEntry => entry.type === 'widget')
+  entries.value.filter((entry): entry is WidgetEntry =>
+    entry.type === 'widget' && enabledAppIds.value.has(entry.appId)
+  )
 )
 
 function widgetDefFor(entry: { appId: string; widgetId: string }): LauncherWidget | undefined {
@@ -1201,7 +1217,7 @@ function openApp(app: AiApp): void {
     folderOpen.value = false
     return
   }
-  if (isMobileClient()) {
+  if (launcherPlatform === 'mobile') {
     folderOpen.value = false
     router.push(`/apps/${app.id}`)
     return
@@ -1476,6 +1492,7 @@ function onWidgetSettingsMessage(event: MessageEvent): void {
 }
 
 function onWidgetSettingsFrameLoad(): void {
+  syncWidgetSettingsFrameSkin()
   if (widgetSettingsWindow) unregisterWidgetSource(widgetSettingsWindow)
   widgetSettingsWindow = widgetSettingsFrameRef.value?.contentWindow || null
   registerWidgetSource(widgetSettingsWindow)
@@ -2510,6 +2527,26 @@ function onBlankTouchCancel(): void {
   cancelBlankPress()
 }
 
+const appStateKey = computed(() => {
+  const apps = appsState
+    .map(app => `${app.id}:${app.status}:${app.enabled}:${app.name}:${app.iconUrl}:${app.dirReady}:${app.settingsReady}`)
+    .join('|')
+  const prefs = prefsState
+    .map(pref => `${pref.appId}:${pref.enabled}:${pref.order}`)
+    .join('|')
+  return `${apps}||${prefs}`
+})
+let widgetCatalogKey = ''
+
+watch(appStateKey, async (key) => {
+  if (!layoutLoaded.value || key === widgetCatalogKey) return
+  widgetCatalogKey = key
+  try {
+    widgetCatalog.value = await getLauncherWidgets()
+  } catch {
+  }
+})
+
 watch(entries, () => {
   scheduleSave()
 }, { deep: true })
@@ -2537,6 +2574,7 @@ onMounted(async () => {
     getLauncherWidgets().catch(() => []),
   ])
   widgetCatalog.value = widgets
+  widgetCatalogKey = appStateKey.value
   entries.value = normalize(parseLayout(layout))
   layoutLoaded.value = true
   window.setTimeout(() => {

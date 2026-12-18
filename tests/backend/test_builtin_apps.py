@@ -93,6 +93,7 @@ def test_builtin_apps(session, root_path):
     with open(manifest_path, 'r', encoding='utf-8') as f:
         schedule_manifest = json.load(f)
     schedule_cli = {item['name']: item for item in schedule_manifest['cli']}
+    assert 'push' in schedule_manifest['requires']
     save_decl = schedule_cli['eventSave']
     assert 'reminder_day' in save_decl['input'] and 'reminder_time' in save_decl['input'], save_decl
     assert 'reminder_day' in save_decl['description'] and 'reminder_time' in save_decl['description'], save_decl
@@ -112,6 +113,7 @@ def test_builtin_apps(session, root_path):
     ], downloads_manifest.get('programs')
     assert downloads_manifest['permissions']['process'] is True
     assert 'sqlite' not in downloads_manifest['requires']
+    assert 'push' in downloads_manifest['requires']
     downloads_cli = {item['name']: item for item in downloads_manifest['cli']}
     assert {'taskList', 'taskAdd', 'taskFiles', 'taskStart', 'taskPause', 'taskResume', 'taskCancel', 'taskDelete', 'taskFileDelete', 'settingsGet', 'settingsSet', 'trackerGet', 'trackerSet', 'daemonStatus', 'daemonRestart'} <= set(downloads_cli)
     assert '不启动' in downloads_cli['taskAdd']['description']
@@ -189,9 +191,23 @@ def test_builtin_apps(session, root_path):
     assert any(node.get('path') == 'hello.md' for node in tree['tree']), tree
     read = app_call(session, 'notes', 'noteRead', {'notebookId': 'test', 'path': 'hello.md'})
     assert '第一章 内容' in read['content']
+    assert read.get('sync_enabled') is True, read
+    assert read.get('sync_forced') is False, read
+    disabled_sync = app_call(session, 'notes', 'noteSyncSet', {'notebookId': 'test', 'path': 'hello.md', 'enabled': False})
+    assert disabled_sync.get('sync_enabled') is False, disabled_sync
+    forced_sync = app_call(session, 'notes', 'quickNoteSelect', {'notebookId': 'test', 'path': 'hello.md'})
+    assert forced_sync.get('sync_forced') is True, forced_sync
+    read_forced = app_call(session, 'notes', 'noteRead', {'notebookId': 'test', 'path': 'hello.md'})
+    assert read_forced.get('sync_enabled') is True and read_forced.get('sync_forced') is True, read_forced
+    locked_sync = app_call(session, 'notes', 'noteSyncSet', {'notebookId': 'test', 'path': 'hello.md', 'enabled': False}, expect=False)
+    locked_detail = locked_sync.get('data') if isinstance(locked_sync.get('data'), dict) else locked_sync
+    assert locked_detail.get('success') is False and locked_detail.get('fail_code') == 'QUICK_NOTE_WIDGET_IN_USE', locked_sync
     app_call(session, 'notes', 'noteCreateFolder', {'notebookId': 'test', 'path': '归档'})
     renamed = app_call(session, 'notes', 'noteRename', {'notebookId': 'test', 'oldPath': 'hello.md', 'newName': '改名笔记.md'})
     assert renamed['new_path'] == '改名笔记.md', renamed
+    quick_after_rename = app_call(session, 'notes', 'quickNoteWidgetGet', {})
+    assert quick_after_rename.get('configured') is True, quick_after_rename
+    assert quick_after_rename.get('note_path') == '改名笔记.md', quick_after_rename
     app_call(session, 'notes', 'noteSave', {'notebookId': 'test', 'path': '改名笔记.md', 'content': '# 标题\n\n全文索引 内容 更新'})
     hits = app_call(session, 'notes', 'noteSearch', {'keyword': '全文索引'})
     for _ in range(10):
@@ -202,6 +218,7 @@ def test_builtin_apps(session, root_path):
     assert any(hit['note_path'] == '改名笔记.md' for hit in hits['results']), hits
     app_call(session, 'notes', 'noteBatchDelete', {'notebookId': 'test', 'paths': ['改名笔记.md']})
     assert not os.path.exists(os.path.join(root_path, 'notes', 'test', '改名笔记.md'))
+    app_call(session, 'notes', 'quickNoteClear', {})
 
     print('--- 密码库 ---')
     vault = {

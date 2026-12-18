@@ -1,4 +1,3 @@
-use crate::ai::access::{AccessScope, Need};
 use crate::ai::{AiModels, notify::{NotifyInput, NotifyService}};
 use crate::apps::manifest::{FileHookDecl, Manifest};
 use crate::apps::{cron::Cron, registry, runtime::{run_with_session, ExecCtx, JsSession}};
@@ -467,32 +466,6 @@ impl AppHub {
             }
             if let Ok(path) = crate::apps::programs::resolve_command(&program.command) {
                 map.insert(program.key.clone(), path);
-            }
-        }
-        map
-    }
-
-    pub fn dev_binding_paths(&self, user_id: &str, app_id: &str) -> HashMap<String, PathBuf> {
-        let mut map = HashMap::new();
-        let scope = match AccessScope::load(&self.models, user_id) {
-            Ok(Some(scope)) => scope,
-            _ => return map,
-        };
-        if let Ok(rows) = self.models.dev_binding_model.list(user_id, app_id) {
-            for row in rows {
-                let rel = match AccessScope::normalize_rel(&row.path) {
-                    Ok(rel) if !rel.is_empty() => rel,
-                    _ => continue,
-                };
-                if rel == ".dev-apps" || rel.starts_with(".dev-apps/") {
-                    continue;
-                }
-                if scope.authorize(&rel, Need::Delete).is_err() {
-                    continue;
-                }
-                let sep = std::path::MAIN_SEPARATOR_STR;
-                let native = rel.replace('/', sep);
-                map.insert(row.dir_key, scope.abs(&native));
             }
         }
         map
@@ -1726,18 +1699,10 @@ impl AppHub {
                 Ok(p) => p,
                 Err(_) => continue,
             };
-            let bindings = self.dev_binding_paths(&session.owner_user_id, &session.app_id);
-            let missing: Vec<String> = package
-                .record
-                .manifest
-                .dirs
-                .iter()
-                .filter(|d| !bindings.contains_key(&d.key))
-                .map(|d| d.key.clone())
-                .collect();
-            if !missing.is_empty() {
-                continue;
-            }
+            let bindings = match crate::handlers::apps::ensure_dev_dirs(&session.app_id, &package.record.manifest.dirs) {
+                Ok(dirs) => dirs,
+                Err(_) => continue,
+            };
             self.start_dev_runtime(
                 &session.app_id,
                 &session.owner_user_id,
@@ -1764,18 +1729,10 @@ impl AppHub {
             if package.record.manifest.timers.is_empty() {
                 continue;
             }
-            let bindings = self.dev_binding_paths(&session.owner_user_id, &session.app_id);
-            let missing: Vec<String> = package
-                .record
-                .manifest
-                .dirs
-                .iter()
-                .filter(|d| !bindings.contains_key(&d.key))
-                .map(|d| d.key.clone())
-                .collect();
-            if !missing.is_empty() {
-                continue;
-            }
+            let bindings = match crate::handlers::apps::ensure_dev_dirs(&session.app_id, &package.record.manifest.dirs) {
+                Ok(dirs) => dirs,
+                Err(_) => continue,
+            };
             if !self.has_dev_runtime(&session.app_id, &session.owner_user_id) {
                 self.start_dev_runtime(
                     &session.app_id,

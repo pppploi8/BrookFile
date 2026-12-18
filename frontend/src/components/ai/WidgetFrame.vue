@@ -24,6 +24,7 @@ import { useI18n } from 'vue-i18n'
 import type { LauncherWidget } from '@/api/ai'
 import { useThemeStore } from '@/stores/theme'
 import { registerWidgetSource, unregisterWidgetSource } from '@/utils/widgetBridge'
+import { useFrameSkin } from '@/utils/frameSkin'
 
 const props = defineProps<{
   widget?: LauncherWidget
@@ -34,6 +35,7 @@ const props = defineProps<{
 const { t, locale } = useI18n()
 const themeStore = useThemeStore()
 const frameRef = ref<HTMLIFrameElement | null>(null)
+const syncFrameSkin = useFrameSkin(frameRef)
 let frameWindow: Window | null = null
 const loaded = ref(false)
 
@@ -58,6 +60,7 @@ function bindFrameWindow(): void {
 
 function onLoad(): void {
   bindFrameWindow()
+  syncFrameSkin()
   loaded.value = true
 }
 

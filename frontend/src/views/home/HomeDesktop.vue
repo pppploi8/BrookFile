@@ -1,11 +1,14 @@
 <template>
   <div
     class="home-container"
+    data-skin-surface="home"
+    data-skin-platform="desktop"
     :class="{
       dark: themeStore.isDark,
       ink: themeStore.isInk,
-      'is-home': route.name === 'HomeLauncher',
-      'has-desktop-bg': route.name === 'HomeLauncher' && !!desktopStore.backgroundImage,
+      'is-home': isHome,
+      'skin-render': isSkinRender,
+      'has-desktop-bg': isHome && !!desktopStore.backgroundImage,
       'style-mac': desktopStore.appearance === 'mac',
     }"
     :style="homeStyle"
@@ -18,7 +21,7 @@
           'header-overlay': isRunnerEmbedded && runnerStore.titleOverlay,
           'chrome-hidden': isRunnerEmbedded && runnerStore.titleOverlay && !runnerStore.titleVisible,
         }"
-        v-if="route.name !== 'HomeLauncher' && (!isRunnerEmbedded || runnerStore.titleOverlay || runnerStore.titleVisible)"
+        v-if="!isHome && (!isRunnerEmbedded || runnerStore.titleOverlay || runnerStore.titleVisible)"
       >
         <div class="header-left">
           <div class="brand">
@@ -50,14 +53,14 @@
         </div>
       </header>
 
-      <main class="content-area" :class="{ 'content-area-full': isRunnerEmbedded || route.name === 'AppWorkspace' || route.name === 'AppOpen' }">
-        <div v-if="launcherMounted" v-show="route.name === 'HomeLauncher'" class="launcher-persist">
+      <main class="content-area" :class="{ 'content-area-full': isRunnerEmbedded || route.name === 'AppWorkspace' || route.name === 'AppOpen' || route.meta.skinContentFull === true }">
+        <div v-if="launcherMounted" v-show="isHome" class="launcher-persist">
           <Launcher />
         </div>
         <div v-if="workspaceMounted" v-show="route.name === 'AppWorkspace'" class="workspace-persist">
           <AppWorkspace />
         </div>
-        <template v-if="route.name !== 'HomeLauncher' && route.name !== 'AppWorkspace'">
+        <template v-if="!isHome && route.name !== 'AppWorkspace'">
           <div v-if="routeLoading || navState.pending" class="route-loading">
             <div class="route-loading-spinner"></div>
           </div>
@@ -132,6 +135,10 @@
                   <el-icon><Grid /></el-icon>
                   <span>{{ t('aiOpen.appAdmin') }}</span>
                 </el-dropdown-item>
+                <el-dropdown-item command="skinCenter">
+                  <el-icon><Brush /></el-icon>
+                  <span>{{ t('home.skinCenter') }}</span>
+                </el-dropdown-item>
                 <el-dropdown-item command="settings" v-if="userStore.user?.is_admin">
                   <el-icon><Setting /></el-icon>
                   <span>{{ t('home.settings') }}</span>
@@ -179,6 +186,7 @@ import {
   UserFilled,
   MagicStick,
   Grid,
+  Brush,
   Refresh,
 } from '@element-plus/icons-vue'
 import { logout, fetchAvatar } from '@/api'
@@ -208,6 +216,8 @@ const desktopStore = useDesktopStore()
 const runnerStore = useAppRunnerStore()
 const tabsStore = useAppTabsStore()
 const actionIcon = getChromeActionIcon
+const isHome = computed(() => route.name === 'HomeLauncher' || route.meta.skinHome === true)
+const isSkinRender = computed(() => route.meta.skinRender === true)
 
 const themeOptions = computed(() => [
   { value: 'light' as const, label: t('home.themeLight'), icon: Sunny },
@@ -222,11 +232,11 @@ const themeIcon = computed(() => {
 
 const routeLoading = ref(false)
 const pendingPath = ref<string | null>(null)
-const launcherMounted = ref(route.name === 'HomeLauncher')
+const launcherMounted = ref(isHome.value)
 const workspaceMounted = ref(route.name === 'AppWorkspace')
 
 watch(() => route.name, (name) => {
-  if (name === 'HomeLauncher') launcherMounted.value = true
+  if (name === 'HomeLauncher' || route.meta.skinHome === true) launcherMounted.value = true
   if (name === 'AppWorkspace') workspaceMounted.value = true
 })
 
@@ -237,7 +247,7 @@ const currentTime = computed(() => `${pad2(now.value.getHours())}:${pad2(now.val
 const currentDate = computed(() => `${now.value.getFullYear()}/${now.value.getMonth() + 1}/${now.value.getDate()}`)
 const currentDateTime = computed(() => now.value.toLocaleString(locale.value === 'en' ? 'en-US' : 'zh-CN'))
 const homeStyle = computed(() => {
-  if (route.name !== 'HomeLauncher' || !desktopStore.backgroundImage) return undefined
+  if (!isHome.value || !desktopStore.backgroundImage) return undefined
   return { backgroundImage: `url(${desktopStore.backgroundImage})` }
 })
 
@@ -317,6 +327,9 @@ const runnerTitle = computed(() => {
 const currentCategoryLabel = computed(() => {
   const currentPath = pendingPath.value || route.path
   const active = tabsStore.activeTab
+  const pageTitle = route.meta.skinPageTitle
+  if (typeof pageTitle === 'string' && pageTitle) return t(pageTitle)
+  if (isHome.value) return t('launcher.home')
   if (route.name === 'AppWorkspace' && active?.kind === 'builtin') {
     return active.titleKey ? t(active.titleKey) : active.title
   }
@@ -349,6 +362,9 @@ const currentCategoryLabel = computed(() => {
   }
   if (currentPath.startsWith('/apps/admin')) {
     return t('aiOpen.appAdmin')
+  }
+  if (currentPath === '/skins') {
+    return t('home.skinCenter')
   }
   if (currentPath.startsWith('/apps/')) {
     const appId = currentPath.split('/')[2] || ''
@@ -404,6 +420,8 @@ const handleCommand = async (command: string) => {
     router.push('/ai/manage')
   } else if (command === 'appAdmin') {
     router.push('/apps/admin')
+  } else if (command === 'skinCenter') {
+    router.push('/skins')
   }
 }
 
@@ -821,6 +839,12 @@ onMounted(() => {
 
 .content-area::-webkit-scrollbar-thumb:hover {
   background: var(--text-muted);
+}
+
+.home-container.skin-render .header,
+.home-container.skin-render .launcher-persist,
+.home-container.skin-render .taskbar-tray {
+  pointer-events: none;
 }
 
 .route-loading {

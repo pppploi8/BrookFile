@@ -147,7 +147,7 @@
           @pointerleave="onPlayerPointerLeave"
         >
           <div class="player-frame">
-            <div class="player-stage">
+            <div class="player-stage" @click="onStageClick" @dblclick="onStageDblClick" @pointerdown="onStagePointerDown">
               <video
                 ref="videoEl"
                 class="player-video"
@@ -161,7 +161,7 @@
                 @ended="onEnded"
                 @error="onVideoError"
               />
-              <button v-if="!playing && !playError && !wasmLoading" class="stage-toggle" @click="togglePlay">
+              <button v-if="!playing && !playError && !wasmLoading" class="stage-toggle" @click.stop="togglePlay" @dblclick.stop>
                 <el-icon><VideoPlay /></el-icon>
               </button>
               <span v-if="playError" class="stage-error">无法播放</span>
@@ -173,9 +173,18 @@
               <el-button text class="icon-btn" @click="togglePlay">
                 <el-icon><VideoPause v-if="playing" /><VideoPlay v-else /></el-icon>
               </el-button>
-              <span class="time">{{ formatTime(currentTime) }}</span>
-              <div ref="progressBar" class="player-progress" @click="seekByEvent">
-                <span :style="{ width: `${progressPercent}%` }" />
+              <span class="time">{{ formatTime(displayTime) }}</span>
+              <div
+                ref="progressBar"
+                class="player-progress"
+                :class="{ dragging: draggingProgress }"
+                @pointerdown="onProgressPointerDown"
+                @pointermove="onProgressPointerMove"
+                @pointerup="onProgressPointerUp"
+                @pointercancel="onProgressPointerCancel"
+              >
+                <span class="player-progress-fill" :style="{ width: `${progressPercent}%` }" />
+                <span v-if="duration > 0" class="player-progress-thumb" :style="{ left: `${progressPercent}%` }" />
               </div>
               <span class="time">{{ formatTime(duration) }}</span>
               <div class="volume">
@@ -286,6 +295,8 @@ const thumbs = ref<Record<string, string>>({})
 const pendingThumbs = ref<Record<string, boolean>>({})
 const videoEl = ref<HTMLVideoElement | null>(null)
 const progressBar = ref<HTMLElement | null>(null)
+const draggingProgress = ref(false)
+const scrubTime = ref<number | null>(null)
 const pseudoFull = ref(false)
 const rotatedFull = ref(false)
 const controlsVisible = ref(true)
@@ -338,8 +349,9 @@ const hasPrev = computed(() => currentPlaylistIndex.value > 0)
 const hasNext = computed(() => currentPlaylistIndex.value >= 0 && currentPlaylistIndex.value < playlist.value.length - 1)
 const progressPercent = computed(() => {
   const total = duration.value
-  return total ? Math.min(100, (currentTime.value / total) * 100) : 0
+  return total ? Math.min(100, Math.max(0, ((scrubTime.value ?? currentTime.value) / total) * 100)) : 0
 })
+const displayTime = computed(() => scrubTime.value ?? currentTime.value)
 const playlistStyle = computed(() =>
   playerHeight.value ? { height: `${playerHeight.value}px` } : undefined,
 )
@@ -959,21 +971,102 @@ function onVideoError(): void {
   void startWasm()
 }
 
-function seekByEvent(event: MouseEvent): void {
-  const bar = progressBar.value
-  if (!bar || !duration.value) return
-  const rect = bar.getBoundingClientRect()
-  const ratio = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width))
-  const target = ratio * duration.value
+function seekTo(target: number): void {
+  const total = duration.value
+  const clamped = Math.min(total || target, Math.max(0, target))
+  currentTime.value = clamped
   if (wasmStream) {
-    currentTime.value = target
-    void seekWasm(target)
+    void seekWasm(clamped)
     return
   }
   const video = videoEl.value
   if (!video) return
-  video.currentTime = target
-  currentTime.value = video.currentTime
+  try {
+    video.currentTime = clamped
+  } catch {
+    // 部分浏览器在元数据未就绪时拒绝 seek，忽略即可
+  }
+}
+
+let progressPointerId: number | null = null
+
+function progressRatio(event: PointerEvent): number {
+  const bar = progressBar.value
+  if (!bar) return 0
+  const rect = bar.getBoundingClientRect()
+  if (rect.width <= 0) return 0
+  return Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width))
+}
+
+function updateScrub(event: PointerEvent): void {
+  const total = duration.value
+  if (!total) return
+  scrubTime.value = progressRatio(event) * total
+}
+
+function onProgressPointerDown(event: PointerEvent): void {
+  if (!duration.value) return
+  if (event.pointerType === 'mouse' && event.button !== 0) return
+  const bar = progressBar.value
+  if (!bar) return
+  event.preventDefault()
+  progressPointerId = event.pointerId
+  draggingProgress.value = true
+  try {
+    bar.setPointerCapture(event.pointerId)
+  } catch {
+    // 指针捕获失败时仍可点击定位
+  }
+  updateScrub(event)
+}
+
+function onProgressPointerMove(event: PointerEvent): void {
+  if (!draggingProgress.value || event.pointerId !== progressPointerId) return
+  event.preventDefault()
+  updateScrub(event)
+}
+
+function onProgressPointerUp(event: PointerEvent): void {
+  if (!draggingProgress.value || event.pointerId !== progressPointerId) return
+  updateScrub(event)
+  const target = scrubTime.value
+  finishProgressDrag()
+  if (target !== null) seekTo(target)
+}
+
+function onProgressPointerCancel(event: PointerEvent): void {
+  if (event.pointerId !== progressPointerId) return
+  finishProgressDrag()
+}
+
+function finishProgressDrag(): void {
+  const bar = progressBar.value
+  if (bar && progressPointerId !== null) {
+    try {
+      bar.releasePointerCapture(progressPointerId)
+    } catch {
+      // 未捕获时忽略
+    }
+  }
+  progressPointerId = null
+  draggingProgress.value = false
+  scrubTime.value = null
+}
+
+let stagePointerType = 'mouse'
+
+function onStagePointerDown(event: PointerEvent): void {
+  stagePointerType = event.pointerType || 'mouse'
+}
+
+function onStageClick(): void {
+  if (playError.value || wasmLoading.value || !videoEl.value) return
+  togglePlay()
+}
+
+function onStageDblClick(): void {
+  if (stagePointerType === 'touch') return
+  void toggleFullscreen()
 }
 
 async function persistProgress(position?: number): Promise<void> {
@@ -1087,6 +1180,7 @@ function onFullscreenChange(): void {
 }
 
 function onPlayerClosed(): void {
+  finishProgressDrag()
   if (playerItem.value) void persistProgress()
   clearControlsTimer()
   controlsVisible.value = true
@@ -1228,6 +1322,7 @@ onMounted(async () => {
 
 onUnmounted(() => {
   clearControlsTimer()
+  finishProgressDrag()
   destroyWasm()
   window.removeEventListener('keydown', onKeydown)
   window.removeEventListener('resize', updateFullscreenRotation)
@@ -1659,6 +1754,8 @@ onUnmounted(() => {
   background: #0b0b0c;
   color: #fff;
   overflow: hidden;
+  cursor: pointer;
+  touch-action: manipulation;
 }
 
 .player-video {
@@ -1751,19 +1848,59 @@ onUnmounted(() => {
 }
 
 .player-progress {
+  position: relative;
   flex: 1;
   min-width: 60px;
-  height: 4px;
-  border-radius: 2px;
-  background: var(--el-fill-color-dark);
-  overflow: hidden;
+  height: 20px;
+  cursor: pointer;
+  touch-action: none;
+  user-select: none;
 }
 
-.player-progress span {
-  display: block;
-  height: 100%;
+.player-progress::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: 4px;
+  margin-top: -2px;
+  border-radius: 2px;
+  background: var(--el-fill-color-dark);
+}
+
+.player-progress-fill {
+  position: absolute;
+  left: 0;
+  top: 50%;
+  height: 4px;
+  margin-top: -2px;
+  border-radius: 2px;
   background: var(--el-color-primary);
   transition: width 0.1s linear;
+  pointer-events: none;
+}
+
+.player-progress-thumb {
+  position: absolute;
+  top: 50%;
+  width: 14px;
+  height: 14px;
+  margin: -7px 0 0 -7px;
+  border-radius: 50%;
+  background: var(--el-color-primary);
+  box-shadow: 0 0 0 2px var(--el-bg-color);
+  transition: left 0.1s linear, transform 0.15s ease;
+  pointer-events: none;
+}
+
+.player-progress.dragging .player-progress-fill,
+.player-progress.dragging .player-progress-thumb {
+  transition: none;
+}
+
+.player-progress.dragging .player-progress-thumb {
+  transform: scale(1.2);
 }
 
 .volume {
@@ -1900,9 +2037,14 @@ onUnmounted(() => {
   --el-slider-runway-bg-color: rgba(255, 255, 255, 0.24);
 }
 
-.player-main:fullscreen .player-progress,
-.player-main.pseudo-full .player-progress {
+.player-main:fullscreen .player-progress::before,
+.player-main.pseudo-full .player-progress::before {
   background: rgba(255, 255, 255, 0.24);
+}
+
+.player-main:fullscreen .player-progress-thumb,
+.player-main.pseudo-full .player-progress-thumb {
+  box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.45);
 }
 
 .player-main.pseudo-full {

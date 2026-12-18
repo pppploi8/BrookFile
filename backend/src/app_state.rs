@@ -20,6 +20,12 @@ pub struct ShareTokenEntry {
     pub expires_at: std::time::Instant,
 }
 
+pub struct DownloadTokenEntry {
+    pub user_id: String,
+    pub path: String,
+    pub expires_at: std::time::Instant,
+}
+
 pub struct AppState {
     pub user_model: UserModel,
     pub system_config_model: SystemConfigModel,
@@ -31,6 +37,7 @@ pub struct AppState {
     pub webdav_cors_model: WebDavCorsModel,
     pub cors_origins: Arc<RwLock<HashSet<String>>>,
     pub share_tokens: Arc<Mutex<HashMap<String, ShareTokenEntry>>>,
+    pub download_tokens: Arc<Mutex<HashMap<String, DownloadTokenEntry>>>,
     pub session_manager: Arc<SessionManager>,
     pub backup_manager: Arc<BackupManager>,
     pub backup_scheduler: Arc<BackupScheduler>,
@@ -64,6 +71,7 @@ impl AppState {
             webdav_cors_model,
             cors_origins,
             share_tokens: Arc::new(Mutex::new(HashMap::new())),
+            download_tokens: Arc::new(Mutex::new(HashMap::new())),
             session_manager,
             backup_manager,
             backup_scheduler,

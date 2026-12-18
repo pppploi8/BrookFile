@@ -103,6 +103,13 @@
                     {{ getPermissionText(row.permission) }}
                   </template>
                 </el-table-column>
+                <el-table-column :label="t('profile.webdavAccessScope')" min-width="110">
+                  <template #default="{ row }">
+                    <el-tag :type="row.lan_only ? 'warning' : 'info'" size="small">
+                      {{ row.lan_only ? t('profile.webdavLanOnly') : t('profile.webdavAllNetwork') }}
+                    </el-tag>
+                  </template>
+                </el-table-column>
                 <el-table-column :label="t('profile.backupOperations')" :min-width="isMobile ? 80 : 150" fixed="right">
                   <template #default="{ row }">
                     <el-link type="primary" :icon="Edit" @click="handleEditWebDav(row)">
@@ -381,6 +388,11 @@
         <el-form-item :label="t('profile.webdavGlobalAccess')" prop="global_access">
           <el-switch v-model="webdavForm.global_access" />
           <span class="form-tip" style="margin-left: 12px; color: var(--el-text-color-secondary); font-size: 12px;">{{ t('profile.webdavGlobalAccessTip') }}</span>
+        </el-form-item>
+
+        <el-form-item :label="t('profile.webdavLanOnly')">
+          <el-switch v-model="webdavForm.lan_only" />
+          <span class="form-tip" style="margin-left: 12px; color: var(--el-text-color-secondary); font-size: 12px;">{{ t('profile.webdavLanOnlyTip') }}</span>
         </el-form-item>
 
         <el-form-item v-if="!webdavForm.global_access" :label="t('profile.webdavPath')" prop="dav_path">
@@ -869,6 +881,7 @@ interface WebDavItem {
   permission: string
   url: string
   global_access: boolean
+  lan_only: boolean
   created_at: string
   updated_at: string
 }
@@ -882,6 +895,7 @@ const webdavForm = reactive({
   password: '',
   permission: 'full_control',
   global_access: false,
+  lan_only: false,
 })
 
 const webdavFormRules = computed<FormRules>(() => ({
@@ -919,6 +933,7 @@ const resetWebdavForm = () => {
   webdavForm.password = ''
   webdavForm.permission = 'full_control'
   webdavForm.global_access = false
+  webdavForm.lan_only = false
   webdavFormRef.value?.clearValidate()
 }
 
@@ -936,6 +951,7 @@ const handleEditWebDav = (row: WebDavItem) => {
   webdavForm.password = ''
   webdavForm.permission = row.permission
   webdavForm.global_access = row.global_access
+  webdavForm.lan_only = row.lan_only
   webdavFormRef.value?.clearValidate()
   webdavDrawerVisible.value = true
 }
@@ -956,6 +972,7 @@ const handleSaveWebDav = async () => {
         password: webdavForm.password || undefined,
         permission: webdavForm.permission,
         global_access: webdavForm.global_access,
+        lan_only: webdavForm.lan_only,
       })
       ElMessage.success({ __key: 'profile.webdavEditSuccess' })
     } else {
@@ -965,6 +982,7 @@ const handleSaveWebDav = async () => {
         password: webdavForm.password,
         permission: webdavForm.permission,
         global_access: webdavForm.global_access,
+        lan_only: webdavForm.lan_only,
       })
       ElMessage.success({ __key: 'profile.webdavAddSuccess' })
     }

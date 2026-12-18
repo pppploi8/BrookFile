@@ -227,6 +227,7 @@ impl Database {
                 password_salt TEXT NOT NULL,
                 permission TEXT NOT NULL DEFAULT 'full_control',
                 global_access INTEGER NOT NULL DEFAULT 0,
+                lan_only INTEGER NOT NULL DEFAULT 0,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                 updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )",
@@ -294,6 +295,11 @@ impl Database {
 
         let _ = conn.execute(
             "ALTER TABLE webdav_configs ADD COLUMN digest_ha1 TEXT",
+            [],
+        );
+
+        let _ = conn.execute(
+            "ALTER TABLE webdav_configs ADD COLUMN lan_only INTEGER NOT NULL DEFAULT 0",
             [],
         );
 
@@ -433,7 +439,7 @@ impl Database {
 
         if !columns.iter().any(|name| name == "open_mode") {
             conn.execute(
-                "ALTER TABLE app_launcher_layouts ADD COLUMN open_mode TEXT NOT NULL DEFAULT 'double'",
+                "ALTER TABLE app_launcher_layouts ADD COLUMN open_mode TEXT NOT NULL DEFAULT 'single'",
                 [],
             )?;
         }
@@ -454,7 +460,7 @@ impl Database {
                 pc_layout TEXT NOT NULL DEFAULT '',
                 mobile_layout TEXT NOT NULL DEFAULT '',
                 background_image TEXT NOT NULL DEFAULT '',
-                open_mode TEXT NOT NULL DEFAULT 'double',
+                open_mode TEXT NOT NULL DEFAULT 'single',
                 appearance TEXT NOT NULL DEFAULT 'windows',
                 updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )",
@@ -965,7 +971,7 @@ impl Database {
                 pc_layout TEXT NOT NULL DEFAULT '',
                 mobile_layout TEXT NOT NULL DEFAULT '',
                 background_image TEXT NOT NULL DEFAULT '',
-                open_mode TEXT NOT NULL DEFAULT 'double',
+                open_mode TEXT NOT NULL DEFAULT 'single',
                 appearance TEXT NOT NULL DEFAULT 'windows',
                 updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )",

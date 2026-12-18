@@ -341,6 +341,12 @@ export class EpubEngine implements ReaderEngine {
         style.textContent = rewritten
       } catch { /* ignore */ }
     }
+    if (!doc.querySelector('style[data-bf-image-zoom]')) {
+      const cursorStyle = doc.createElement('style')
+      cursorStyle.setAttribute('data-bf-image-zoom', '')
+      cursorStyle.textContent = 'img, image { cursor: zoom-in; }'
+      ;(doc.head || doc.documentElement)?.appendChild(cursorStyle)
+    }
   }
 
   // ---- 渲染 ----
@@ -1026,6 +1032,39 @@ export class EpubEngine implements ReaderEngine {
     this.opts.onToggleChrome?.()
   }
 
+  private imageElementUrl(el: Element): string {
+    if (el.localName === 'img') {
+      const img = el as Element & { currentSrc?: string; src?: string }
+      return img.currentSrc || img.src || el.getAttribute('src') || ''
+    }
+    if (el.localName === 'image') {
+      return el.getAttribute('href') || el.getAttributeNS('http://www.w3.org/1999/xlink', 'href') || ''
+    }
+    return ''
+  }
+
+  private handleRenditionImage(target: Element): boolean {
+    if (!this.opts.onImageClick) return false
+    const image = target.closest?.('img, image')
+    if (!image) return false
+    const url = this.imageElementUrl(image)
+    if (!url) return false
+    const doc = image.ownerDocument
+    if (!doc) return false
+    const urls: string[] = []
+    let index = 0
+    for (const item of Array.from(doc.querySelectorAll('img, image'))) {
+      const itemUrl = this.imageElementUrl(item)
+      if (!itemUrl) continue
+      const existing = urls.indexOf(itemUrl)
+      if (item === image) index = existing >= 0 ? existing : urls.length
+      if (existing < 0) urls.push(itemUrl)
+    }
+    if (!urls.length) return false
+    this.opts.onImageClick?.(urls, Math.max(0, index))
+    return true
+  }
+
   private onRenditionTap = (event?: MouseEvent): void => {
     if (this.suppressNextTap) {
       this.suppressNextTap = false
@@ -1036,6 +1075,11 @@ export class EpubEngine implements ReaderEngine {
       return
     }
     const target = event?.target as (Node & { closest?: (selector: string) => Element | null }) | null
+    if (target?.closest && this.handleRenditionImage(target as unknown as Element)) {
+      event?.preventDefault?.()
+      event?.stopPropagation?.()
+      return
+    }
     if (target?.closest?.('a, button, input, textarea, select')) return
     if (target?.ownerDocument?.getSelection()?.toString().trim()) return
     const rect = this.container?.getBoundingClientRect()

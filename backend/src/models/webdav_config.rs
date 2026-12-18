@@ -18,6 +18,7 @@ pub struct WebDavConfigInfo {
     pub password_salt: String,
     pub permission: String,
     pub global_access: bool,
+    pub lan_only: bool,
     pub created_at: String,
     pub updated_at: String,
     pub digest_ha1: Option<String>,
@@ -33,13 +34,14 @@ fn row_to_config(row: &rusqlite::Row) -> rusqlite::Result<WebDavConfigInfo> {
         password_salt: row.get(5)?,
         permission: row.get(6)?,
         global_access: row.get(7)?,
-        created_at: row.get(8)?,
-        updated_at: row.get(9)?,
-        digest_ha1: row.get(10)?,
+        lan_only: row.get(8)?,
+        created_at: row.get(9)?,
+        updated_at: row.get(10)?,
+        digest_ha1: row.get(11)?,
     })
 }
 
-const SELECT_COLUMNS: &str = "id, user_id, dav_path, access_path, password, password_salt, permission, global_access, created_at, updated_at, digest_ha1";
+const SELECT_COLUMNS: &str = "id, user_id, dav_path, access_path, password, password_salt, permission, global_access, lan_only, created_at, updated_at, digest_ha1";
 
 fn compute_digest_ha1(username: &str, realm: &str, password: &str) -> String {
     let mut hasher = Md5::new();
@@ -120,6 +122,18 @@ impl WebDavConfigModel {
         }
     }
 
+    pub fn has_lan_only_config(&self, dav_path: &str) -> Result<bool, String> {
+        let conn = self.pool.get().map_err(|e| e.to_string())?;
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM webdav_configs WHERE dav_path = ?1 AND lan_only = 1",
+                params![dav_path],
+                |row| row.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(count > 0)
+    }
+
     pub fn create(
         &self,
         user_id: &str,
@@ -128,6 +142,7 @@ impl WebDavConfigModel {
         password: &str,
         permission: &str,
         global_access: bool,
+        lan_only: bool,
     ) -> Result<String, String> {
         let id = Uuid::new_v4().to_string();
         let salt: String = rand::thread_rng()
@@ -144,8 +159,8 @@ impl WebDavConfigModel {
 
         let conn = self.pool.get().map_err(|e| e.to_string())?;
         conn.execute(
-            "INSERT INTO webdav_configs (id, user_id, dav_path, access_path, password, password_salt, permission, global_access, digest_ha1) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![id, user_id, dav_path, access_path, hash, salt, permission, global_access, digest_ha1],
+            "INSERT INTO webdav_configs (id, user_id, dav_path, access_path, password, password_salt, permission, global_access, lan_only, digest_ha1) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![id, user_id, dav_path, access_path, hash, salt, permission, global_access, lan_only, digest_ha1],
         ).map_err(|e| {
             if e.to_string().contains("UNIQUE constraint failed") {
                 "DAV_PATH_DUPLICATE".to_string()
@@ -166,6 +181,7 @@ impl WebDavConfigModel {
         password: Option<&str>,
         permission: &str,
         global_access: bool,
+        lan_only: bool,
     ) -> Result<(), String> {
         let conn = self.pool.get().map_err(|e| e.to_string())?;
 
@@ -185,8 +201,8 @@ impl WebDavConfigModel {
                 let digest_ha1 = compute_digest_ha1(&username, "WebDAV", pwd);
 
                 conn.execute(
-                    "UPDATE webdav_configs SET dav_path = ?1, access_path = ?2, password = ?3, password_salt = ?4, permission = ?5, global_access = ?6, digest_ha1 = ?7, updated_at = datetime('now') WHERE id = ?8 AND user_id = ?9",
-                    params![dav_path, access_path, hash, salt, permission, global_access, digest_ha1, id, user_id],
+                    "UPDATE webdav_configs SET dav_path = ?1, access_path = ?2, password = ?3, password_salt = ?4, permission = ?5, global_access = ?6, lan_only = ?7, digest_ha1 = ?8, updated_at = datetime('now') WHERE id = ?9 AND user_id = ?10",
+                    params![dav_path, access_path, hash, salt, permission, global_access, lan_only, digest_ha1, id, user_id],
                 ).map_err(|e| {
                     if e.to_string().contains("UNIQUE constraint failed") {
                         "DAV_PATH_DUPLICATE".to_string()
@@ -199,8 +215,8 @@ impl WebDavConfigModel {
         }
 
         conn.execute(
-            "UPDATE webdav_configs SET dav_path = ?1, access_path = ?2, permission = ?3, global_access = ?4, updated_at = datetime('now') WHERE id = ?5 AND user_id = ?6",
-            params![dav_path, access_path, permission, global_access, id, user_id],
+            "UPDATE webdav_configs SET dav_path = ?1, access_path = ?2, permission = ?3, global_access = ?4, lan_only = ?5, updated_at = datetime('now') WHERE id = ?6 AND user_id = ?7",
+            params![dav_path, access_path, permission, global_access, lan_only, id, user_id],
         ).map_err(|e| {
             if e.to_string().contains("UNIQUE constraint failed") {
                 "DAV_PATH_DUPLICATE".to_string()

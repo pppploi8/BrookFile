@@ -25,7 +25,11 @@ use std::time::Duration;
 use crate::backup::{BackupManager, BackupScheduler};
 use crate::restore::RestoreManager;
 
-fn start_cleanup_thread(pool: database::Pool, share_tokens: Arc<Mutex<HashMap<String, crate::app_state::ShareTokenEntry>>>) {
+fn start_cleanup_thread(
+    pool: database::Pool,
+    share_tokens: Arc<Mutex<HashMap<String, crate::app_state::ShareTokenEntry>>>,
+    download_tokens: Arc<Mutex<HashMap<String, crate::app_state::DownloadTokenEntry>>>,
+) {
     std::thread::spawn(move || {
         let upload_cache_model = models::UploadCacheModel::new(&pool);
         let share_model = models::ShareModel::new(&pool);
@@ -55,6 +59,12 @@ fn start_cleanup_thread(pool: database::Pool, share_tokens: Arc<Mutex<HashMap<St
 
             {
                 let mut tokens = share_tokens.lock().unwrap_or_else(|e| e.into_inner());
+                let now = std::time::Instant::now();
+                tokens.retain(|_, entry| entry.expires_at > now);
+            }
+
+            {
+                let mut tokens = download_tokens.lock().unwrap_or_else(|e| e.into_inner());
                 let now = std::time::Instant::now();
                 tokens.retain(|_, entry| entry.expires_at > now);
             }
@@ -187,7 +197,7 @@ async fn main() -> std::io::Result<()> {
         });
     }
 
-    start_cleanup_thread(database.pool, app_state.share_tokens.clone());
+    start_cleanup_thread(database.pool, app_state.share_tokens.clone(), app_state.download_tokens.clone());
 
     println!("Cleanup thread started");
 

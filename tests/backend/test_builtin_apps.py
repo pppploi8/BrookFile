@@ -112,6 +112,7 @@ def test_builtin_apps(session, root_path):
         {'key': 'aria2', 'name': 'Aria2 程序', 'command': 'aria2c', 'required': True}
     ], downloads_manifest.get('programs')
     assert downloads_manifest['permissions']['process'] is True
+    assert downloads_manifest['lifecycle'] == {'start': 'daemonStart', 'stop': 'daemonStop'}, downloads_manifest.get('lifecycle')
     assert 'sqlite' not in downloads_manifest['requires']
     assert 'push' in downloads_manifest['requires']
     downloads_cli = {item['name']: item for item in downloads_manifest['cli']}

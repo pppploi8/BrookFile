@@ -378,7 +378,7 @@ export async function getLauncherSettings(): Promise<LauncherSettings> {
     data: {},
   })
   return {
-    openMode: res.data.openMode === 'single' ? 'single' : 'double',
+    openMode: res.data.openMode === 'double' ? 'double' : 'single',
     appearance: res.data.appearance === 'mac' ? 'mac' : 'windows',
   }
 }

@@ -103,6 +103,79 @@
 | 400 | `NOT_A_FILE` | 路径不是文件 |
 | 500 | `FILE_READ_ERROR` | 文件读取失败 |
 
+## 2.1 创建下载令牌接口
+
+**路径**：POST /api/file/download_token
+
+**功能**：为某个文件或文件夹换取短时效下载令牌，供浏览器原生下载器直接 GET 拉取。前端在无法边下边写盘（非安全上下文、无 `showSaveFilePicker`）时使用，避免 JS 把整个文件读进内存。
+
+**请求参数**：
+```json
+{
+  "path": "documents/report.pdf"
+}
+```
+
+| 字段 | 类型 | 必填 | 说明 |
+|-----|------|------|------|
+| path | string | 是 | 文件或文件夹的相对路径 |
+
+**成功响应**：
+```json
+{
+  "success": true,
+  "download_token": "0f8c1f0a-..."
+}
+```
+
+**失败响应**（HTTP 200，统一规范）：
+```json
+{
+  "success": false,
+  "fail_code": "PATH_NOT_FOUND"
+}
+```
+
+**错误编码说明**：
+| 错误编码 | 说明 |
+|---------|------|
+| `NOT_LOGGED_IN` | 用户未登录 |
+| `INVALID_FILE_PATH` | 路径为空或非法（包含路径穿越等） |
+| `PATH_NOT_FOUND` | 路径不存在 |
+| `NOT_A_FILE` | 路径既不是文件也不是文件夹 |
+
+**说明**：令牌有效期 10 分钟，可重复使用（浏览器下载器会发 Range 请求、断点续传或重试）；每次签发会顺带清理过期令牌。
+
+## 2.2 令牌下载接口
+
+**路径**：GET /api/file/download_by_token/{token}
+
+**功能**：用下载令牌直接下载文件或文件夹 ZIP。**无需登录**（令牌本身即凭证，且绑定签发用户），供浏览器原生下载使用。
+
+**路径参数**：
+| 字段 | 类型 | 必填 | 说明 |
+|-----|------|------|------|
+| token | string | 是 | 由 2.1 接口签发的令牌 |
+
+**返回值**：
+
+- 令牌指向文件（HTTP 200）：文件流，`Content-Type` 按扩展名推断，`Content-Disposition: attachment; filename="..."`，支持 Range 请求。
+- 令牌指向文件夹（HTTP 200）：ZIP 流，与下载文件夹接口一致。
+
+**失败响应**：使用 HTTP 状态码表达错误，body 为 JSON：
+```json
+{
+  "success": false,
+  "fail_code": "DOWNLOAD_TOKEN_INVALID"
+}
+```
+
+| HTTP 状态码 | 错误编码 | 说明 |
+|------------|---------|------|
+| 403 | `DOWNLOAD_TOKEN_INVALID` | 令牌不存在或已过期 |
+| 404 | `PATH_NOT_FOUND` | 令牌对应用户或路径已不存在 |
+| 500 | `FILE_READ_ERROR` | 文件读取失败 |
+
 ## 3. 创建文件夹接口
 
 **路径**：POST /api/file/create_folder

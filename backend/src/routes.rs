@@ -123,6 +123,14 @@ pub fn configure(app: &mut web::ServiceConfig, app_state: web::Data<AppState>) {
             web::post().to(handlers::download_file),
         )
         .route(
+            "/api/file/download_token",
+            web::post().to(handlers::create_download_token),
+        )
+        .route(
+            "/api/file/download_by_token/{token}",
+            web::get().to(handlers::download_by_token),
+        )
+        .route(
             "/api/file/create_folder",
             web::post().to(handlers::create_folder),
         )

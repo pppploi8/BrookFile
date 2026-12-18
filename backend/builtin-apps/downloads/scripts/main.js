@@ -1371,6 +1371,30 @@ async function daemonRestart() {
   };
 }
 
+async function daemonStart() {
+  const settings = readSettings();
+  const config = await ensureDaemon(settings);
+  return {
+    running: true,
+    version: config.version || '',
+    port: config.port
+  };
+}
+
+async function daemonStop() {
+  const settings = readSettings();
+  const config = readDaemonConfig(settings);
+  if (!config) return { running: false };
+  try { await rpcWith(config, 'aria2.saveSession', [], 0); } catch (error) {}
+  try { await rpcWith(config, 'aria2.forceShutdown', [], 0); } catch (error) {}
+  if (config.handle) {
+    try { process.stop(config.handle); } catch (error) {}
+  }
+  settings.daemon = null;
+  saveSettings(settings);
+  return { running: false };
+}
+
 function requireGid(input) {
   const gid = String((input && input.gid) || '').trim();
   if (!gid) fail('gid 必填', 'PARAM_INVALID');
@@ -1393,5 +1417,7 @@ export {
   trackerGet,
   trackerSet,
   daemonStatus,
-  daemonRestart
+  daemonRestart,
+  daemonStart,
+  daemonStop
 };

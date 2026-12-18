@@ -5,6 +5,7 @@ import { ArrowLeft, ArrowRight, Loading, Close } from '@element-plus/icons-vue'
 import { ElMessage } from '@/utils/message'
 import { createEngine } from '@/reader/engines'
 import { ProgressTracker } from '@/reader/persistence'
+import { useImageViewer } from '@/composables/useImageViewer'
 import ReadingNotesPanel from './ReadingNotesPanel.vue'
 import type { BookFormat, PageLayout, PageTurnMode, ReaderBookmark, ReaderEngine, TocItem } from '@/reader/types'
 import type { ChapterItem } from '../../../apps/ebooks/src/ebook'
@@ -26,6 +27,7 @@ const ebookStore = useEbookStore()
 
 const viewport = ref<HTMLElement>()
 const engine = shallowRef<ReaderEngine>()
+const { viewerOpen, viewerUrls, viewerIndex, openViewer, closeViewer } = useImageViewer()
 
 const tocOpen = ref(false)
 const bookmarksOpen = ref(false)
@@ -151,6 +153,7 @@ onMounted(async () => {
     encoding: props.encoding,
     onPositionChange: (jump) => tracker?.onPositionChange(jump),
     onToggleChrome: onEngineToggleChrome,
+    onImageClick: openViewer,
     addBookmark: async (contentCoord, label) => {
       const resp = await ebookStore.addBookmark(props.bookId, contentCoord, label)
       return resp.id
@@ -259,6 +262,7 @@ function onLayout(layout: PageLayout): void {
 onUnmounted(() => {
   tracker?.dispose()
   tracker = null
+  closeViewer()
   engine.value?.destroy()
   cancelBodyTwoFingerTap()
   if (suppressBodyClickResetTimer !== null) {
@@ -966,6 +970,15 @@ function onJump(): void {
     <transition name="reader-hint">
       <div v-if="chromeHintVisible" class="reader-chrome-hint">{{ chromeHintText }}</div>
     </transition>
+
+    <el-image-viewer
+      v-if="viewerOpen"
+      :url-list="viewerUrls"
+      :initial-index="viewerIndex"
+      :z-index="3000"
+      hide-on-click-modal
+      @close="closeViewer"
+    />
   </div>
 </template>
 

@@ -4,6 +4,7 @@ use md5::Md5;
 use rand::Rng;
 use sha2::Digest;
 use std::collections::HashMap;
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{OnceLock, RwLock};
 use std::time::{Duration, Instant};
@@ -197,7 +198,21 @@ fn is_https(req: &HttpRequest) -> bool {
     req.connection_info().scheme() == "https"
 }
 
-fn make_unauthorized(https: bool) -> HttpResponse {
+/// 仅认可真正的 RFC1918 私网来源（10/8、172.16/12、192.168/16）。
+/// 不包含回环地址：公网请求经同机反向代理转发时会以 127.0.0.1 出现，
+/// 若放行回环会让“仅局域网”配置被公网穿透。
+fn is_lan_client(req: &HttpRequest) -> bool {
+    match req.peer_addr().map(|addr| addr.ip()) {
+        Some(IpAddr::V4(ip)) => ip.is_private(),
+        Some(IpAddr::V6(ip)) => ip
+            .to_ipv4_mapped()
+            .map(|v4| v4.is_private())
+            .unwrap_or(false),
+        None => false,
+    }
+}
+
+fn make_unauthorized(https: bool, allow_http_basic: bool) -> HttpResponse {
     cleanup_old_nonces();
     let nonce = generate_nonce();
     let digest_challenge = format!(
@@ -205,10 +220,10 @@ fn make_unauthorized(https: bool) -> HttpResponse {
         REALM, nonce
     );
     let mut builder = HttpResponse::Unauthorized();
-    if https {
-        builder.insert_header(("WWW-Authenticate", format!("Basic realm=\"{}\"", REALM)));
+    if https || allow_http_basic {
+        builder.append_header(("WWW-Authenticate", format!("Basic realm=\"{}\"", REALM)));
     }
-    builder.insert_header(("WWW-Authenticate", digest_challenge));
+    builder.append_header(("WWW-Authenticate", digest_challenge));
     builder.finish()
 }
 
@@ -218,16 +233,28 @@ fn authenticate_dav(
     dav_path: &str,
 ) -> Result<DavAuthResult, HttpResponse> {
     let https = is_https(req);
+    let lan_client = is_lan_client(req);
+
+    // 只有“仅局域网”配置才在 HTTP 下额外给出 Basic 质询，供只支持 Basic 的设备使用。
+    let unauthorized = || {
+        let allow_http_basic = !https
+            && lan_client
+            && app_state
+                .webdav_config_model
+                .has_lan_only_config(dav_path)
+                .unwrap_or(false);
+        make_unauthorized(https, allow_http_basic)
+    };
 
     if let Some(params) = parse_digest_auth(req) {
         let username = match params.get("username") {
             Some(u) => u.as_str(),
-            None => return Err(make_unauthorized(https)),
+            None => return Err(unauthorized()),
         };
 
         let user = match app_state.user_model.get_user_by_username(username) {
             Ok(Some(u)) => u,
-            Ok(None) => return Err(make_unauthorized(https)),
+            Ok(None) => return Err(unauthorized()),
             Err(e) => {
                 error_logger::log_error("DAV_AUTH", &e.to_string());
                 return Err(HttpResponse::InternalServerError().finish());
@@ -250,6 +277,11 @@ fn authenticate_dav(
                 return Err(HttpResponse::InternalServerError().finish());
             }
         };
+
+        // 仅局域网配置：非私网来源一律拒绝，公网 HTTPS 也不能用这组账号密码。
+        if config.lan_only && !lan_client {
+            return Err(HttpResponse::Forbidden().finish());
+        }
 
         match &config.digest_ha1 {
             Some(ha1)
@@ -257,18 +289,14 @@ fn authenticate_dav(
             {
                 return Ok(DavAuthResult { root_path, config });
             }
-            _ => return Err(make_unauthorized(https)),
+            _ => return Err(unauthorized()),
         }
     }
 
     if let Some((username, password)) = parse_basic_auth(req) {
-        if !https {
-            return Err(make_unauthorized(https));
-        }
-
         let user = match app_state.user_model.get_user_by_username(&username) {
             Ok(Some(u)) => u,
-            Ok(None) => return Err(make_unauthorized(https)),
+            Ok(None) => return Err(unauthorized()),
             Err(e) => {
                 error_logger::log_error("DAV_AUTH", &e.to_string());
                 return Err(HttpResponse::InternalServerError().finish());
@@ -292,14 +320,23 @@ fn authenticate_dav(
             }
         };
 
+        if config.lan_only && !lan_client {
+            return Err(HttpResponse::Forbidden().finish());
+        }
+
+        // 普通配置仍只允许 HTTPS 使用 Basic；仅局域网配置可在 HTTP 下使用 Basic。
+        if !https && !config.lan_only {
+            return Err(unauthorized());
+        }
+
         if app_state.webdav_config_model.verify_password(&config, &password) {
             return Ok(DavAuthResult { root_path, config });
         }
 
-        return Err(make_unauthorized(https));
+        return Err(unauthorized());
     }
 
-    Err(make_unauthorized(https))
+    Err(unauthorized())
 }
 
 struct DavContext {

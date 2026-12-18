@@ -8,6 +8,7 @@ backend/dev-apps
 backend/builtin-apps/*/meta.json
 examples/skins/
 backend/ai-agents
+backend/agent-data
 backend/.builtin-apps
 backend/builtin-apps/*/site/
 database.db

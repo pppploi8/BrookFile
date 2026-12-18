@@ -131,6 +131,7 @@ def test_webdav_api(session, root_path):
         if c['dav_path'] == 'photos':
             assert c['url'] == '/dav/photos/'
             assert c['permission'] == 'full_control'
+            assert c['lan_only'] is False
         elif c['dav_path'] == 'docs':
             assert c['url'] == '/dav/docs/'
             assert c['permission'] == 'read_only'
@@ -170,7 +171,8 @@ def test_webdav_api(session, root_path):
         'dav_path': 'pictures',
         'access_path': 'pictures',
         'password': 'newsecret',
-        'permission': 'edit'
+        'permission': 'edit',
+        'lan_only': True
     })
     assert resp.json()['success'] is True
 
@@ -181,6 +183,7 @@ def test_webdav_api(session, root_path):
     assert updated['access_path'] == 'pictures'
     assert updated['permission'] == 'edit'
     assert updated['url'] == '/dav/pictures/'
+    assert updated['lan_only'] is True
 
     # --- update without password field ---
     resp = session.post(f'{BASE_URL}/api/webdav/update', json={

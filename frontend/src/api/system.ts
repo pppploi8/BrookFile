@@ -365,6 +365,31 @@ export async function fetchDownloadFile(path: string, signal?: AbortSignal): Pro
   return requestRaw({ url: '/file/download', data: { path }, signal })
 }
 
+export interface DownloadTokenResponse {
+  success: boolean
+  download_token?: string
+  fail_code?: string
+}
+
+/** 换取一次性下载 token：GET 链接交给浏览器原生下载器，文件不经过 JS 内存。 */
+export async function createFileDownloadToken(path: string): Promise<string> {
+  const res = await request<DownloadTokenResponse>({
+    url: '/file/download_token',
+    method: 'POST',
+    data: { path },
+    skipErrorMessage: true,
+    rawResponse: true,
+  })
+  if (!res.success || !res.download_token) {
+    throw new Error(res.fail_code || 'DOWNLOAD_TOKEN_FAILED')
+  }
+  return res.download_token
+}
+
+export function fileDownloadByTokenUrl(token: string): string {
+  return `${API_BASE}/file/download_by_token/${encodeURIComponent(token)}`
+}
+
 export interface CreateFolderRequest {
   parent_path?: string
   name: string
@@ -903,6 +928,7 @@ export interface WebDavConfigItem {
   permission: string
   url: string
   global_access: boolean
+  lan_only: boolean
   created_at: string
   updated_at: string
 }
@@ -919,6 +945,7 @@ export interface CreateWebDavConfigRequest {
   password: string
   permission: string
   global_access: boolean
+  lan_only: boolean
 }
 
 export interface UpdateWebDavConfigRequest {
@@ -928,6 +955,7 @@ export interface UpdateWebDavConfigRequest {
   password?: string
   permission: string
   global_access: boolean
+  lan_only: boolean
 }
 
 export async function listWebDavConfigs(): Promise<ListWebDavConfigResponse> {

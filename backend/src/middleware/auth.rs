@@ -150,7 +150,7 @@ where
                     });
                 }
 
-                if path == "/api/share/info" || path == "/api/share/get_download_token" || path.starts_with("/api/share/file/") || path.starts_with("/dav") {
+                if path == "/api/share/info" || path == "/api/share/get_download_token" || path.starts_with("/api/share/file/") || path.starts_with("/api/file/download_by_token/") || path.starts_with("/dav") {
                     if !is_initialized {
                         let response = HttpResponse::Ok().json(AuthResponse {
                             success: false,

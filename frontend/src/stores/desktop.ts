@@ -18,7 +18,7 @@ import {
 export const useDesktopStore = defineStore('desktop', () => {
   const backgroundImage = ref('')
   const backgroundImages = ref<string[]>([])
-  const openMode = ref<DesktopOpenMode>('double')
+  const openMode = ref<DesktopOpenMode>('single')
   const savedAppearance = ref<DesktopAppearance>('windows')
   const previewAppearance = ref<DesktopAppearance | null>(null)
   const appearance = computed(() => previewAppearance.value ?? savedAppearance.value)
@@ -72,7 +72,7 @@ export const useDesktopStore = defineStore('desktop', () => {
   async function fetchSettings(clear: boolean): Promise<void> {
     if (settingsPromise) return settingsPromise
     if (clear) {
-      openMode.value = 'double'
+      openMode.value = 'single'
       savedAppearance.value = 'windows'
     }
     settingsPromise = getLauncherSettings()

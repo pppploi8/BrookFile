@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 use crate::app_state::AppState;
-use crate::handlers::{ApiResponse, get_current_user_id, get_user_root_path, is_path_under_root, is_safe_name, is_safe_path, internal_error_response, move_recursive, is_partial_name};
+use crate::handlers::{ApiResponse, attachment_content_disposition, folder_zip_response, get_current_user_id, get_user_root_path, is_path_under_root, is_safe_name, is_safe_path, internal_error_response, move_recursive, is_partial_name};
 
 #[derive(Debug, Serialize)]
 pub struct FileBrowseResponse {
@@ -28,6 +28,20 @@ pub struct BrowseRequest {
 #[derive(Debug, Deserialize)]
 pub struct DownloadRequest {
     pub path: String,
+}
+
+const DOWNLOAD_TOKEN_TTL_SECS: u64 = 600;
+
+#[derive(Debug, Deserialize)]
+pub struct DownloadTokenRequest {
+    pub path: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DownloadTokenResponse {
+    pub success: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub download_token: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -265,6 +279,146 @@ pub async fn download_file(
 
     match NamedFile::open(&target_path) {
         Ok(file) => file.into_response(&http_req),
+        Err(_) => HttpResponse::InternalServerError().json(ApiResponse {
+            success: false,
+            fail_code: Some("FILE_READ_ERROR".to_string()),
+        }),
+    }
+}
+
+pub async fn create_download_token(
+    body: web::Json<DownloadTokenRequest>,
+    http_req: HttpRequest,
+    app_state: web::Data<AppState>,
+) -> impl Responder {
+    let user_id = match get_current_user_id(&http_req, &app_state) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+
+    if body.path.is_empty() || !is_safe_path(&body.path) {
+        return HttpResponse::Ok().json(ApiResponse {
+            success: false,
+            fail_code: Some("INVALID_FILE_PATH".to_string()),
+        });
+    }
+
+    let root_path = match get_user_root_path(&http_req, &app_state) {
+        Ok(path) => path,
+        Err(resp) => return resp,
+    };
+    let root_path_obj = Path::new(&root_path);
+    let target_path = root_path_obj.join(&body.path);
+
+    if !target_path.exists() || !is_path_under_root(&target_path, root_path_obj) {
+        return HttpResponse::Ok().json(ApiResponse {
+            success: false,
+            fail_code: Some("PATH_NOT_FOUND".to_string()),
+        });
+    }
+
+    if !target_path.is_file() && !target_path.is_dir() {
+        return HttpResponse::Ok().json(ApiResponse {
+            success: false,
+            fail_code: Some("NOT_A_FILE".to_string()),
+        });
+    }
+
+    let token = Uuid::new_v4().to_string();
+    {
+        let mut tokens = app_state
+            .download_tokens
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let now = std::time::Instant::now();
+        tokens.retain(|_, entry| entry.expires_at > now);
+        tokens.insert(
+            token.clone(),
+            crate::app_state::DownloadTokenEntry {
+                user_id,
+                path: body.path.clone(),
+                expires_at: now + std::time::Duration::from_secs(DOWNLOAD_TOKEN_TTL_SECS),
+            },
+        );
+    }
+
+    HttpResponse::Ok().json(DownloadTokenResponse {
+        success: true,
+        download_token: Some(token),
+    })
+}
+
+pub async fn download_by_token(
+    token: web::Path<String>,
+    http_req: HttpRequest,
+    app_state: web::Data<AppState>,
+) -> impl Responder {
+    let token = token.into_inner();
+
+    let entry = {
+        let tokens = app_state
+            .download_tokens
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let now = std::time::Instant::now();
+        tokens
+            .get(&token)
+            .filter(|entry| entry.expires_at > now)
+            .map(|entry| (entry.user_id.clone(), entry.path.clone()))
+    };
+
+    let (user_id, path) = match entry {
+        Some(value) => value,
+        None => {
+            return HttpResponse::Forbidden().json(ApiResponse {
+                success: false,
+                fail_code: Some("DOWNLOAD_TOKEN_INVALID".to_string()),
+            })
+        }
+    };
+
+    let root_path = match app_state.user_model.get_user_full(&user_id) {
+        Ok(Some(user)) => user.root_path.unwrap_or_default(),
+        Ok(None) => String::new(),
+        Err(e) => return internal_error_response("/api/file/download_by_token", &e),
+    };
+
+    if root_path.is_empty() {
+        return HttpResponse::NotFound().json(ApiResponse {
+            success: false,
+            fail_code: Some("PATH_NOT_FOUND".to_string()),
+        });
+    }
+
+    let root_path_obj = Path::new(&root_path);
+    let target_path = root_path_obj.join(&path);
+
+    if !target_path.exists() || !is_path_under_root(&target_path, root_path_obj) {
+        return HttpResponse::NotFound().json(ApiResponse {
+            success: false,
+            fail_code: Some("PATH_NOT_FOUND".to_string()),
+        });
+    }
+
+    if target_path.is_dir() {
+        let folder_name = target_path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("folder")
+            .to_string();
+        return folder_zip_response(&target_path, &folder_name);
+    }
+
+    let file_name = target_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("download")
+        .to_string();
+
+    match NamedFile::open(&target_path) {
+        Ok(file) => file
+            .set_content_disposition(attachment_content_disposition(&file_name))
+            .into_response(&http_req),
         Err(_) => HttpResponse::InternalServerError().json(ApiResponse {
             success: false,
             fail_code: Some("FILE_READ_ERROR".to_string()),

@@ -238,7 +238,7 @@ AI 操作时永远按两阶段执行：`taskAdd` 后先 `taskFiles` 确认。多
 
 `taskPause` 暂停 active/waiting 任务；`taskResume` 是 `taskStart` 的兼容别名，新调用统一使用 `taskStart`；`taskCancel` 停止下载并保留已下载的部分文件，任务会以 `removed` 状态留在列表；`taskDelete` 删除任务记录，不删除已下载文件，传 `cleanup:true` 可清理未开始任务残留的 `.torrent`、`.aria2` 临时文件；`taskFileDelete` 删除任务已下载的本地文件（多文件任务只删已选择的文件，未选择的文件从未落盘），任务处于 active/waiting 时需先 `taskCancel`。文件删除走网盘统一文件接口：开启回收站时进回收站，关闭时彻底删除，CLI 不提供永久删除参数。
 
-`daemonStatus` 返回下载服务状态；`daemonRestart` 重启 aria2 并从会话文件恢复已有任务，用于服务异常时恢复。任务列表会自动启动 aria2，不需要用户手动启动。
+`daemonStatus` 返回下载服务状态；`daemonRestart` 重启 aria2 并从会话文件恢复已有任务，用于服务异常时恢复。任务列表会自动启动 aria2，不需要用户手动启动；服务启动时会通过应用生命周期自动拉起 aria2，程序更新重启后无需先打开下载页。
 
 需要开发或修改应用时，先运行 `python3 cli.py docs app` 获取当前网盘版本的开发文档；文档由网盘实时提供，不在本文件中内嵌，也不需要随网盘版本更新 CLI。
 

@@ -127,12 +127,11 @@
         :key="entry.id"
         class="widget-shell widget-shell--pc"
         :class="{
-          selected: selectedWidgetId === entry.id,
           'widget-dragging': widgetGesture.active && widgetGesture.id === entry.id,
           'widget-pressing': widgetGesture.pending && widgetGesture.id === entry.id,
         }"
         :style="pcWidgetStyle(entry)"
-        @pointerdown.stop="selectedWidgetId = entry.id"
+        @pointerdown.stop
         @contextmenu.prevent.stop="openWidgetMenu($event, entry)"
       >
         <WidgetFrame
@@ -327,20 +326,20 @@
             <button
               type="button"
               class="open-mode-option"
-              :class="{ active: desktopSettingsForm.openMode === 'double' }"
-              @click="desktopSettingsForm.openMode = 'double'"
-            >
-              <span class="open-mode-radio"></span>
-              <span>{{ t('launcher.openModeDouble') }}</span>
-            </button>
-            <button
-              type="button"
-              class="open-mode-option"
               :class="{ active: desktopSettingsForm.openMode === 'single' }"
               @click="desktopSettingsForm.openMode = 'single'"
             >
               <span class="open-mode-radio"></span>
               <span>{{ t('launcher.openModeSingle') }}</span>
+            </button>
+            <button
+              type="button"
+              class="open-mode-option"
+              :class="{ active: desktopSettingsForm.openMode === 'double' }"
+              @click="desktopSettingsForm.openMode = 'double'"
+            >
+              <span class="open-mode-radio"></span>
+              <span>{{ t('launcher.openModeDouble') }}</span>
             </button>
           </div>
         </section>
@@ -643,7 +642,7 @@ const backgroundInput = ref<HTMLInputElement | null>(null)
 const backgroundDialogOpen = ref(false)
 const backgroundUploading = ref(false)
 const desktopSettingsForm = reactive<{ openMode: 'double' | 'single'; appearance: 'windows' | 'mac' }>({
-  openMode: 'double',
+  openMode: 'single',
   appearance: 'windows',
 })
 const desktopSettingsSaving = ref(false)
@@ -663,7 +662,6 @@ let widgetSettingsWindow: Window | null = null
 const widgetSettingsSaving = ref(false)
 const widgetSettingsReady = ref(false)
 const widgetRefreshKeys = reactive<Record<string, number>>({})
-const selectedWidgetId = ref('')
 const blankMenuPoint = reactive({ x: 0, y: 0 })
 const PC_CELL_W = 88
 const PC_CELL_H = 78
@@ -1356,7 +1354,6 @@ function onBlankContextMenu(event: MouseEvent): void {
   closeMenu()
   selectedKeys.value = []
   selectionAnchorKey.value = ''
-  selectedWidgetId.value = ''
   blankMenuPoint.x = event.clientX
   blankMenuPoint.y = event.clientY
   menu.entry = null
@@ -1430,7 +1427,6 @@ function addWidget(widget: LauncherWidget): void {
     const rawY = rect ? Math.round((blankMenuPoint.y - rect.top) / PC_PITCH_Y) : 0
     entry.x = clamp(rawX, 0, Math.max(0, area.cols - entry.w))
     entry.y = clamp(rawY, 0, Math.max(0, area.rows - entry.h))
-    selectedWidgetId.value = id
   }
   entries.value.push(entry)
   widgetDialogOpen.value = false
@@ -1440,7 +1436,6 @@ function addWidget(widget: LauncherWidget): void {
 function removeWidget(entry: WidgetEntry): void {
   closeMenu()
   entries.value = entries.value.filter(item => item !== entry)
-  if (selectedWidgetId.value === entry.id) selectedWidgetId.value = ''
   scheduleSave()
 }
 
@@ -1519,7 +1514,6 @@ function refreshWidgetFrames(appId: string, widgetId: string): void {
 
 function openWidgetMenu(event: MouseEvent, entry: WidgetEntry): void {
   closeMenu()
-  if (launcherPlatform === 'pc') selectedWidgetId.value = entry.id
   menu.entry = entry
   menu.keys = [entryKey(entry)]
   menu.inFolder = false
@@ -1723,7 +1717,6 @@ function onWidgetDragStart(event: PointerEvent, entry: WidgetEntry): void {
   event.stopPropagation()
   resetWidgetGesture()
   closeMenu()
-  if (launcherPlatform === 'pc') selectedWidgetId.value = entry.id
   widgetGesture.mode = 'move'
   widgetGesture.id = entry.id
   widgetGesture.pointerId = event.pointerId
@@ -1771,7 +1764,6 @@ function onWidgetResizeStart(event: PointerEvent, entry: WidgetEntry): void {
   event.stopPropagation()
   resetWidgetGesture()
   closeMenu()
-  selectedWidgetId.value = entry.id
   widgetGesture.active = true
   widgetGesture.mode = 'resize'
   widgetGesture.id = entry.id
@@ -2036,7 +2028,6 @@ function onLauncherClick(): void {
   }
   closeMenu()
   selectedKeys.value = []
-  selectedWidgetId.value = ''
 }
 
 function cleanupSelectionPointer(): void {
@@ -2493,7 +2484,6 @@ function onBlankTouchStart(event: TouchEvent): void {
     blankPressOpened = true
     closeMenu()
     selectedKeys.value = []
-    selectedWidgetId.value = ''
     menu.entry = null
     menu.keys = []
     menu.inFolder = false
@@ -2751,8 +2741,7 @@ onMounted(async () => {
   pointer-events: auto;
   transition: box-shadow 0.15s ease;
 }
-.widget-shell--pc:hover,
-.widget-shell--pc.selected {
+.widget-shell--pc:hover {
   z-index: 21;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.2), 0 0 0 1.5px var(--el-color-primary);
 }
@@ -2831,9 +2820,7 @@ onMounted(async () => {
   transition: opacity 0.12s ease, background 0.12s ease;
 }
 .widget-shell--pc:hover .widget-control,
-.widget-shell--pc.selected .widget-control,
-.widget-shell--pc:hover .widget-resize-handle,
-.widget-shell--pc.selected .widget-resize-handle {
+.widget-shell--pc:hover .widget-resize-handle {
   opacity: 1;
 }
 .widget-remove {

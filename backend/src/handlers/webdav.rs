@@ -20,6 +20,7 @@ pub struct WebDavConfigItem {
     pub permission: String,
     pub url: String,
     pub global_access: bool,
+    pub lan_only: bool,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -54,6 +55,7 @@ pub async fn list_webdav_configs(
                     access_path: c.access_path,
                     permission: c.permission,
                     global_access: c.global_access,
+                    lan_only: c.lan_only,
                     created_at: c.created_at,
                     updated_at: c.updated_at,
                 })
@@ -74,6 +76,7 @@ pub struct CreateWebDavConfigRequest {
     pub password: String,
     pub permission: String,
     pub global_access: Option<bool>,
+    pub lan_only: Option<bool>,
 }
 
 pub async fn create_webdav_config(
@@ -87,6 +90,7 @@ pub async fn create_webdav_config(
     };
 
     let global_access = body.global_access.unwrap_or(false);
+    let lan_only = body.lan_only.unwrap_or(false);
 
     if !body.dav_path.is_empty() && !is_valid_dav_path(&body.dav_path) {
         return HttpResponse::Ok().json(ApiResponse {
@@ -171,6 +175,7 @@ pub async fn create_webdav_config(
         &body.password,
         &body.permission,
         global_access,
+        lan_only,
     ) {
         Ok(_) => HttpResponse::Ok().json(ApiResponse {
             success: true,
@@ -192,6 +197,7 @@ pub struct UpdateWebDavConfigRequest {
     pub password: Option<String>,
     pub permission: String,
     pub global_access: Option<bool>,
+    pub lan_only: Option<bool>,
 }
 
 pub async fn update_webdav_config(
@@ -205,6 +211,7 @@ pub async fn update_webdav_config(
     };
 
     let global_access = body.global_access.unwrap_or(false);
+    let lan_only = body.lan_only.unwrap_or(false);
 
     if !body.dav_path.is_empty() && !is_valid_dav_path(&body.dav_path) {
         return HttpResponse::Ok().json(ApiResponse {
@@ -300,6 +307,7 @@ pub async fn update_webdav_config(
         body.password.as_deref(),
         &body.permission,
         global_access,
+        lan_only,
     ) {
         Ok(()) => HttpResponse::Ok().json(ApiResponse {
             success: true,

@@ -312,11 +312,8 @@
         <div class="upload-dialog-footer">
           <span></span>
           <div class="upload-actions">
-            <el-button v-if="downloadTask?.status === 'completed'" type="primary" @click="saveDownloadedFile">
-              {{ t('files.saveFile') }}
-            </el-button>
-            <el-button v-if="downloadTask?.status === 'failed'" type="primary" @click="redownloadFile">
-              {{ t('files.saveFile') }}
+            <el-button v-if="downloadTask?.status === 'failed'" type="primary" @click="retryDownload">
+              {{ t('files.redownload') }}
             </el-button>
             <el-button @click="closeDownloadDialog">
               {{ t('files.close') }}
@@ -373,9 +370,6 @@
         <div class="upload-dialog-footer">
           <span></span>
           <div class="upload-actions">
-            <el-button v-if="folderDownloadTask?.downloadStatus === 'completed'" type="primary" @click="saveFolderDownloadedFile">
-              {{ t('files.saveFile') }}
-            </el-button>
             <el-button v-if="folderDownloadTask?.downloadStatus === 'failed'" type="primary" @click="retryFolderDownload">
               {{ t('files.redownload') }}
             </el-button>
@@ -500,7 +494,7 @@ import { ElMessageBox } from 'element-plus'
 import { Upload, FolderAdd, Search, Delete, Folder, Document, HomeFilled, Download, FolderRemove, Back, Loading, Share, Edit, CopyDocument } from '@element-plus/icons-vue'
 import { formatUtcTimestamp, formatUtcDatetimeString } from '@/utils/date'
 import { formatFileSize, formatDownloadSpeed } from '@/utils/format'
-import { browseFiles, createFolder, deleteFile, uploadStart, uploadChunk, uploadComplete, uploadCancel, fetchDownloadFolder, fetchDownloadFile, moveFiles, copyFiles, batchDeleteFiles, renameFile, isNotLoggedInError } from '@/api'
+import { browseFiles, createFileDownloadToken, createFolder, deleteFile, uploadStart, uploadChunk, uploadComplete, uploadCancel, fetchDownloadFolder, fetchDownloadFile, fileDownloadByTokenUrl, moveFiles, copyFiles, batchDeleteFiles, renameFile, isNotLoggedInError } from '@/api'
 import type { FileItem } from '@/api'
 import { getShareByPath, createShare, deleteShares, getSystemInfo, type ShareItem } from '@/api/system'
 import { useUserStore } from '@/stores/user'
@@ -526,7 +520,6 @@ interface DownloadTask {
   progress: number
   downloadedBytes: number
   status: 'downloading' | 'completed' | 'failed'
-  blob?: Blob
   abortController?: AbortController
 }
 
@@ -538,7 +531,6 @@ interface FolderDownloadTask {
   progress: number
   downloadedBytes: number
   speed: number
-  blob?: Blob
   abortController?: AbortController
 }
 
@@ -1174,156 +1166,140 @@ const closeUploadDialog = () => {
   loadFiles()
 }
 
-const handleDownload = async (row: FileItem) => {
-  const path = currentPath.value ? `${currentPath.value}/${row.name}` : row.name
-  
-  const abortController = new AbortController()
-  
-  downloadTask.value = {
-    name: row.name,
-    path: path,
-    size: row.size,
-    progress: 0,
-    downloadedBytes: 0,
-    status: 'downloading',
-    abortController: abortController
-  }
-  downloadDialogVisible.value = true
-  
-  try {
-    const response = await fetchDownloadFile(path, abortController.signal)
+const supportsFileSystemAccess = () => typeof (window as any).showSaveFilePicker === 'function'
 
-    if (!response.ok) {
-      throw new Error('Download failed')
-    }
-    
-    const contentLength = response.headers.get('content-length')
-    const totalSize = contentLength ? parseInt(contentLength, 10) : row.size
-    
-    const reader = response.body?.getReader()
-    if (!reader) {
-      throw new Error('No reader available')
-    }
-    
-    const chunks: BlobPart[] = []
-    let downloadedBytes = 0
-    
-    while (true) {
-      const { done, value } = await reader.read()
-      if (done) break
-      
-      chunks.push(value)
-      downloadedBytes += value.length
-      
-      if (downloadTask.value) {
-        downloadTask.value.downloadedBytes = downloadedBytes
-        downloadTask.value.progress = (downloadedBytes / totalSize) * 100
-      }
-    }
-    
-    const blob = new Blob(chunks)
-    
-    if (downloadTask.value) {
-      downloadTask.value.blob = blob
-      downloadTask.value.status = 'completed'
-      downloadTask.value.progress = 100
-    }
-    
-    saveDownloadedFile()
-  } catch (error: any) {
-    if (error.name === 'AbortError') {
-      return
-    }
-    if (downloadTask.value) {
-      downloadTask.value.status = 'failed'
-    }
-  }
+const hasNativeBridge = () => {
+  const bridge = (window as any).bf
+  return !!(bridge && typeof bridge.file === 'function')
 }
 
-const saveDownloadedFile = () => {
-  if (!downloadTask.value?.blob) return
-  
-  const url = URL.createObjectURL(downloadTask.value.blob)
+const saveBlobAsFile = (blob: Blob, name: string) => {
+  const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
   a.href = url
-  a.download = downloadTask.value.name
+  a.download = name
   document.body.appendChild(a)
   a.click()
   document.body.removeChild(a)
-  URL.revokeObjectURL(url)
+  setTimeout(() => URL.revokeObjectURL(url), 60000)
 }
 
-const redownloadFile = async () => {
-  if (!downloadTask.value) return
-  
-  const task = downloadTask.value
-  const abortController = new AbortController()
-  
-  downloadTask.value = {
-    name: task.name,
-    path: task.path,
-    size: task.size,
-    progress: 0,
-    downloadedBytes: 0,
-    status: 'downloading',
-    abortController: abortController
+const startNativeDownload = async (path: string) => {
+  const token = await createFileDownloadToken(path)
+  const a = document.createElement('a')
+  a.href = fileDownloadByTokenUrl(token)
+  a.download = ''
+  document.body.appendChild(a)
+  a.click()
+  document.body.removeChild(a)
+  ElMessage.success({ __key: 'files.downloadStarted' })
+}
+
+/** File System Access API：边读响应边写盘，内存只占当前分块，不再整文件进内存。 */
+const streamToFileHandle = async (
+  handle: any,
+  response: Response,
+  signal: AbortSignal,
+  onProgress: (bytes: number) => void,
+): Promise<void> => {
+  const writable = await handle.createWritable()
+  const reader = response.body?.getReader()
+  if (!reader) {
+    await writable.abort()
+    throw new Error('NO_STREAM')
   }
-  
+  let received = 0
   try {
-    const response = await fetchDownloadFile(task.path, abortController.signal)
-    
-    if (!response.ok) {
-      throw new Error('Download failed')
-    }
-    
-    const contentLength = response.headers.get('content-length')
-    const totalSize = contentLength ? parseInt(contentLength, 10) : task.size
-    
-    const reader = response.body?.getReader()
-    if (!reader) {
-      throw new Error('No reader available')
-    }
-    
-    const chunks: BlobPart[] = []
-    let downloadedBytes = 0
-    
     while (true) {
       const { done, value } = await reader.read()
       if (done) break
-      
-      chunks.push(value)
-      downloadedBytes += value.length
-      
-      if (downloadTask.value) {
-        downloadTask.value.downloadedBytes = downloadedBytes
-        downloadTask.value.progress = (downloadedBytes / totalSize) * 100
-      }
+      if (signal.aborted) throw Object.assign(new Error('aborted'), { name: 'AbortError' })
+      await writable.write(value)
+      received += value.byteLength
+      onProgress(received)
     }
-    
-    const blob = new Blob(chunks)
-    
+    await writable.close()
+  } catch (error) {
+    try {
+      await writable.abort()
+    } catch {
+    }
+    throw error
+  }
+}
+
+const startFileDownload = async (path: string, name: string, size: number) => {
+  if (hasNativeBridge()) {
+    try {
+      const response = await fetchDownloadFile(path)
+      saveBlobAsFile(await response.blob(), name)
+    } catch {
+      ElMessage.error({ __key: 'files.downloadFailed' })
+    }
+    return
+  }
+
+  if (!supportsFileSystemAccess()) {
+    try {
+      await startNativeDownload(path)
+    } catch {
+      ElMessage.error({ __key: 'files.downloadFailed' })
+    }
+    return
+  }
+
+  let handle: any
+  try {
+    handle = await (window as any).showSaveFilePicker({ suggestedName: name })
+  } catch (error: any) {
+    if (error?.name !== 'AbortError') {
+      ElMessage.error({ __key: 'files.downloadFailed' })
+    }
+    return
+  }
+
+  const abortController = new AbortController()
+  downloadTask.value = {
+    name,
+    path,
+    size,
+    progress: 0,
+    downloadedBytes: 0,
+    status: 'downloading',
+    abortController,
+  }
+  downloadDialogVisible.value = true
+
+  try {
+    const response = await fetchDownloadFile(path, abortController.signal)
+    if (!response.ok) throw new Error('DOWNLOAD_FAILED')
+    const contentLength = response.headers.get('content-length')
+    const totalSize = contentLength ? parseInt(contentLength, 10) : size
+    await streamToFileHandle(handle, response, abortController.signal, bytes => {
+      if (!downloadTask.value) return
+      downloadTask.value.downloadedBytes = bytes
+      downloadTask.value.progress = totalSize > 0 ? Math.min(100, (bytes / totalSize) * 100) : 0
+    })
     if (downloadTask.value) {
-      downloadTask.value.blob = blob
       downloadTask.value.status = 'completed'
       downloadTask.value.progress = 100
     }
-    
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = task.name
-    document.body.appendChild(a)
-    a.click()
-    document.body.removeChild(a)
-    URL.revokeObjectURL(url)
   } catch (error: any) {
-    if (error.name === 'AbortError') {
-      return
-    }
-    if (downloadTask.value) {
-      downloadTask.value.status = 'failed'
-    }
+    if (error?.name === 'AbortError') return
+    if (downloadTask.value) downloadTask.value.status = 'failed'
   }
+}
+
+const handleDownload = async (row: FileItem) => {
+  const path = currentPath.value ? `${currentPath.value}/${row.name}` : row.name
+  await startFileDownload(path, row.name, row.size)
+}
+
+const retryDownload = async () => {
+  const task = downloadTask.value
+  if (!task) return
+  downloadTask.value = null
+  await startFileDownload(task.path, task.name, task.size)
 }
 
 const closeDownloadDialog = () => {
@@ -1334,91 +1310,78 @@ const closeDownloadDialog = () => {
   downloadTask.value = null
 }
 
-const handleFolderDownload = async (row: FileItem) => {
-  const path = currentPath.value ? `${currentPath.value}/${row.name}` : row.name
-  
+const startFolderDownload = async (path: string, name: string) => {
+  if (hasNativeBridge()) {
+    try {
+      const response = await fetchDownloadFolder(path)
+      saveBlobAsFile(await response.blob(), `${name}.zip`)
+    } catch {
+      ElMessage.error({ __key: 'files.downloadFailed' })
+    }
+    return
+  }
+
+  if (!supportsFileSystemAccess()) {
+    try {
+      await startNativeDownload(path)
+    } catch {
+      ElMessage.error({ __key: 'files.downloadFailed' })
+    }
+    return
+  }
+
+  let handle: any
+  try {
+    handle = await (window as any).showSaveFilePicker({ suggestedName: `${name}.zip` })
+  } catch (error: any) {
+    if (error?.name !== 'AbortError') {
+      ElMessage.error({ __key: 'files.downloadFailed' })
+    }
+    return
+  }
+
+  const abortController = new AbortController()
   folderDownloadTask.value = {
-    name: row.name,
-    path: path,
+    name,
+    path,
     downloadStatus: 'downloading',
     size: 0,
     progress: 0,
     downloadedBytes: 0,
-    speed: 0
+    speed: 0,
+    abortController,
   }
   folderDownloadDialogVisible.value = true
-  
-  await doFolderDownload()
-}
 
-const doFolderDownload = async () => {
-  if (!folderDownloadTask.value) return
-
-  const abortController = new AbortController()
-  folderDownloadTask.value.abortController = abortController
-  
   try {
-    const response = await fetchDownloadFolder(folderDownloadTask.value.path, abortController.signal)
-    
-    if (!response.ok) {
-      throw new Error('Download failed')
-    }
-
+    const response = await fetchDownloadFolder(path, abortController.signal)
+    if (!response.ok) throw new Error('DOWNLOAD_FAILED')
     const contentLength = response.headers.get('Content-Length')
     if (contentLength && folderDownloadTask.value) {
       folderDownloadTask.value.size = parseInt(contentLength, 10)
     }
-    
-    const reader = response.body?.getReader()
-    if (!reader) {
-      throw new Error('No reader available')
-    }
-    
-    const chunks: BlobPart[] = []
-    let downloadedBytes = 0
-    let lastSpeedCalcTime = Date.now()
-    let lastSpeedCalcBytes = 0
-    
-    while (true) {
-      const { done, value } = await reader.read()
-      if (done) break
-      
-      chunks.push(value)
-      downloadedBytes += value.length
-
+    let lastSpeedTime = Date.now()
+    let lastSpeedBytes = 0
+    await streamToFileHandle(handle, response, abortController.signal, bytes => {
+      const task = folderDownloadTask.value
+      if (!task) return
+      task.downloadedBytes = bytes
+      if (task.size > 0) task.progress = Math.min(100, (bytes / task.size) * 100)
       const now = Date.now()
-      const elapsed = now - lastSpeedCalcTime
-      if (elapsed >= 1000 && folderDownloadTask.value) {
-        folderDownloadTask.value.speed = Math.round((downloadedBytes - lastSpeedCalcBytes) / (elapsed / 1000))
-        lastSpeedCalcTime = now
-        lastSpeedCalcBytes = downloadedBytes
+      const elapsed = now - lastSpeedTime
+      if (elapsed >= 1000) {
+        task.speed = Math.round((bytes - lastSpeedBytes) / (elapsed / 1000))
+        lastSpeedTime = now
+        lastSpeedBytes = bytes
       }
-      
-      if (folderDownloadTask.value) {
-        folderDownloadTask.value.downloadedBytes = downloadedBytes
-        if (folderDownloadTask.value.size > 0) {
-          folderDownloadTask.value.progress = (downloadedBytes / folderDownloadTask.value.size) * 100
-        }
-      }
-    }
-    
-    const blob = new Blob(chunks)
-    
+    })
     if (folderDownloadTask.value) {
-      folderDownloadTask.value.blob = blob
       folderDownloadTask.value.downloadStatus = 'completed'
-      folderDownloadTask.value.downloadedBytes = downloadedBytes
       folderDownloadTask.value.speed = 0
-      if (folderDownloadTask.value.size > 0) {
-        folderDownloadTask.value.progress = 100
-      }
+      if (folderDownloadTask.value.size > 0) folderDownloadTask.value.progress = 100
     }
-    
-    saveFolderDownloadedFile()
   } catch (error: any) {
-    if (error.name === 'AbortError') {
-      return
-    }
+    if (error?.name === 'AbortError') return
     if (folderDownloadTask.value) {
       folderDownloadTask.value.downloadStatus = 'failed'
       folderDownloadTask.value.speed = 0
@@ -1426,35 +1389,16 @@ const doFolderDownload = async () => {
   }
 }
 
-const saveFolderDownloadedFile = () => {
-  if (!folderDownloadTask.value?.blob) return
-  
-  const url = URL.createObjectURL(folderDownloadTask.value.blob)
-  const a = document.createElement('a')
-  a.href = url
-  a.download = `${folderDownloadTask.value.name}.zip`
-  document.body.appendChild(a)
-  a.click()
-  document.body.removeChild(a)
-  URL.revokeObjectURL(url)
+const handleFolderDownload = async (row: FileItem) => {
+  const path = currentPath.value ? `${currentPath.value}/${row.name}` : row.name
+  await startFolderDownload(path, row.name)
 }
 
 const retryFolderDownload = async () => {
-  if (!folderDownloadTask.value) return
-
   const task = folderDownloadTask.value
-
-  folderDownloadTask.value = {
-    name: task.name,
-    path: task.path,
-    downloadStatus: 'downloading',
-    size: 0,
-    progress: 0,
-    downloadedBytes: 0,
-    speed: 0
-  }
-
-  await doFolderDownload()
+  if (!task) return
+  folderDownloadTask.value = null
+  await startFolderDownload(task.path, task.name)
 }
 
 const closeFolderDownloadDialog = () => {

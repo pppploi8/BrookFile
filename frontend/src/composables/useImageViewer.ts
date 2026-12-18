@@ -13,11 +13,19 @@ export function useImageViewer(): {
   viewerUrls: Ref<string[]>
   viewerIndex: Ref<number>
   onImageClick: (e: MouseEvent) => boolean
+  openViewer: (urls: string[], index?: number) => void
   closeViewer: () => void
 } {
   const viewerOpen = ref(false)
   const viewerUrls = ref<string[]>([])
   const viewerIndex = ref(0)
+
+  function openViewer(urls: string[], index = 0): void {
+    if (!urls.length) return
+    viewerUrls.value = urls
+    viewerIndex.value = Math.min(Math.max(0, index), urls.length - 1)
+    viewerOpen.value = true
+  }
 
   function onImageClick(e: MouseEvent): boolean {
     if (!(e.target instanceof Element)) return false
@@ -27,9 +35,15 @@ export function useImageViewer(): {
     e.preventDefault()
     const root = e.currentTarget instanceof Element ? e.currentTarget : img.parentElement
     const imgs = root ? Array.from(root.querySelectorAll('img')) : [img]
-    viewerUrls.value = imgs.map((item) => item.currentSrc || item.src).filter(Boolean)
-    viewerIndex.value = Math.max(0, imgs.indexOf(img))
-    viewerOpen.value = true
+    const urls: string[] = []
+    let index = 0
+    for (const item of imgs) {
+      const url = item.currentSrc || item.src
+      if (!url) continue
+      if (item === img) index = urls.length
+      urls.push(url)
+    }
+    openViewer(urls, index)
     return true
   }
 
@@ -37,5 +51,5 @@ export function useImageViewer(): {
     viewerOpen.value = false
   }
 
-  return { viewerOpen, viewerUrls, viewerIndex, onImageClick, closeViewer }
+  return { viewerOpen, viewerUrls, viewerIndex, onImageClick, openViewer, closeViewer }
 }

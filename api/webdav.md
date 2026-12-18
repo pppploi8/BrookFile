@@ -22,6 +22,7 @@
       "permission": "full_control",
       "url": "/dav/photos/",
       "global_access": false,
+      "lan_only": false,
       "created_at": "2026-04-16 10:00:00",
       "updated_at": "2026-04-16 10:00:00"
     }
@@ -38,6 +39,7 @@
 | configs[].permission | string | 访问权限：`full_control` / `edit` / `read_only` |
 | configs[].url | string | WebDAV 访问路径 |
 | configs[].global_access | boolean | 是否启用全局路径 |
+| configs[].lan_only | boolean | 是否仅允许局域网访问 |
 | configs[].created_at | string | 创建时间 |
 | configs[].updated_at | string | 更新时间 |
 
@@ -67,7 +69,8 @@
   "access_path": "photos/2024",
   "password": "mypassword",
   "permission": "full_control",
-  "global_access": false
+  "global_access": false,
+  "lan_only": false
 }
 ```
 
@@ -78,6 +81,7 @@
 | password | string | 是 | 访问密码（明文，后端哈希存储），不允许为空 |
 | permission | string | 是 | 访问权限：`full_control` / `edit` / `read_only` |
 | global_access | boolean | 否 | 是否启用全局路径，默认false。启用后dav_path必须为空，且不可添加其他配置 |
+| lan_only | boolean | 否 | 是否仅允许局域网访问，默认false。开启后只接受 RFC1918 私网来源（10/8、172.16/12、192.168/16），公网 HTTPS 也拒绝；HTTP 下允许该配置使用 Basic 认证 |
 
 **返回值**：
 
@@ -112,7 +116,7 @@
 3. 若 global_access 为 true，验证 dav_path 为空，且该用户没有其他配置
 4. 若 global_access 为 false，验证该用户没有全局配置
 5. 生成随机 salt，使用 HMAC-SHA256 对密码进行哈希
-6. 插入 webdav_configs 表记录
+6. 将 `lan_only` 一并写入 webdav_configs 表记录
 
 ## 3. 更新WebDAV配置
 
@@ -128,7 +132,8 @@
   "access_path": "photos/2024",
   "password": "",
   "permission": "edit",
-  "global_access": false
+  "global_access": false,
+  "lan_only": false
 }
 ```
 
@@ -140,6 +145,7 @@
 | password | string | 否 | 新访问密码，空字符串或不传表示不修改密码。创建时密码不允许为空 |
 | permission | string | 是 | 访问权限 |
 | global_access | boolean | 否 | 是否启用全局路径，默认false |
+| lan_only | boolean | 否 | 是否仅允许局域网访问，默认false |
 
 **返回值**：
 
@@ -300,7 +306,13 @@
 
 **基础路径**：`/dav/*`
 
-**认证方式**：HTTP Basic Auth（用户名=系统账户用户名，密码=配置的访问密码）
+**认证方式**：Digest Auth 或 Basic Auth（用户名=系统账户用户名，密码=配置的访问密码）。HTTPS 下两者都可用；HTTP 下默认只允许 Digest，仅 `lan_only` 配置且来源为私网地址时允许 Basic。
+
+**仅局域网访问（lan_only）**：
+- 来源地址按 TCP 连接的对端地址判断，只接受 10/8、172.16/12、192.168/16；回环、公网 IPv4/IPv6 一律拒绝。
+- 不信任 `X-Forwarded-For` 等转发头，避免公网反向代理伪装内网。
+- 非私网来源即使通过公网 HTTPS 并提供正确密码，也返回 403。
+- 仅内网模式下，未认证请求的 401 响应会同时携带 Basic 与 Digest 质询，供只实现 Basic 的电视等设备使用。
 
 **支持的 WebDAV 方法**（根据 permission 控制）：
 
@@ -318,8 +330,8 @@
 | OPTIONS | 查询支持的方法 | ✓ | ✓ | ✓ |
 
 **请求路由逻辑**：
-1. 从 Basic Auth 提取用户名和密码
-2. 查找用户，验证密码与对应 `webdav_configs` 记录的哈希匹配
+1. 从 Digest 或 Basic Auth 提取用户名和密码
+2. 查找用户与对应 `webdav_configs` 记录；`lan_only` 配置先校验来源是否为私网，再校验密码
 3. 从 URL 提取 dav_path（`/dav/{dav_path}/...` 中的第一段），匹配用户的配置
 4. 剩余路径映射到 `access_path` 对应的文件系统位置
 5. 根据 `permission` 检查操作是否允许

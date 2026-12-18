@@ -1,7 +1,7 @@
 {
   "api": 1,
   "name": "离线下载",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "description": "基于 aria2 的离线下载，支持 HTTP、FTP、BT、磁力链接和 .torrent 种子文件上传；可配置公共 Tracker、全局上传上限和 BT 做种分享率",
   "icon": "assets/downloads.svg",
   "form": "static",
@@ -15,6 +15,7 @@
     { "key": "aria2", "name": "Aria2 程序", "command": "aria2c", "required": true }
   ],
   "entry": { "script": "scripts/main.js", "method": "taskList" },
+  "lifecycle": { "start": "daemonStart", "stop": "daemonStop" },
   "widgets": [
     {
       "id": "progress",

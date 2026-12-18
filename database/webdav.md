@@ -12,6 +12,7 @@
 | password_salt | TEXT | NOT NULL | 密码盐值 |
 | permission | TEXT | NOT NULL DEFAULT 'full_control' | 访问权限：`full_control`（完全控制）/ `edit`（编辑权限）/ `read_only`（只读权限） |
 | global_access | INTEGER | NOT NULL DEFAULT 0 | 是否启用全局路径（0=否，1=是），启用后使用根路径且不可添加其他配置 |
+| lan_only | INTEGER | NOT NULL DEFAULT 0 | 是否仅允许局域网访问（0=否，1=是），仅接受 RFC1918 私网来源 |
 | created_at | TIMESTAMP | DEFAULT CURRENT_TIMESTAMP | 创建时间 |
 | updated_at | TIMESTAMP | DEFAULT CURRENT_TIMESTAMP | 更新时间 |
 | digest_ha1 | TEXT | | Digest Auth 预计算的 HA1 = MD5(username:WebDAV:password) |
@@ -39,7 +40,9 @@
   - `read_only`：仅浏览/下载
 - WebDAV 认证支持 Basic Auth（仅 HTTPS）和 Digest Auth（HTTP 和 HTTPS 均支持）
 - HTTPS 连接：同时支持 Basic 和 Digest 认证
-- HTTP 连接：仅支持 Digest 认证，拒绝 Basic Auth
+- HTTP 连接：默认仅支持 Digest 认证，拒绝 Basic Auth
+- `lan_only` 配置在 HTTP 下允许 Basic Auth，但只接受 10/8、172.16/12、192.168/16 私网来源；公网 HTTPS 即使密码正确也返回 403
+- 来源地址取自 TCP 对端地址，不信任 `X-Forwarded-For`；回环地址不放行，避免公网反向代理经 127.0.0.1 绕过限制
 - `digest_ha1` 在创建或更新密码时自动计算并存储，用于 Digest Auth 验证
 - 现有配置需重新设置密码才会生成 `digest_ha1`，否则 Digest Auth 不可用
 - 删除用户时自动清理该用户的所有 WebDAV 配置

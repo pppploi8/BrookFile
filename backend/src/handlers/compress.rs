@@ -21,7 +21,7 @@ pub struct DownloadFolderRequest {
     pub path: String,
 }
 
-fn attachment_content_disposition(filename: &str) -> ContentDisposition {
+pub fn attachment_content_disposition(filename: &str) -> ContentDisposition {
     ContentDisposition {
         disposition: DispositionType::Attachment,
         parameters: vec![
@@ -166,8 +166,12 @@ pub async fn download_folder(
         .unwrap_or("folder")
         .to_string();
 
+    folder_zip_response(&target_path, &folder_name)
+}
+
+pub fn folder_zip_response(target_path: &Path, folder_name: &str) -> HttpResponse {
     let (tx, rx) = tokio::sync::mpsc::channel::<Result<bytes::Bytes, String>>(8);
-    let target_path_clone = target_path.clone();
+    let target_path_clone = target_path.to_path_buf();
 
     tokio::spawn(async move {
         if let Err(e) = compress_folder(&target_path_clone, tx.clone()).await {

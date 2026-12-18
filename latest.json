@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "version": "0.2.8",
-  "published_at": "2026-12-18T05:27:52Z",
+  "published_at": "2026-12-18T05:50:47Z",
   "release_url": "https://github.com/pppploi8/BrookFile/releases/tag/v0.2.8",
   "changelog": [
     {
@@ -9,11 +9,11 @@
       "date": "2026-12-18",
       "changes": [
         "新增 PWA 模式，支持将 BrookFile 添加到主屏幕并以独立应用窗口运行，同时提供离线应用外壳",
-        "新增自定义皮肤系统，用户可通过 AI 使用 Skill CLI 开发并提交自己的皮肤，支持在线预览、确认应用、切换与删除，并统一适配首页、设置页、内置和外置应用及首页小部件"
+        "新增自定义皮肤系统，用户可通过 AI 使用 Skill CLI 开发并提交自己的皮肤，支持在线预览、确认应用、切换、删除、导入导出及备份恢复，并统一适配首页、设置页、内置和外置应用及首页小部件"
       ],
       "changes_en": [
         "Added PWA mode, allowing BrookFile to be added to the home screen and run in a standalone app window with an offline app shell",
-        "Added a custom skin system: users can develop and submit their own skins through AI using the Skill CLI, with online preview, confirmation, switching, and deletion, covering the home screen, settings page, built-in and external apps, and home widgets"
+        "Added a custom skin system: users can develop and submit their own skins through AI using the Skill CLI, with online preview, confirmation, switching, deletion, import/export, and backup/restore, covering the home screen, settings page, built-in and external apps, and home widgets"
       ]
     },
     {
@@ -71,40 +71,40 @@
       "url": "https://github.com/pppploi8/BrookFile/releases/download/v0.2.8/brookfile_linux_x86-64.tar.gz",
       "binary": "brookfile_linux_x86-64",
       "updater": "update",
-      "size": 30358788,
-      "sha256": "8826e3f0e7f4438cbb952403a1d49d3b7293a118b87b5824cd751b88ae642895"
+      "size": 30387583,
+      "sha256": "da7b0bc93692b04b952bd34b67afe6e92a3667a4bb7d37d438f891e996e55c5b"
     },
     "linux-aarch64": {
       "asset": "brookfile_linux_aarch64.tar.gz",
       "url": "https://github.com/pppploi8/BrookFile/releases/download/v0.2.8/brookfile_linux_aarch64.tar.gz",
       "binary": "brookfile_linux_aarch64",
       "updater": "update",
-      "size": 29434154,
-      "sha256": "00790cbf142de39c66143c9ef14eccabd77fa7e6e935ff8f89e61a5a22392c6e"
+      "size": 29464847,
+      "sha256": "031ef3d54f586ba8c4f6176f83526398ad8d1a6b3dbb94f13a97c37a82cc95d7"
     },
     "linux-armv7-a5": {
       "asset": "brookfile_linux_armv7_a5.tar.gz",
       "url": "https://github.com/pppploi8/BrookFile/releases/download/v0.2.8/brookfile_linux_armv7_a5.tar.gz",
       "binary": "brookfile_linux_armv7_a5",
       "updater": "update",
-      "size": 29038553,
-      "sha256": "f543fd7446a393324e7ef0825301b1d98350c16e0afc890bd8d80815e42baa94"
+      "size": 29082804,
+      "sha256": "0f2d5182d491534d5967f5c85fa880fd733fe2dc2f3330d4648060962567cb8f"
     },
     "windows-x86-64": {
       "asset": "brookfile_windows_x86-64.zip",
       "url": "https://github.com/pppploi8/BrookFile/releases/download/v0.2.8/brookfile_windows_x86-64.zip",
       "binary": "brookfile_windows_x86-64.exe",
       "updater": "update.exe",
-      "size": 29175187,
-      "sha256": "5aadfed6602b7744e6124cb4053ac39dbdaaa0ef4b1f74764d344b715b07c27e"
+      "size": 29231747,
+      "sha256": "83d4b421788b990cdf154847f24a198f535d202292d4234817e911e74f5d5222"
     },
     "macos-aarch64": {
       "asset": "brookfile_macos_aarch64.tar.gz",
       "url": "https://github.com/pppploi8/BrookFile/releases/download/v0.2.8/brookfile_macos_aarch64.tar.gz",
       "binary": "brookfile_macos_aarch64",
       "updater": "update",
-      "size": 28963756,
-      "sha256": "afb1d5ebaa6c9d92b2fd9dc3ef39ff630daf3944d0072e3ad392a31caabbb869"
+      "size": 29023103,
+      "sha256": "52d3f0772e42c53b3fc96bad68576ad8f44e4cb0859ec9576eab74d5779e2506"
     }
   }
 }

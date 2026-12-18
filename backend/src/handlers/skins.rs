@@ -1,11 +1,12 @@
 use crate::ai::extract_bearer;
 use crate::app_state::AppState;
-use crate::handlers::response::check_admin;
+use crate::handlers::response::{check_admin, get_user_root_path};
+use crate::handlers::security::{is_path_under_root, is_safe_path};
 use crate::skins::{self, SkinManifest, SkinMeta};
 use actix_web::{web, HttpRequest, HttpResponse};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 fn ok(data: Value) -> HttpResponse {
     HttpResponse::Ok().json(json!({ "success": true, "data": data }))
@@ -197,6 +198,394 @@ pub async fn delete(req: HttpRequest, state: web::Data<AppState>, body: web::Jso
     }
     match skins::delete_skin(body.skin_id.trim()) {
         Ok(()) => ok(json!({ "deleted": true })),
+        Err(code) => fail(&code),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct BackupAllRequest {
+    dir: String,
+}
+
+#[derive(Deserialize)]
+pub struct BackupInspectRequest {
+    path: String,
+}
+
+#[derive(Deserialize)]
+pub struct RestoreSkinsRequest {
+    path: String,
+    ids: Vec<String>,
+    #[serde(default)]
+    overwrite: bool,
+}
+
+fn selected_user_path(root: &str, relative: &str) -> Option<PathBuf> {
+    let root_path = Path::new(root);
+    let rel = relative.trim().trim_start_matches('/');
+    if !rel.is_empty() && !is_safe_path(rel) {
+        return None;
+    }
+    let path = if rel.is_empty() { root_path.to_path_buf() } else { root_path.join(rel) };
+    if !is_path_under_root(&path, root_path) {
+        return None;
+    }
+    Some(path)
+}
+
+fn archive_error(error: String) -> String {
+    if error == "PACKAGE_TOO_LARGE" {
+        "SKIN_PACKAGE_TOO_LARGE".to_string()
+    } else {
+        "SKIN_IMPORT_FAILED".to_string()
+    }
+}
+
+fn temp_archive_dir() -> PathBuf {
+    std::env::temp_dir().join(format!("brookfile-skin-archive-{}", uuid::Uuid::new_v4().simple()))
+}
+
+fn collect_skin_roots(dir: &Path, depth: usize, roots: &mut Vec<PathBuf>) {
+    if dir.join("skin.json").is_file() {
+        roots.push(dir.to_path_buf());
+        return;
+    }
+    if depth >= 8 {
+        return;
+    }
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(_) => return,
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name == "pending" || name == "backup" || name.starts_with('.') {
+            continue;
+        }
+        collect_skin_roots(&path, depth + 1, roots);
+    }
+}
+
+fn zip_skins(records: &[skins::SkinRecord], output: &mut Vec<u8>) -> Result<(), String> {
+    use std::io::Write;
+    use zip::write::FileOptions;
+    let mut writer = zip::ZipWriter::new(std::io::Cursor::new(output));
+    let options = FileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    for record in records {
+        for (rel, path) in skins::package_entries(&record.dir) {
+            let data = std::fs::read(&path).map_err(|e| e.to_string())?;
+            let name = format!("{}/{}", record.id, rel);
+            writer.start_file(name, options).map_err(|e| e.to_string())?;
+            writer.write_all(&data).map_err(|e| e.to_string())?;
+        }
+    }
+    writer.finish().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn inspect_skin_roots(roots: &[PathBuf]) -> Vec<Value> {
+    let mut by_id = std::collections::BTreeMap::new();
+    for root in roots {
+        let manifest = match skins::package_manifest(root) {
+            Some(manifest) => manifest,
+            None => continue,
+        };
+        let id = match skins::package_skin_id(root) {
+            Some(id) => id,
+            None => continue,
+        };
+        if !manifest.validate(root).is_empty() {
+            continue;
+        }
+        let exists = skins::skins_root().join(&id).is_dir();
+        by_id.insert(
+            id.clone(),
+            json!({
+                "id": id,
+                "name": manifest.name,
+                "version": manifest.version,
+                "author": manifest.author,
+                "description": manifest.description,
+                "exists": exists,
+            }),
+        );
+    }
+    let mut items: Vec<Value> = by_id.into_values().collect();
+    items.sort_by(|a, b| {
+        let a = a.get("name").and_then(Value::as_str).unwrap_or("");
+        let b = b.get("name").and_then(Value::as_str).unwrap_or("");
+        a.cmp(b)
+    });
+    items
+}
+
+pub async fn export(req: HttpRequest, state: web::Data<AppState>) -> HttpResponse {
+    if let Err(resp) = check_admin(&req, &state) {
+        return resp;
+    }
+    let records: Vec<_> = skins::scan().into_iter().filter(|record| record.active.is_some()).collect();
+    let mut buffer = Vec::new();
+    if let Err(error) = zip_skins(&records, &mut buffer) {
+        return crate::handlers::response::internal_error_response("/api/skins/export", &error);
+    }
+    HttpResponse::Ok()
+        .content_type("application/zip")
+        .insert_header(("Content-Disposition", "attachment; filename=\"skins.zip\""))
+        .body(buffer)
+}
+
+pub async fn import(
+    req: HttpRequest,
+    state: web::Data<AppState>,
+    mut payload: actix_multipart::Multipart,
+) -> HttpResponse {
+    if let Err(resp) = check_admin(&req, &state) {
+        return resp;
+    }
+    use futures_util::StreamExt;
+    let staging = temp_archive_dir();
+    if std::fs::create_dir_all(&staging).is_err() {
+        return fail("SKIN_IMPORT_FAILED");
+    }
+    let zip_path = staging.join("package.zip");
+    let mut written = false;
+    while let Some(field) = payload.next().await {
+        let mut field = match field {
+            Ok(field) => field,
+            Err(_) => {
+                let _ = std::fs::remove_dir_all(&staging);
+                return fail("SKIN_IMPORT_FAILED");
+            }
+        };
+        let filename = field
+            .content_disposition()
+            .get_filename()
+            .map(|name| name.to_string())
+            .unwrap_or_default();
+        if filename.is_empty() {
+            while let Some(chunk) = field.next().await {
+                if chunk.is_err() {
+                    let _ = std::fs::remove_dir_all(&staging);
+                    return fail("SKIN_IMPORT_FAILED");
+                }
+            }
+            continue;
+        }
+        let mut file = match std::fs::File::create(&zip_path) {
+            Ok(file) => file,
+            Err(_) => {
+                let _ = std::fs::remove_dir_all(&staging);
+                return fail("SKIN_IMPORT_FAILED");
+            }
+        };
+        use std::io::Write;
+        while let Some(chunk) = field.next().await {
+            match chunk {
+                Ok(bytes) => {
+                    if file.write_all(&bytes).is_err() {
+                        let _ = std::fs::remove_dir_all(&staging);
+                        return fail("SKIN_IMPORT_FAILED");
+                    }
+                }
+                Err(_) => {
+                    let _ = std::fs::remove_dir_all(&staging);
+                    return fail("SKIN_IMPORT_FAILED");
+                }
+            }
+        }
+        written = true;
+        break;
+    }
+    if !written {
+        let _ = std::fs::remove_dir_all(&staging);
+        return fail("NO_FILE_UPLOADED");
+    }
+    let result = (|| -> Result<Value, String> {
+        let extract_dir = staging.join("extract");
+        std::fs::create_dir_all(&extract_dir).map_err(|e| e.to_string())?;
+        crate::apps::registry::extract_zip(&zip_path, &extract_dir).map_err(archive_error)?;
+        let mut roots = Vec::new();
+        collect_skin_roots(&extract_dir, 0, &mut roots);
+        let mut packages: Vec<(String, PathBuf, String)> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for root in roots {
+            let manifest = skins::package_manifest(&root).ok_or_else(|| "SKIN_JSON_INVALID".to_string())?;
+            let id = manifest.id.clone();
+            if !skins::valid_skin_id(&id) || !manifest.validate(&root).is_empty() {
+                return Err("SKIN_JSON_INVALID".to_string());
+            }
+            if !seen.insert(id.clone()) {
+                return Err("DUPLICATE_SKIN_ID".to_string());
+            }
+            if skins::skins_root().join(&id).is_dir() {
+                return Err("SKIN_ID_TAKEN".to_string());
+            }
+            packages.push((id, root, manifest.name));
+        }
+        if packages.is_empty() {
+            return Err("SKIN_IMPORT_FAILED".to_string());
+        }
+        let mut imported = Vec::new();
+        for (id, root, name) in packages {
+            skins::install_package(&root, &id, false)?;
+            imported.push(json!({ "id": id, "name": name }));
+        }
+        Ok(json!({ "imported": imported, "count": imported.len() }))
+    })();
+    let _ = std::fs::remove_dir_all(&staging);
+    match result {
+        Ok(data) => ok(data),
+        Err(code) => fail(&code),
+    }
+}
+
+pub async fn backup_all(
+    req: HttpRequest,
+    state: web::Data<AppState>,
+    body: web::Json<BackupAllRequest>,
+) -> HttpResponse {
+    if let Err(resp) = check_admin(&req, &state) {
+        return resp;
+    }
+    let root = match get_user_root_path(&req, &state) {
+        Ok(root) => root,
+        Err(resp) => return resp,
+    };
+    let dir = match selected_user_path(&root, &body.dir) {
+        Some(path) => path,
+        None => return fail("INVALID_PATH"),
+    };
+    if std::fs::create_dir_all(&dir).is_err() {
+        return fail("BACKUP_FAILED");
+    }
+    let records: Vec<_> = skins::scan().into_iter().filter(|record| record.active.is_some()).collect();
+    if records.is_empty() {
+        return fail("NO_SKINS");
+    }
+    let mut buffer = Vec::new();
+    if let Err(error) = zip_skins(&records, &mut buffer) {
+        return crate::handlers::response::internal_error_response("/api/skins/backup_all", &error);
+    }
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+    let mut name = format!("skins-backup-{}.zip", stamp);
+    let mut target = dir.join(&name);
+    let mut index = 2;
+    while target.exists() {
+        name = format!("skins-backup-{}-{}.zip", stamp, index);
+        target = dir.join(&name);
+        index += 1;
+    }
+    if std::fs::write(&target, &buffer).is_err() {
+        return fail("BACKUP_FAILED");
+    }
+    ok(json!({
+        "file": name,
+        "count": records.len(),
+        "size": buffer.len(),
+    }))
+}
+
+pub async fn backup_inspect(
+    req: HttpRequest,
+    state: web::Data<AppState>,
+    body: web::Json<BackupInspectRequest>,
+) -> HttpResponse {
+    if let Err(resp) = check_admin(&req, &state) {
+        return resp;
+    }
+    let root = match get_user_root_path(&req, &state) {
+        Ok(root) => root,
+        Err(resp) => return resp,
+    };
+    let path = match selected_user_path(&root, &body.path) {
+        Some(path) => path,
+        None => return fail("INVALID_PATH"),
+    };
+    if !path.is_file() || path.extension().and_then(|ext| ext.to_str()).map(|ext| !ext.eq_ignore_ascii_case("zip")).unwrap_or(true) {
+        return fail("SKIN_IMPORT_FAILED");
+    }
+    let temp = temp_archive_dir();
+    let result = (|| -> Result<Vec<Value>, String> {
+        let extract_dir = temp.join("extract");
+        std::fs::create_dir_all(&extract_dir).map_err(|e| e.to_string())?;
+        crate::apps::registry::extract_zip(&path, &extract_dir).map_err(archive_error)?;
+        let mut roots = Vec::new();
+        collect_skin_roots(&extract_dir, 0, &mut roots);
+        Ok(inspect_skin_roots(&roots))
+    })();
+    let _ = std::fs::remove_dir_all(&temp);
+    match result {
+        Ok(skins_found) if !skins_found.is_empty() => ok(json!({
+            "file": path.file_name().and_then(|n| n.to_str()).unwrap_or(""),
+            "skins": skins_found,
+        })),
+        Ok(_) => fail("NO_SKINS"),
+        Err(code) => fail(&code),
+    }
+}
+
+pub async fn restore(
+    req: HttpRequest,
+    state: web::Data<AppState>,
+    body: web::Json<RestoreSkinsRequest>,
+) -> HttpResponse {
+    if let Err(resp) = check_admin(&req, &state) {
+        return resp;
+    }
+    let root = match get_user_root_path(&req, &state) {
+        Ok(root) => root,
+        Err(resp) => return resp,
+    };
+    let path = match selected_user_path(&root, &body.path) {
+        Some(path) => path,
+        None => return fail("INVALID_PATH"),
+    };
+    let ids: Vec<String> = body.ids.iter().map(|id| id.trim().to_string()).collect();
+    let mut unique = std::collections::HashSet::new();
+    if ids.is_empty() || ids.iter().any(|id| !skins::valid_skin_id(id) || !unique.insert(id.clone())) {
+        return fail("INVALID_PARAMETER");
+    }
+    if !path.is_file() || path.extension().and_then(|ext| ext.to_str()).map(|ext| !ext.eq_ignore_ascii_case("zip")).unwrap_or(true) {
+        return fail("SKIN_IMPORT_FAILED");
+    }
+    let temp = temp_archive_dir();
+    let result = (|| -> Result<Value, String> {
+        let extract_dir = temp.join("extract");
+        std::fs::create_dir_all(&extract_dir).map_err(|e| e.to_string())?;
+        crate::apps::registry::extract_zip(&path, &extract_dir).map_err(archive_error)?;
+        let mut roots = Vec::new();
+        collect_skin_roots(&extract_dir, 0, &mut roots);
+        let mut by_id = std::collections::HashMap::new();
+        for root in roots {
+            if let Some(id) = skins::package_skin_id(&root) {
+                by_id.insert(id, root);
+            }
+        }
+        for id in &ids {
+            let package_root = by_id.get(id).ok_or_else(|| "SKIN_NOT_FOUND".to_string())?;
+            let manifest = skins::package_manifest(package_root).ok_or_else(|| "SKIN_JSON_INVALID".to_string())?;
+            if manifest.id != *id || !manifest.validate(package_root).is_empty() {
+                return Err("SKIN_JSON_INVALID".to_string());
+            }
+            if skins::skins_root().join(id).is_dir() && !body.overwrite {
+                return Err("SKIN_ID_TAKEN".to_string());
+            }
+        }
+        let mut restored = Vec::new();
+        for id in &ids {
+            let package_root = by_id.get(id).expect("validated package root");
+            skins::install_package(package_root, id, body.overwrite)?;
+            restored.push(json!({ "id": id }));
+        }
+        Ok(json!({ "restored": restored }))
+    })();
+    let _ = std::fs::remove_dir_all(&temp);
+    match result {
+        Ok(data) => ok(data),
         Err(code) => fail(&code),
     }
 }
@@ -466,6 +855,11 @@ pub fn register(cfg: &mut web::ServiceConfig) {
         .route("/api/skins/reject", web::post().to(reject))
         .route("/api/skins/activate", web::post().to(activate))
         .route("/api/skins/delete", web::post().to(delete))
+        .route("/api/skins/export", web::post().to(export))
+        .route("/api/skins/import", web::post().to(import))
+        .route("/api/skins/backup_all", web::post().to(backup_all))
+        .route("/api/skins/backup_inspect", web::post().to(backup_inspect))
+        .route("/api/skins/restore", web::post().to(restore))
         .route("/api/skins/files/{skin_id}/{target}", web::get().to(files_root))
         .route("/api/skins/files/{skin_id}/{target}/{tail:.*}", web::get().to(files_tail))
         .route("/api/skill/skin/list", web::post().to(skill_list))

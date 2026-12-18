@@ -14,6 +14,14 @@
       </div>
     </div>
 
+    <div v-if="isAdmin" class="skin-toolbar">
+      <input ref="importInput" type="file" accept=".zip,application/zip" class="skin-hidden-input" @change="importSkins" />
+      <el-button :icon="Upload" size="small" @click="importInput?.click()">{{ t('skin.importSkins') }}</el-button>
+      <el-button :icon="Download" size="small" @click="exportSkins">{{ t('skin.exportSkins') }}</el-button>
+      <el-button :icon="FolderOpened" size="small" @click="openBackup">{{ t('skin.backupAll') }}</el-button>
+      <el-button :icon="RefreshLeft" size="small" @click="openRestore">{{ t('skin.restoreSkins') }}</el-button>
+    </div>
+
     <div v-if="loading" class="skin-loading">
       <span class="skin-loading-spinner"></span>
       <span>{{ t('skin.loading') }}</span>
@@ -92,19 +100,72 @@
         </div>
       </div>
     </div>
+
+    <el-dialog v-model="backupVisible" :title="t('skin.backupTitle')" width="min(460px, calc(100vw - 32px))" append-to-body>
+      <el-form label-position="top">
+        <el-form-item :label="t('skin.backupDir')">
+          <FolderSelect v-model="backupDir" :placeholder="t('skin.backupDirPlaceholder')" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="backupVisible = false">{{ t('common.cancel') }}</el-button>
+        <el-button type="primary" :loading="backupLoading" :disabled="!backupDir" @click="doBackup">
+          {{ t('skin.backupConfirm') }}
+        </el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="restoreVisible" :title="t('skin.restoreTitle')" width="min(560px, calc(100vw - 32px))" append-to-body>
+      <el-form label-position="top">
+        <el-form-item :label="t('skin.restoreFile')">
+          <FileSelect v-model="restoreFile" :placeholder="t('skin.restoreFilePlaceholder')" />
+        </el-form-item>
+      </el-form>
+      <div v-if="inspectLoading" class="skin-dialog-hint">{{ t('skin.restoreLoading') }}</div>
+      <template v-else-if="restoreSkins.length > 0">
+        <div class="skin-restore-label">{{ t('skin.restoreChoose') }}</div>
+        <el-checkbox-group v-model="restoreIds" class="skin-restore-list">
+          <el-checkbox v-for="item in restoreSkins" :key="item.id" :label="item.id">
+            <span class="skin-restore-name">{{ item.name }}</span>
+            <span class="skin-restore-meta">v{{ item.version }}<template v-if="item.author"> · {{ item.author }}</template><template v-if="item.exists"> · {{ t('skin.restoreExists') }}</template></span>
+          </el-checkbox>
+        </el-checkbox-group>
+      </template>
+      <div v-else-if="restoreFile" class="skin-dialog-hint">{{ t('skin.restoreNoSkins') }}</div>
+      <template #footer>
+        <el-button @click="restoreVisible = false">{{ t('common.cancel') }}</el-button>
+        <el-button type="primary" :loading="restoreLoading" :disabled="restoreIds.length === 0" @click="doRestore">
+          {{ t('skin.restoreConfirm') }}
+        </el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { activateSkin, deleteSkin, listSkins, type SkinSummary } from '@/api/skins'
+import { Download, FolderOpened, RefreshLeft, Upload } from '@element-plus/icons-vue'
+import {
+  activateSkin,
+  backupAllSkins,
+  deleteSkin,
+  exportSkinArchive,
+  importSkinArchive,
+  inspectSkinBackup,
+  listSkins,
+  restoreSkinArchive,
+  type SkinBackupArchiveSkin,
+  type SkinSummary,
+} from '@/api/skins'
+import FileSelect from '@/components/FileSelect.vue'
+import FolderSelect from '@/components/FolderSelect.vue'
 import { useUserStore } from '@/stores/user'
 import { useSkinStore } from '@/stores/skin'
 
-const { t } = useI18n()
+const { t, te } = useI18n()
 const router = useRouter()
 const userStore = useUserStore()
 const skinStore = useSkinStore()
@@ -113,8 +174,20 @@ const items = ref<SkinSummary[]>([])
 const current = ref<string | null>(null)
 const loading = ref(false)
 const actingId = ref('')
+const importInput = ref<HTMLInputElement>()
+const backupVisible = ref(false)
+const backupDir = ref('')
+const backupLoading = ref(false)
+const restoreVisible = ref(false)
+const restoreFile = ref('')
+const restoreSkins = ref<SkinBackupArchiveSkin[]>([])
+const restoreIds = ref<string[]>([])
+const inspectLoading = ref(false)
+const restoreLoading = ref(false)
+let inspectSeq = 0
 
 const isAdmin = computed(() => !!userStore.user?.is_admin)
+const restoreHasExisting = computed(() => restoreSkins.value.some(item => item.exists && restoreIds.value.includes(item.id)))
 
 async function load(): Promise<void> {
   loading.value = true
@@ -184,6 +257,107 @@ async function removeSkin(item: SkinSummary): Promise<void> {
   }
 }
 
+async function exportSkins(): Promise<void> {
+  try {
+    const blob = await exportSkinArchive()
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = 'skins.zip'
+    a.click()
+    URL.revokeObjectURL(url)
+  } catch {
+    ElMessage.error(t('skin.exportFailed'))
+  }
+}
+
+async function importSkins(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  if (!file) return
+  try {
+    const result = await importSkinArchive(file)
+    ElMessage.success(t('skin.importDone', { count: result.count }))
+    await load()
+  } catch (error: any) {
+    const code = String(error?.message || 'SKIN_IMPORT_FAILED')
+    ElMessage.error(te(`errors.${code}`) ? t(`errors.${code}`) : t('skin.importFailed'))
+  }
+  input.value = ''
+}
+
+function openBackup(): void {
+  backupDir.value = ''
+  backupVisible.value = true
+}
+
+async function doBackup(): Promise<void> {
+  if (!backupDir.value) return
+  backupLoading.value = true
+  try {
+    const result = await backupAllSkins(backupDir.value)
+    ElMessage.success(t('skin.backupDone', { count: result.count, file: result.file }))
+    backupVisible.value = false
+  } catch {
+    // 错误提示由统一请求层处理
+  } finally {
+    backupLoading.value = false
+  }
+}
+
+function openRestore(): void {
+  inspectSeq += 1
+  restoreFile.value = ''
+  restoreSkins.value = []
+  restoreIds.value = []
+  inspectLoading.value = false
+  restoreVisible.value = true
+}
+
+watch(restoreFile, async (path) => {
+  const seq = ++inspectSeq
+  restoreSkins.value = []
+  restoreIds.value = []
+  inspectLoading.value = false
+  if (!path) return
+  inspectLoading.value = true
+  try {
+    const result = await inspectSkinBackup(path)
+    if (seq !== inspectSeq) return
+    restoreSkins.value = result.skins
+    restoreIds.value = result.skins.map(item => item.id)
+  } catch {
+    if (seq === inspectSeq) restoreSkins.value = []
+  } finally {
+    if (seq === inspectSeq) inspectLoading.value = false
+  }
+})
+
+async function doRestore(): Promise<void> {
+  if (restoreIds.value.length === 0) return
+  if (restoreHasExisting.value) {
+    try {
+      await ElMessageBox.confirm(t('skin.restoreOverwriteConfirm'), t('common.confirm'), { type: 'warning' })
+    } catch {
+      return
+    }
+  }
+  restoreLoading.value = true
+  try {
+    const result = await restoreSkinArchive(restoreFile.value, restoreIds.value, true)
+    ElMessage.success(t('skin.restoreDone', { count: result.restored.length }))
+    restoreVisible.value = false
+    restoreSkins.value = []
+    restoreIds.value = []
+    await load()
+    void skinStore.applyActiveSkin(true)
+  } catch {
+    // 错误提示由统一请求层处理
+  } finally {
+    restoreLoading.value = false
+  }
+}
+
 onMounted(() => {
   void load()
 })
@@ -225,6 +399,57 @@ onMounted(() => {
   align-items: center;
   gap: 10px;
   flex-shrink: 0;
+}
+
+.skin-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.skin-toolbar .el-button {
+  margin-left: 0;
+}
+
+.skin-hidden-input {
+  display: none;
+}
+
+.skin-dialog-hint {
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-secondary, #6b7280);
+}
+
+.skin-dialog-hint.warn {
+  color: var(--el-color-warning, #e6a23c);
+}
+
+.skin-restore-label {
+  margin: 4px 0 8px;
+  font-size: 13px;
+  color: var(--text-primary, #1f2937);
+}
+
+.skin-restore-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-bottom: 8px;
+  max-height: 300px;
+  overflow: auto;
+}
+
+.skin-restore-name {
+  color: var(--text-primary, #1f2937);
+}
+
+.skin-restore-meta {
+  margin-left: 8px;
+  font-size: 12px;
+  color: var(--text-secondary, #6b7280);
 }
 
 .skin-loading,

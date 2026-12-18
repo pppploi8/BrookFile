@@ -137,7 +137,7 @@ python3 cli.py skin status --skin-id <skin_id>
 python3 cli.py docs skin
 ```
 
-`skin submit` 上传后进入待确认状态，不会立即影响线上界面；按输出里的 `preview_url`（格式 `/skins/preview/<skin_id>?target=pending`）让用户在浏览器打开预览页查看效果并确认。预览页桌面端固定提供“系统组件”和“系统设置”两个静态标签页（支持切换、不支持关闭），用于检查打开的标签栏、Element Plus 标准组件和设置页样式；PC 预览工具栏还支持切换 Windows / Mac Dock 模式，用于分别检查两种任务栏/Dock 样式；Element Plus 变量必须按 `python3 cli.py docs skin` 中的变量定制规范成组覆盖。宿主会把皮肤样式和脚本注入到内置/外置应用、应用开发预览、首页小部件与设置页的同源 iframe 中，脚本需兼容 `ctx.surface === 'frame'` 的 iframe 上下文，仅用于宿主页面的装饰层应在该上下文跳过。不要自己启动本地 HTTP 服务，也不要用文件接口或数据库直接写 `skins/` 目录。用户确认前可反复修改版本号后重新 `skin submit` 覆盖待确认包；用户确认后旧版本自动备份并生效。皮肤提交只对管理员连接开放，普通连接会得到 `SKIN_FORBIDDEN`。
+`skin submit` 上传后进入待确认状态，不会立即影响线上界面；按输出里的 `preview_url`（格式 `/skins/preview/<skin_id>?target=pending`）让用户在浏览器打开预览页查看效果并确认。预览页桌面端固定提供“系统组件”和“系统设置”两个静态标签页（支持切换、不支持关闭），用于检查打开的标签栏、Element Plus 标准组件和设置页样式；PC 预览工具栏还支持切换 Windows / Mac Dock 模式，用于分别检查两种任务栏/Dock 样式；Element Plus 变量必须按 `python3 cli.py docs skin` 中的变量定制规范成组覆盖。宿主会把皮肤样式和脚本注入到内置/外置应用、应用开发预览、首页小部件与设置页的同源 iframe 中，脚本需兼容 `ctx.surface === 'frame'` 的 iframe 上下文，仅用于宿主页面的装饰层应在该上下文跳过。不要自己启动本地 HTTP 服务，也不要用文件接口或数据库直接写 `skins/` 目录。用户确认前可反复修改版本号后重新 `skin submit` 覆盖待确认包；用户确认后旧版本自动备份并生效，管理员可在网盘「皮肤管理」中统一导入、导出、备份和恢复全部皮肤（覆盖恢复前也会自动备份当前线上版本）。皮肤提交只对管理员连接开放，普通连接会得到 `SKIN_FORBIDDEN`。
 
 ## 日程
 

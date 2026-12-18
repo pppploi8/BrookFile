@@ -4,11 +4,11 @@
 ## 0.2.8 - 2026-12-18
 ### 中文
 - 新增 PWA 模式，支持将 BrookFile 添加到主屏幕并以独立应用窗口运行，同时提供离线应用外壳
-- 新增自定义皮肤系统，用户可通过 AI 使用 Skill CLI 开发并提交自己的皮肤，支持在线预览、确认应用、切换与删除，并统一适配首页、设置页、内置和外置应用及首页小部件
+- 新增自定义皮肤系统，用户可通过 AI 使用 Skill CLI 开发并提交自己的皮肤，支持在线预览、确认应用、切换、删除、导入导出及备份恢复，并统一适配首页、设置页、内置和外置应用及首页小部件
 
 ### English
 - Added PWA mode, allowing BrookFile to be added to the home screen and run in a standalone app window with an offline app shell
-- Added a custom skin system: users can develop and submit their own skins through AI using the Skill CLI, with online preview, confirmation, switching, and deletion, covering the home screen, settings page, built-in and external apps, and home widgets
+- Added a custom skin system: users can develop and submit their own skins through AI using the Skill CLI, with online preview, confirmation, switching, deletion, import/export, and backup/restore, covering the home screen, settings page, built-in and external apps, and home widgets
 
 ## 0.2.7 - 2026-12-17
 ### 中文

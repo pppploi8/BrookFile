@@ -346,14 +346,79 @@ fn clear_dir(dir: &Path, keep: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
+fn backup_stamp(skin_dir: &Path) -> String {
+    let base = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+    let root = skin_dir.join("backup");
+    let mut stamp = base.clone();
+    let mut seq = 2;
+    while root.join(&stamp).exists() {
+        stamp = format!("{}-{}", base, seq);
+        seq += 1;
+    }
+    stamp
+}
+
 fn backup_current(skin_dir: &Path) -> Result<PathBuf, String> {
     if !skin_dir.join("skin.json").is_file() {
         return Ok(PathBuf::new());
     }
-    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
-    let target = skin_dir.join("backup").join(stamp);
+    let target = skin_dir.join("backup").join(backup_stamp(skin_dir));
     copy_package(skin_dir, &target)?;
     Ok(target)
+}
+
+pub fn package_manifest(dir: &Path) -> Option<SkinManifest> {
+    read_json::<SkinManifest>(&dir.join("skin.json"))
+}
+
+pub fn package_skin_id(dir: &Path) -> Option<String> {
+    let manifest = package_manifest(dir)?;
+    if valid_skin_id(&manifest.id) {
+        Some(manifest.id)
+    } else {
+        None
+    }
+}
+
+pub fn install_package(package_root: &Path, skin_id: &str, overwrite: bool) -> Result<(), String> {
+    if !valid_skin_id(skin_id) {
+        return Err("SKIN_NOT_FOUND".to_string());
+    }
+    let manifest = package_manifest(package_root).ok_or_else(|| "SKIN_JSON_INVALID".to_string())?;
+    if manifest.id != skin_id || !manifest.validate(package_root).is_empty() {
+        return Err("SKIN_JSON_INVALID".to_string());
+    }
+    let target = skins_root().join(skin_id);
+    if target.is_dir() && !overwrite {
+        return Err("SKIN_ID_TAKEN".to_string());
+    }
+    let previous_revision = if target.join("skin.json").is_file() {
+        read_meta(&target, skin_id).revision.max(1)
+    } else {
+        0
+    };
+    if target.is_dir() {
+        if target.join("skin.json").is_file() {
+            backup_current(&target)?;
+        }
+        clear_dir(&target, &["pending", "backup"])?;
+    } else {
+        fs::create_dir_all(&target).map_err(|e| e.to_string())?;
+    }
+    copy_package(package_root, &target)?;
+    let mut meta = read_meta(package_root, skin_id);
+    meta.skin_id = skin_id.to_string();
+    meta.version = manifest.version;
+    meta.revision = if previous_revision > 0 {
+        previous_revision.saturating_add(1)
+    } else {
+        meta.revision.max(1)
+    };
+    if meta.submitted_at.trim().is_empty() {
+        meta.submitted_at = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    }
+    write_meta(&target, &meta)?;
+    Ok(())
 }
 
 pub fn write_pending(skin_id: &str, source: &Path, meta: &SkinMeta) -> Result<(), String> {

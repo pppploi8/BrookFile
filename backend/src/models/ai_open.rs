@@ -1014,7 +1014,7 @@ impl AppLauncherModel {
         let column = Self::platform_column(platform)?;
         let conn = self.pool.get().map_err(|e| e.to_string())?;
         let sql = format!(
-            "INSERT INTO app_launcher_layouts (user_id, {column}, updated_at) VALUES (?1, ?2, CURRENT_TIMESTAMP)
+            "INSERT INTO app_launcher_layouts (user_id, {column}, open_mode, updated_at) VALUES (?1, ?2, 'single', CURRENT_TIMESTAMP)
              ON CONFLICT(user_id) DO UPDATE SET {column} = excluded.{column}, updated_at = CURRENT_TIMESTAMP"
         );
         conn.execute(&sql, params![user_id, layout])
@@ -1106,7 +1106,7 @@ impl AppLauncherModel {
     pub fn save_background(&self, user_id: &str, image: &str) -> Result<(), String> {
         let conn = self.pool.get().map_err(|e| e.to_string())?;
         conn.execute(
-            "INSERT INTO app_launcher_layouts (user_id, background_image, updated_at) VALUES (?1, ?2, CURRENT_TIMESTAMP)
+            "INSERT INTO app_launcher_layouts (user_id, background_image, open_mode, updated_at) VALUES (?1, ?2, 'single', CURRENT_TIMESTAMP)
              ON CONFLICT(user_id) DO UPDATE SET background_image = excluded.background_image, updated_at = CURRENT_TIMESTAMP",
             params![user_id, image],
         )
@@ -1123,7 +1123,7 @@ impl AppLauncherModel {
         );
         match result {
             Ok((open_mode, appearance)) => Ok((open_mode, appearance)),
-            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(("double".to_string(), "windows".to_string())),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(("single".to_string(), "windows".to_string())),
             Err(e) => Err(e.to_string()),
         }
     }

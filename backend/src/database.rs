@@ -2,7 +2,7 @@ use r2d2_sqlite::SqliteConnectionManager;
 
 pub type Pool = r2d2::Pool<SqliteConnectionManager>;
 
-const SCHEMA_VERSION: i32 = 20;
+const SCHEMA_VERSION: i32 = 21;
 
 pub struct Database {
     pub pool: Pool,
@@ -419,6 +419,13 @@ impl Database {
 
         if from < 20 {
             Self::upgrade_launcher_settings_v20(conn)?;
+        }
+
+        if from < 21 {
+            let _ = conn.execute(
+                "ALTER TABLE webdav_configs ADD COLUMN lan_only INTEGER NOT NULL DEFAULT 0",
+                [],
+            );
         }
 
         Ok(())

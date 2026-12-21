@@ -72,13 +72,13 @@
 | 接口 | 说明 |
 | --- | --- |
 | `POST /api/open/v1/apps/{app_id}/{method}` | 调用应用在 `app.json.openapi` 中声明的方法；请求体原样作为 payload |
-| `POST /api/open/v1/system/notify` | `{ title, body, level?: info\|warn\|error, link? }`，写入站内通知并按用户配置发送邮件；完整用法见下文「消息推送（系统能力）」 |
+| `POST /api/open/v1/system/notify` | `{ title, body, level?: info\|warn\|error, link? }`，写入站内通知并按当前启用渠道发送外部推送；完整用法见下文「消息推送（系统能力）」 |
 
 应用接口要求：应用已上架、当前用户已启用、required 目录已绑定、方法在 `openapi` 中声明且密钥拥有精确 scope。调用失败返回 `APP_NOT_FOUND`、`APP_METHOD_INVALID`、`APP_NOT_AVAILABLE`、`APP_NOT_ENABLED`、`APP_NO_DATA_DIR` 或 `OPEN_API_SCOPE_DENIED`；认证失败返回 `OPEN_API_KEY_MISSING`、`OPEN_API_KEY_INVALID`、`OPEN_API_KEY_DISABLED`。
 
 ### 消息推送（系统能力）
 
-消息推送是内置能力，不需要开发应用。适合让外部脚本、监控程序或自动化任务把结果推送到站内通知；在「个人中心 → 消息推送」配置邮箱后，同一标题和正文也会发送邮件。
+消息推送是内置能力，不需要开发应用。适合让外部脚本、监控程序或自动化任务把结果推送到站内通知；在「个人中心 → 消息推送」保存启用「邮件」或「QQ 机器人」后，同一标题和正文会同步发送到当前启用的外部渠道（仅一个外部渠道生效，站内通知始终开启）。
 
 **1. 创建并授权密钥**
 
@@ -109,11 +109,31 @@ curl -X POST https://你的域名/api/open/v1/system/notify \
 **3. 投递规则**
 
 - 通知会写入站内通知中心，可通过顶部铃铛或 `/notifications` 查看；`link` 决定点击后跳转的页面。
-- 邮件是否发送取决于当前用户配置；未配置邮箱时只发站内通知。
+- 外部推送按用户已保存的启用渠道单选投递：`mail` 发送到已保存邮箱（需管理员已配置全局 SMTP），`qq` 以纯文本 `标题\n正文` 发送到已绑定的 QQ 用户，`off` 不发送外部推送。站内通知始终写入。
+- 未启用任何外部渠道，或启用渠道缺少必要配置/绑定（如邮件服务未配置、邮箱为空、QQ 未绑定或凭据缺失）时，仅保留站内通知，不发起外部发送，也不产生额外推送记录或报错。
+- 外部推送失败时只记录为失败，不自动重试，也不改发其他渠道或切换启用渠道；QQ 启用且绑定时在消息推送页可看到渠道不可用提示。
+- 每次外部推送（含测试发送）记入当前用户的「最近推送」，按用户隔离、按时间倒序最多 10 条，仅保存在内存中，服务重启后清空；记录包含时间、渠道（`mail` / `qq`）和状态（`sending` / `success` / `failed`）。
 - 同一密钥每分钟最多 10 条，超过返回 `NOTIFY_RATE_LIMITED`。
 - 参数错误分别返回 `NOTIFY_TITLE_INVALID`、`NOTIFY_BODY_INVALID`、`NOTIFY_LEVEL_INVALID`、`NOTIFY_LINK_INVALID`；密钥缺少该 scope 返回 `OPEN_API_SCOPE_DENIED`。
 
 应用接口的授权树显示应用声明的 `title`（缺省回退 `name`），`name` 仅作为函数名和 URL 方法名，不直接展示给用户。
+
+## 消息推送设置
+
+所有接口均需登录并仅作用于当前用户；切换渠道仅在保存成功后生效，未启用渠道的配置继续保留。
+
+| 接口 | 请求 | 说明 |
+| --- | --- | --- |
+| `/api/ai/push/settings/get` | `{}` | 返回 `{ activeChannel, mail: { address, configured }, qq: { appId, hasSecret, hasCredentials, pushId, bound, paused }, recent }`；`activeChannel` 为 `mail` / `qq` / `off`，`qq.paused` 表示已启用 QQ 但无有效绑定；不返回 AppSecret；调用时会取消当前用户尚未完成的临时 QQ 绑定会话 |
+| `/api/ai/push/history` | `{}` | 当前用户「最近推送」`{ items: [{ id, time, channel, status }] }`，最多 10 条 |
+| `/api/ai/push/mail/save` | `{ address }` | 校验邮箱并保存，邮箱成为唯一启用渠道；空返回 `MAIL_ADDRESS_EMPTY`，格式非法返回 `MAIL_ADDRESS_INVALID` |
+| `/api/ai/push/mail/test` | `{ address }` | 使用指定地址发送测试邮件并记入最近推送，不改变已保存邮箱与启用渠道；校验错误同上，管理员未配置邮件服务返回 `MAIL_NOT_CONFIGURED`，发送失败返回 `MAIL_SEND_FAILED` |
+| `/api/ai/push/off/save` | `{}` | 设为不启用外部推送，保留邮箱、QQ 凭据与绑定 |
+| `/api/ai/push/qq/test` | `{ app_id, app_secret, client_token }` | 校验凭据并连接 QQ 机器人网关，进入等待私聊绑定状态；返回 `{ ok: true, state: "waiting" }`。`app_secret` 为空且 `app_id` 与已保存值一致时使用已保存密钥；缺失必填返回 `QQ_APP_ID_REQUIRED` / `QQ_APP_SECRET_REQUIRED` / `QQ_CLIENT_TOKEN_REQUIRED`，凭据无效返回 `QQ_CREDENTIALS_INVALID`，连接或网关失败返回 `QQ_CONNECT_FAILED` |
+| `/api/ai/push/qq/status` | `{ client_token }` | 返回 `{ state, pushId }`；`state` 为 `none` / `waiting` / `bound` / `disconnected`；收到首个私聊后锁定发送者 `user_openid` 作为推送 ID 并自动回复一次绑定成功提示，随后停止监听 |
+| `/api/ai/push/qq/send_test` | `{ client_token, mode }` | 发送 QQ 测试消息并记入最近推送；`mode` 为 `saved`（使用已保存凭据与推送 ID）或 `pending`（使用当前临时绑定）；缺少目标返回 `QQ_PUSH_ID_REQUIRED`，发送失败返回 `QQ_SEND_FAILED` |
+| `/api/ai/push/qq/save` | `{ client_token, mode }` | 保存 QQ 凭据/推送 ID 并将 QQ 设为唯一启用渠道；`pending` 要求当前临时会话已绑定成功，`saved` 要求已保存凭据与推送 ID 完整，未就绪返回 `QQ_SAVE_NOT_READY` |
+| `/api/ai/push/qq/rebind` | `{}` | 立即清空已保存的 QQ 推送 ID 并取消临时会话，保留 AppID/AppSecret 与启用渠道；若 QQ 为启用渠道则进入暂停（不自动切回邮件） |
 
 ## 管理员应用管理
 
@@ -170,10 +190,10 @@ curl -X POST https://你的域名/api/open/v1/system/notify \
 | `/api/ai/mail/config/get` | `{}` | 管理员读取全局 SMTP 配置 |
 | `/api/ai/mail/config/save` | `{ sender, host, port, security, account, password }` | 保存全局发信配置；`security` 为 `ssl` / `starttls` / `none` |
 | `/api/ai/mail/config/test` | 同上 | 测试 SMTP 连接 |
-| `/api/ai/mail/history` | `{}` | 最近 10 条邮件发送结果 |
-| `/api/ai/mail/user/get` | `{}` | `{ address, enabled, configured }` |
-| `/api/ai/mail/user/save` | `{ address, enabled }` | 保存当前用户收件邮箱 |
-| `/api/ai/mail/user/test` | `{ address }` | 使用请求中的收件地址发送测试邮件，不读取已保存配置 |
+| `/api/ai/mail/history` | `{}` | 兼容旧接口，等价于 `/api/ai/push/history`，返回当前用户最近 10 条推送记录 |
+| `/api/ai/mail/user/get` | `{}` | 兼容旧接口，`{ address, enabled, configured }`，`enabled` 等价于当前启用渠道为 `mail` |
+| `/api/ai/mail/user/save` | `{ address, enabled }` | 兼容旧接口；保存邮箱，`enabled=true` 时启用邮件，关闭时若当前启用邮件则改为 `off` |
+| `/api/ai/mail/user/test` | `{ address }` | 兼容旧接口，等价于 `/api/ai/push/mail/test`（校验邮箱并记入最近推送） |
 
 ## 系统设置
 

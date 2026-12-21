@@ -27,6 +27,15 @@ pub struct UserInfo {
     pub mail_enabled: bool,
 }
 
+pub struct UserPushSettings {
+    pub active_channel: String,
+    pub mail_address: Option<String>,
+    pub mail_enabled: bool,
+    pub qq_app_id: Option<String>,
+    pub qq_app_secret: Option<String>,
+    pub qq_push_id: Option<String>,
+}
+
 impl UserModel {
     pub fn new(pool: &Pool) -> Self {
         UserModel { pool: pool.clone() }
@@ -454,19 +463,94 @@ impl UserModel {
             .map_err(|e| e.to_string())?;
         }
         if let Some(enabled) = mail_enabled {
-            conn.execute(
-                "UPDATE users SET mail_enabled = ?1, updated_at = datetime('now') WHERE id = ?2",
-                params![if enabled { 1 } else { 0 }, user_id],
-            )
-            .map_err(|e| e.to_string())?;
+            if enabled {
+                conn.execute(
+                    "UPDATE users SET mail_enabled = 1, push_channel = 'mail', updated_at = datetime('now') WHERE id = ?1",
+                    params![user_id],
+                )
+                .map_err(|e| e.to_string())?;
+            } else {
+                conn.execute(
+                    "UPDATE users SET mail_enabled = 0, push_channel = CASE WHEN push_channel = 'mail' THEN 'off' ELSE push_channel END, updated_at = datetime('now') WHERE id = ?1",
+                    params![user_id],
+                )
+                .map_err(|e| e.to_string())?;
+            }
         }
         Ok(())
     }
 
     pub fn get_mail_settings(&self, user_id: &str) -> Result<(Option<String>, bool), String> {
-        let user = self.get_user_full(user_id)?.ok_or_else(|| "USER_NOT_FOUND".to_string())?;
-        Ok((user.mail_address, user.mail_enabled))
+        let settings = self.get_push_settings(user_id)?;
+        Ok((settings.mail_address, settings.active_channel == "mail"))
     }
 
+    pub fn get_push_settings(&self, user_id: &str) -> Result<UserPushSettings, String> {
+        let conn = self.pool.get().map_err(|e| e.to_string())?;
+        let result = conn.query_row(
+            "SELECT push_channel, mail_address, mail_enabled, qq_app_id, qq_app_secret, qq_push_id FROM users WHERE id = ?1",
+            params![user_id],
+            |row| {
+                let channel: String = row.get(0)?;
+                Ok(UserPushSettings {
+                    active_channel: match channel.as_str() {
+                        "mail" | "qq" | "off" => channel,
+                        _ => "off".to_string(),
+                    },
+                    mail_address: row.get(1)?,
+                    mail_enabled: row.get::<_, i64>(2)? != 0,
+                    qq_app_id: row.get(3)?,
+                    qq_app_secret: row.get(4)?,
+                    qq_push_id: row.get(5)?,
+                })
+            },
+        );
+        match result {
+            Ok(settings) => Ok(settings),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Err("USER_NOT_FOUND".to_string()),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    pub fn save_push_mail(&self, user_id: &str, address: &str) -> Result<(), String> {
+        let conn = self.pool.get().map_err(|e| e.to_string())?;
+        conn.execute(
+            "UPDATE users SET mail_address = ?1, mail_enabled = 1, push_channel = 'mail', updated_at = datetime('now') WHERE id = ?2",
+            params![address.trim(), user_id],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn set_active_push_channel(&self, user_id: &str, channel: &str) -> Result<(), String> {
+        let conn = self.pool.get().map_err(|e| e.to_string())?;
+        let mail_enabled = if channel == "mail" { 1 } else { 0 };
+        conn.execute(
+            "UPDATE users SET push_channel = ?1, mail_enabled = ?2, updated_at = datetime('now') WHERE id = ?3",
+            params![channel, mail_enabled, user_id],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn save_push_qq(&self, user_id: &str, app_id: &str, app_secret: &str, push_id: &str) -> Result<(), String> {
+        let conn = self.pool.get().map_err(|e| e.to_string())?;
+        conn.execute(
+            "UPDATE users SET qq_app_id = ?1, qq_app_secret = ?2, qq_push_id = ?3, mail_enabled = 0, push_channel = 'qq', updated_at = datetime('now') WHERE id = ?4",
+            params![app_id.trim(), app_secret, push_id, user_id],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn clear_qq_push_id(&self, user_id: &str) -> Result<(), String> {
+        let conn = self.pool.get().map_err(|e| e.to_string())?;
+        conn.execute(
+            "UPDATE users SET qq_push_id = NULL, updated_at = datetime('now') WHERE id = ?1",
+            params![user_id],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
 
 }

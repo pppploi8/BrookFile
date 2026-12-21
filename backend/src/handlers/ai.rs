@@ -2705,12 +2705,66 @@ pub async fn mail_test(state: web::Data<AppState>, body: web::Json<MailConfigReq
     }
 }
 
+fn format_push_time(raw: &str) -> String {
+    let naive = match chrono::NaiveDateTime::parse_from_str(raw, "%Y-%m-%d %H:%M:%S") {
+        Ok(v) => v,
+        Err(_) => return raw.to_string(),
+    };
+    let today = chrono::Local::now().date_naive();
+    if naive.date() == today {
+        format!("今天 {}", naive.format("%H:%M"))
+    } else if naive.date() == today.pred_opt().unwrap_or(today) {
+        format!("昨天 {}", naive.format("%H:%M"))
+    } else {
+        naive.format("%m-%d %H:%M").to_string()
+    }
+}
+
+fn push_record_items(records: Vec<crate::ai::notify::PushRecord>) -> Vec<Value> {
+    records
+        .into_iter()
+        .map(|r| {
+            json!({
+                "id": r.id,
+                "time": format_push_time(&r.time),
+                "channel": r.channel,
+                "status": r.status,
+            })
+        })
+        .collect()
+}
+
+fn valid_email(address: &str) -> bool {
+    let address = address.trim();
+    if address.is_empty() || address.chars().any(|c| c.is_whitespace()) {
+        return false;
+    }
+    let mut parts = address.split('@');
+    let local = match parts.next() {
+        Some(v) if !v.is_empty() => v,
+        _ => return false,
+    };
+    let domain = match parts.next() {
+        Some(v) if !v.is_empty() => v,
+        _ => return false,
+    };
+    if parts.next().is_some() || local.is_empty() {
+        return false;
+    }
+    domain.contains('.') && !domain.starts_with('.') && !domain.ends_with('.')
+}
+
 pub async fn mail_history(http_req: HttpRequest, state: web::Data<AppState>) -> HttpResponse {
-    let _ = match get_current_user_id(&http_req, &state) {
+    push_history(http_req, state).await
+}
+
+pub async fn push_history(http_req: HttpRequest, state: web::Data<AppState>) -> HttpResponse {
+    let user_id = match get_current_user_id(&http_req, &state) {
         Ok(id) => id,
         Err(resp) => return resp,
     };
-    ok(json!({ "items": state.ai.notify.history() }))
+    let items = push_record_items(state.ai.notify.history(&user_id));
+    ok(json!({ "items": items }))
 }
 
 pub async fn mail_user_get(http_req: HttpRequest, state: web::Data<AppState>) -> HttpResponse {
@@ -2718,7 +2772,10 @@ pub async fn mail_user_get(http_req: HttpRequest, state: web::Data<AppState>) ->
         Ok(id) => id,
         Err(resp) => return resp,
     };
-    let (address, enabled) = state.ai.models.user_model.get_mail_settings(&user_id).unwrap_or((None, true));
+    let (address, enabled) = match state.ai.models.user_model.get_push_settings(&user_id) {
+        Ok(settings) => (settings.mail_address, settings.active_channel == "mail"),
+        Err(_) => (None, false),
+    };
     let configured = state.ai.notify.mail_config().is_configured();
     ok(json!({ "address": address, "enabled": enabled, "configured": configured }))
 }
@@ -2765,32 +2822,351 @@ pub async fn mail_user_save(
     }
 }
 
+async fn handle_mail_user_test(
+    http_req: &HttpRequest,
+    state: &web::Data<AppState>,
+    address: &str,
+) -> HttpResponse {
+    let user_id = match get_current_user_id(http_req, state) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    let address = address.trim();
+    if address.is_empty() {
+        return fail_response("MAIL_ADDRESS_EMPTY");
+    }
+    if !valid_email(address) {
+        return fail_response("MAIL_ADDRESS_INVALID");
+    }
+    let config = state.ai.notify.mail_config();
+    match state.ai.notify.send_test_mail(&user_id, &config, address) {
+        Ok(_) => ok(json!({ "ok": true })),
+        Err(code) if code == "MAIL_NOT_CONFIGURED" => fail_response("MAIL_NOT_CONFIGURED"),
+        Err(e) => {
+            crate::error_logger::log_error("MAIL_TEST", &e);
+            fail_response("MAIL_SEND_FAILED")
+        }
+    }
+}
+
 pub async fn mail_user_test(
     body: web::Json<UserMailTestRequest>,
     http_req: HttpRequest,
     state: web::Data<AppState>,
 ) -> HttpResponse {
-    let _ = match get_current_user_id(&http_req, &state) {
+    handle_mail_user_test(&http_req, &state, &body.address).await
+}
+
+pub async fn push_mail_test(
+    body: web::Json<UserMailTestRequest>,
+    http_req: HttpRequest,
+    state: web::Data<AppState>,
+) -> HttpResponse {
+    handle_mail_user_test(&http_req, &state, &body.address).await
+}
+
+pub async fn push_settings_get(http_req: HttpRequest, state: web::Data<AppState>) -> HttpResponse {
+    let user_id = match get_current_user_id(&http_req, &state) {
         Ok(id) => id,
         Err(resp) => return resp,
     };
-    let config = state.ai.notify.mail_config();
-    if !config.is_configured() {
-        return fail_response("MAIL_NOT_CONFIGURED");
-    }
+    state.ai.qq.cancel_pending(&user_id);
+    let settings = match state.ai.models.user_model.get_push_settings(&user_id) {
+        Ok(v) => v,
+        Err(e) => return crate::handlers::response::internal_error_response("/api/ai/push/settings/get", &e),
+    };
+    let configured = state.ai.notify.mail_config().is_configured();
+    let active_channel = settings.active_channel;
+    let mail_address = settings.mail_address.unwrap_or_default();
+    let qq_app_id = settings.qq_app_id.unwrap_or_default();
+    let has_secret = settings
+        .qq_app_secret
+        .as_deref()
+        .map(|v| !v.trim().is_empty())
+        .unwrap_or(false);
+    let qq_push_id = settings.qq_push_id.unwrap_or_default();
+    let has_credentials = !qq_app_id.trim().is_empty() && has_secret;
+    let bound = has_credentials && !qq_push_id.trim().is_empty();
+    let recent = push_record_items(state.ai.notify.history(&user_id));
+    ok(json!({
+        "activeChannel": active_channel,
+        "mail": {
+            "address": mail_address,
+            "configured": configured,
+        },
+        "qq": {
+            "appId": qq_app_id,
+            "hasSecret": has_secret,
+            "hasCredentials": has_credentials,
+            "pushId": qq_push_id,
+            "bound": bound,
+            "paused": active_channel == "qq" && !bound,
+        },
+        "recent": recent,
+    }))
+}
+
+#[derive(Deserialize)]
+pub struct PushMailSaveRequest {
+    #[serde(default)]
+    address: String,
+}
+
+pub async fn push_mail_save(
+    http_req: HttpRequest,
+    state: web::Data<AppState>,
+    body: web::Json<PushMailSaveRequest>,
+) -> HttpResponse {
+    let user_id = match get_current_user_id(&http_req, &state) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
     let address = body.address.trim();
     if address.is_empty() {
         return fail_response("MAIL_ADDRESS_EMPTY");
     }
-    if !address.contains('@') {
+    if !valid_email(address) {
         return fail_response("MAIL_ADDRESS_INVALID");
     }
-    match state.ai.notify.send_test_mail(&config, address) {
+    match state.ai.models.user_model.save_push_mail(&user_id, address) {
         Ok(_) => ok(json!({ "ok": true })),
-        Err(e) => {
-            crate::error_logger::log_error("MAIL_TEST", &e);
-            fail_response("MAIL_SEND_FAILED")
+        Err(e) => crate::handlers::response::internal_error_response("/api/ai/push/mail/save", &e),
+    }
+}
+
+pub async fn push_off_save(http_req: HttpRequest, state: web::Data<AppState>) -> HttpResponse {
+    let user_id = match get_current_user_id(&http_req, &state) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    match state.ai.models.user_model.set_active_push_channel(&user_id, "off") {
+        Ok(_) => ok(json!({ "ok": true })),
+        Err(e) => crate::handlers::response::internal_error_response("/api/ai/push/off/save", &e),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct QqTestRequest {
+    #[serde(default)]
+    app_id: String,
+    #[serde(default)]
+    app_secret: String,
+    #[serde(default)]
+    client_token: String,
+}
+
+pub async fn push_qq_test(
+    http_req: HttpRequest,
+    state: web::Data<AppState>,
+    body: web::Json<QqTestRequest>,
+) -> HttpResponse {
+    let user_id = match get_current_user_id(&http_req, &state) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    let client_token = body.client_token.trim().to_string();
+    if client_token.is_empty() {
+        return fail_response("QQ_CLIENT_TOKEN_REQUIRED");
+    }
+    let app_id = body.app_id.trim().to_string();
+    if app_id.is_empty() {
+        return fail_response("QQ_APP_ID_REQUIRED");
+    }
+    let mut app_secret = body.app_secret.trim().to_string();
+    if app_secret.is_empty() {
+        let saved = match state.ai.models.user_model.get_push_settings(&user_id) {
+            Ok(v) => v,
+            Err(e) => return crate::handlers::response::internal_error_response("/api/ai/push/qq/test", &e),
+        };
+        let saved_id = saved.qq_app_id.unwrap_or_default();
+        let saved_secret = saved.qq_app_secret.unwrap_or_default();
+        if saved_id.trim() == app_id && !saved_secret.trim().is_empty() {
+            app_secret = saved_secret;
         }
+    }
+    if app_secret.is_empty() {
+        return fail_response("QQ_APP_SECRET_REQUIRED");
+    }
+    let creds = crate::ai::qq::QqCredentials { app_id, app_secret };
+    match state.ai.qq.test_connection(&user_id, &client_token, creds).await {
+        Ok(_) => ok(json!({ "ok": true, "state": "waiting" })),
+        Err(code) => fail_response(code),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct QqStatusRequest {
+    #[serde(default)]
+    client_token: String,
+}
+
+pub async fn push_qq_status(
+    http_req: HttpRequest,
+    state: web::Data<AppState>,
+    body: web::Json<QqStatusRequest>,
+) -> HttpResponse {
+    let user_id = match get_current_user_id(&http_req, &state) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    let client_token = body.client_token.trim();
+    if client_token.is_empty() {
+        return ok(json!({ "state": "none", "pushId": "" }));
+    }
+    match state.ai.qq.pending_status(&user_id, client_token) {
+        Some(status) => ok(json!({
+            "state": status.state.as_str(),
+            "pushId": status.push_id.unwrap_or_default(),
+        })),
+        None => ok(json!({ "state": "none", "pushId": "" })),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct QqModeRequest {
+    #[serde(default)]
+    client_token: String,
+    #[serde(default)]
+    mode: String,
+}
+
+fn resolve_qq_target(
+    state: &web::Data<AppState>,
+    user_id: &str,
+    client_token: &str,
+    mode: &str,
+) -> Result<(crate::ai::qq::QqCredentials, String), &'static str> {
+    if mode == "saved" {
+        let settings = state
+            .ai
+            .models
+            .user_model
+            .get_push_settings(user_id)
+            .map_err(|_| "QQ_PUSH_ID_REQUIRED")?;
+        let app_id = settings.qq_app_id.unwrap_or_default();
+        let app_secret = settings.qq_app_secret.unwrap_or_default();
+        let push_id = settings.qq_push_id.unwrap_or_default();
+        if app_id.trim().is_empty() || app_secret.trim().is_empty() || push_id.trim().is_empty() {
+            return Err("QQ_PUSH_ID_REQUIRED");
+        }
+        return Ok((
+            crate::ai::qq::QqCredentials {
+                app_id,
+                app_secret,
+            },
+            push_id,
+        ));
+    }
+    if mode == "pending" {
+        let bound = state
+            .ai
+            .qq
+            .pending_bound(user_id, client_token)
+            .ok_or("QQ_PUSH_ID_REQUIRED")?;
+        return Ok((
+            crate::ai::qq::QqCredentials {
+                app_id: bound.app_id,
+                app_secret: bound.app_secret,
+            },
+            bound.push_id,
+        ));
+    }
+    Err("QQ_PUSH_ID_REQUIRED")
+}
+
+pub async fn push_qq_send_test(
+    http_req: HttpRequest,
+    state: web::Data<AppState>,
+    body: web::Json<QqModeRequest>,
+) -> HttpResponse {
+    let user_id = match get_current_user_id(&http_req, &state) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    let (creds, push_id) = match resolve_qq_target(&state, &user_id, body.client_token.trim(), body.mode.trim()) {
+        Ok(v) => v,
+        Err(code) => return fail_response(code),
+    };
+    let handle = state.ai.notify.begin_record(&user_id, "qq");
+    let sent = state
+        .ai
+        .qq
+        .send_text(&creds, &push_id, "这是一条来自 BrookFile 的测试消息，收到即表示 QQ 机器人通道可用。")
+        .await;
+    handle.finish(sent);
+    if sent {
+        ok(json!({ "ok": true }))
+    } else {
+        fail_response("QQ_SEND_FAILED")
+    }
+}
+
+pub async fn push_qq_save(
+    http_req: HttpRequest,
+    state: web::Data<AppState>,
+    body: web::Json<QqModeRequest>,
+) -> HttpResponse {
+    let user_id = match get_current_user_id(&http_req, &state) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    let mode = body.mode.trim();
+    let result = if mode == "saved" {
+        match state.ai.models.user_model.get_push_settings(&user_id) {
+            Ok(settings) => {
+                let app_id = settings.qq_app_id.unwrap_or_default();
+                let has_secret = settings
+                    .qq_app_secret
+                    .as_deref()
+                    .map(|v| !v.trim().is_empty())
+                    .unwrap_or(false);
+                let push_id = settings.qq_push_id.unwrap_or_default();
+                if app_id.trim().is_empty() || !has_secret || push_id.trim().is_empty() {
+                    Err("QQ_SAVE_NOT_READY".to_string())
+                } else {
+                    state
+                        .ai
+                        .models
+                        .user_model
+                        .set_active_push_channel(&user_id, "qq")
+                        .map_err(|e| e)
+                }
+            }
+            Err(e) => Err(e),
+        }
+    } else if mode == "pending" {
+        match state.ai.qq.pending_bound(&user_id, body.client_token.trim()) {
+            Some(bound) => state
+                .ai
+                .models
+                .user_model
+                .save_push_qq(&user_id, &bound.app_id, &bound.app_secret, &bound.push_id),
+            None => Err("QQ_SAVE_NOT_READY".to_string()),
+        }
+    } else {
+        Err("QQ_SAVE_NOT_READY".to_string())
+    };
+    match result {
+        Ok(_) => {
+            state.ai.qq.cancel_pending(&user_id);
+            ok(json!({ "ok": true }))
+        }
+        Err(code) if code == "QQ_SAVE_NOT_READY" => fail_response("QQ_SAVE_NOT_READY"),
+        Err(e) => crate::handlers::response::internal_error_response("/api/ai/push/qq/save", &e),
+    }
+}
+
+pub async fn push_qq_rebind(http_req: HttpRequest, state: web::Data<AppState>) -> HttpResponse {
+    let user_id = match get_current_user_id(&http_req, &state) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    match state.ai.models.user_model.clear_qq_push_id(&user_id) {
+        Ok(_) => {
+            state.ai.qq.cancel_pending(&user_id);
+            ok(json!({ "ok": true }))
+        }
+        Err(e) => crate::handlers::response::internal_error_response("/api/ai/push/qq/rebind", &e),
     }
 }
 

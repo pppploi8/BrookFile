@@ -38,6 +38,7 @@ impl Database {
 
         Self::init_app_dev_tables(&conn)?;
         Self::create_launcher_icons_tables(&conn)?;
+        Self::create_user_push_columns(&conn)?;
 
         Ok(())
     }
@@ -112,7 +113,11 @@ impl Database {
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                 updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                 mail_address TEXT,
-                mail_enabled INTEGER NOT NULL DEFAULT 1
+                mail_enabled INTEGER NOT NULL DEFAULT 1,
+                push_channel TEXT NOT NULL DEFAULT 'off',
+                qq_app_id TEXT,
+                qq_app_secret TEXT,
+                qq_push_id TEXT
             )",
             [],
         )?;
@@ -1041,6 +1046,34 @@ impl Database {
             conn.execute("ALTER TABLE users ADD COLUMN mail_enabled INTEGER NOT NULL DEFAULT 1", [])?;
         }
 
+        Ok(())
+    }
+
+    fn create_user_push_columns(conn: &r2d2::PooledConnection<SqliteConnectionManager>) -> Result<(), Box<dyn std::error::Error>> {
+        let has_column = |name: &str| -> Result<bool, Box<dyn std::error::Error>> {
+            Ok(conn.query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('users') WHERE name = ?1",
+                rusqlite::params![name],
+                |row| row.get::<_, i32>(0),
+            )? > 0)
+        };
+
+        if !has_column("push_channel")? {
+            conn.execute("ALTER TABLE users ADD COLUMN push_channel TEXT NOT NULL DEFAULT 'off'", [])?;
+            conn.execute(
+                "UPDATE users SET push_channel = 'mail' WHERE mail_enabled = 1 AND mail_address IS NOT NULL AND TRIM(mail_address) <> ''",
+                [],
+            )?;
+        }
+        if !has_column("qq_app_id")? {
+            conn.execute("ALTER TABLE users ADD COLUMN qq_app_id TEXT", [])?;
+        }
+        if !has_column("qq_app_secret")? {
+            conn.execute("ALTER TABLE users ADD COLUMN qq_app_secret TEXT", [])?;
+        }
+        if !has_column("qq_push_id")? {
+            conn.execute("ALTER TABLE users ADD COLUMN qq_push_id TEXT", [])?;
+        }
         Ok(())
     }
 

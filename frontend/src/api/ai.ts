@@ -767,6 +767,111 @@ export async function testUserMail(address: string): Promise<void> {
   await request({ url: '/ai/mail/user/test', method: 'POST', data: { address } })
 }
 
+export type PushChannel = 'mail' | 'qq' | 'off'
+export type PushHistoryStatus = 'sending' | 'success' | 'failed'
+
+export interface PushHistoryItem {
+  id: number
+  time: string
+  channel: 'mail' | 'qq'
+  status: PushHistoryStatus
+}
+
+export interface PushSettingsResult {
+  activeChannel: PushChannel
+  mail: {
+    address: string
+    configured: boolean
+  }
+  qq: {
+    appId: string
+    hasSecret: boolean
+    hasCredentials: boolean
+    pushId: string
+    bound: boolean
+    paused: boolean
+  }
+  recent: PushHistoryItem[]
+}
+
+export interface PushActionResponse {
+  success: boolean
+  fail_code?: string
+  data?: Record<string, unknown>
+}
+
+export interface QqPendingStatus {
+  state: 'none' | 'waiting' | 'bound' | 'disconnected'
+  pushId: string
+}
+
+async function pushAction(url: string, data: Record<string, unknown> = {}): Promise<PushActionResponse> {
+  return request<PushActionResponse>({
+    url,
+    method: 'POST',
+    data,
+    rawResponse: true,
+    skipErrorMessage: true,
+  })
+}
+
+export async function getPushSettings(): Promise<PushSettingsResult> {
+  const res = await request<{ success: boolean; data: PushSettingsResult }>({
+    url: '/ai/push/settings/get',
+    method: 'POST',
+    data: {},
+  })
+  return res.data
+}
+
+export async function getPushHistory(): Promise<PushHistoryItem[]> {
+  const res = await request<{ success: boolean; data: { items: PushHistoryItem[] } }>({
+    url: '/ai/push/history',
+    method: 'POST',
+    data: {},
+  })
+  return res.data.items
+}
+
+export function savePushMail(address: string): Promise<PushActionResponse> {
+  return pushAction('/ai/push/mail/save', { address })
+}
+
+export function testPushMail(address: string): Promise<PushActionResponse> {
+  return pushAction('/ai/push/mail/test', { address })
+}
+
+export function savePushOff(): Promise<PushActionResponse> {
+  return pushAction('/ai/push/off/save')
+}
+
+export function testQqConnection(appId: string, appSecret: string, clientToken: string): Promise<PushActionResponse> {
+  return pushAction('/ai/push/qq/test', { app_id: appId, app_secret: appSecret, client_token: clientToken })
+}
+
+export async function getQqPendingStatus(clientToken: string): Promise<QqPendingStatus> {
+  const res = await pushAction('/ai/push/qq/status', { client_token: clientToken })
+  if (!res.success) return { state: 'none', pushId: '' }
+  const data = res.data ?? {}
+  const state = String(data.state ?? 'none')
+  return {
+    state: (state === 'waiting' || state === 'bound' || state === 'disconnected' ? state : 'none'),
+    pushId: String(data.pushId ?? ''),
+  }
+}
+
+export function sendQqTestMessage(clientToken: string, mode: 'saved' | 'pending'): Promise<PushActionResponse> {
+  return pushAction('/ai/push/qq/send_test', { client_token: clientToken, mode })
+}
+
+export function saveQqPush(clientToken: string, mode: 'saved' | 'pending'): Promise<PushActionResponse> {
+  return pushAction('/ai/push/qq/save', { client_token: clientToken, mode })
+}
+
+export function rebindQqPush(): Promise<PushActionResponse> {
+  return pushAction('/ai/push/qq/rebind')
+}
+
 export async function getAiSettings(): Promise<{ noticeRetentionDays: number; activityRetentionDays: number }> {
   const res = await request<{ success: boolean; data: { noticeRetentionDays: number; activityRetentionDays: number } }>({
     url: '/ai/settings/get',

@@ -2,6 +2,7 @@ pub mod access;
 pub mod device;
 pub mod mail;
 pub mod notify;
+pub mod qq;
 
 use crate::database::Pool;
 use crate::models::{
@@ -58,6 +59,7 @@ pub struct AiHub {
     pub models: Arc<AiModels>,
     pub device: Arc<device::DeviceStore>,
     pub notify: Arc<notify::NotifyService>,
+    pub qq: Arc<qq::QqService>,
 }
 
 pub fn hash_token(token: &str) -> String {
@@ -99,6 +101,7 @@ impl AiHub {
             models,
             device: Arc::new(device::DeviceStore::new()),
             notify,
+            qq: Arc::new(qq::QqService::new()),
         }
     }
 
@@ -124,6 +127,7 @@ impl AiHub {
 
     pub fn maintenance(&self) {
         self.device.cleanup();
+        self.qq.cleanup_expired();
         let _ = self.models.conn_model.delete_stale_pending();
         let _ = self.models.conn_model.mark_expired();
 

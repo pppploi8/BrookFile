@@ -1924,6 +1924,28 @@ const handleCreateShare = async () => {
   margin-right: 0;
 }
 
+.files-container.is-mobile .selection-bar {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  padding: 10px 12px;
+}
+
+.files-container.is-mobile .selection-count {
+  white-space: nowrap;
+  font-size: 13px;
+}
+
+.files-container.is-mobile .selection-actions {
+  gap: 8px;
+}
+
+.files-container.is-mobile .selection-actions .el-button {
+  flex: 1;
+  margin-left: 0;
+  padding: 8px 10px;
+}
+
 .share-drawer-loading {
   display: flex;
   justify-content: center;

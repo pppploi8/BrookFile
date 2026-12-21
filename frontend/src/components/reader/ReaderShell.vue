@@ -8,7 +8,7 @@ import { ProgressTracker } from '@/reader/persistence'
 import { useImageViewer } from '@/composables/useImageViewer'
 import ReadingNotesPanel from './ReadingNotesPanel.vue'
 import type { BookFormat, PageLayout, PageTurnMode, ReaderBookmark, ReaderEngine, TocItem } from '@/reader/types'
-import type { ChapterItem } from '../../../apps/ebooks/src/ebook'
+import type { ChapterItem, ProgressSlot } from '../../../apps/ebooks/src/ebook'
 import type { BookSource } from '@/reader/source'
 import { useEbookStore } from '@/stores/ebook'
 
@@ -143,8 +143,204 @@ const collapseChrome = computed(() => state.value?.turnMode === 'paginated' && p
 // 3 槽自动进度追踪器（initPersistence 中创建）。
 let tracker: ProgressTracker | null = null
 
-// 「最近位置」列表：进度槽按最近写入排序，点击可跳回。
-const recentSlots = ref<{ slot: number; coord: string; label: string }[]>([])
+// 「最近位置」列表：误操作后的恢复点，按本机最近写入排序。
+type RecentSlot = { slot: number; coord: string; label: string; updatedAtMs?: number }
+const recentSlots = ref<RecentSlot[]>([])
+const RECENT_SLOTS_KEY = 'brookfile.reader.recent.'
+const CLIENT_ID_KEY = 'brookfile.reader.clientId'
+let clientId = ''
+let progressChannel: any = null
+let channelReconnectTimer = 0
+let channelReconnectAttempts = 0
+let syncInFlight: Promise<void> | null = null
+let lastSyncAt = 0
+let destroyed = false
+let recentSlotsLoaded = false
+
+function getClientId(): string {
+  if (clientId) return clientId
+  try {
+    const saved = localStorage.getItem(CLIENT_ID_KEY)
+    if (saved) {
+      clientId = saved
+      return clientId
+    }
+  } catch {
+  }
+  clientId = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : `c-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+  try { localStorage.setItem(CLIENT_ID_KEY, clientId) } catch {
+  }
+  return clientId
+}
+
+function loadLocalSlots(): RecentSlot[] {
+  try {
+    const raw = localStorage.getItem(RECENT_SLOTS_KEY + props.bookId)
+    if (!raw) return []
+    const parsed = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return []
+    return parsed
+      .filter((s) => s && typeof s.slot === 'number' && typeof s.coord === 'string' && s.coord)
+      .map((s) => ({
+        slot: s.slot,
+        coord: s.coord,
+        label: typeof s.label === 'string' && s.label ? s.label : s.coord,
+        updatedAtMs: Number(s.updatedAtMs) || 0,
+      }))
+      .slice(0, 3)
+  } catch {
+    return []
+  }
+}
+
+function persistLocalSlots(): void {
+  try {
+    localStorage.setItem(RECENT_SLOTS_KEY + props.bookId, JSON.stringify(recentSlots.value.slice(0, 3)))
+  } catch {
+  }
+}
+
+function upsertRecentSlot(entry: RecentSlot): void {
+  recentSlots.value = [
+    entry,
+    ...recentSlots.value.filter((s) => s.slot !== entry.slot),
+  ].slice(0, 3)
+  persistLocalSlots()
+}
+
+function ensureLocalSlots(serverSlots?: ProgressSlot[]): void {
+  if (recentSlotsLoaded) return
+  recentSlotsLoaded = true
+  const local = loadLocalSlots()
+  if (local.length) {
+    recentSlots.value = local
+    return
+  }
+  recentSlots.value = (serverSlots || []).map((s) => ({
+    slot: s.slot,
+    coord: s.content_coord,
+    label: s.summary ?? s.content_coord,
+    updatedAtMs: s.updated_at_ms || 0,
+  })).slice(0, 3)
+  if (recentSlots.value.length) persistLocalSlots()
+}
+
+function clearChannelReconnect(): void {
+  if (channelReconnectTimer) {
+    window.clearTimeout(channelReconnectTimer)
+    channelReconnectTimer = 0
+  }
+}
+
+function closeProgressChannel(): void {
+  clearChannelReconnect()
+  const ch = progressChannel
+  progressChannel = null
+  if (!ch) return
+  ch.onopen = null
+  ch.onmessage = null
+  ch.onclose = null
+  try { ch.close() } catch {
+  }
+}
+
+function scheduleChannelReconnect(): void {
+  if (destroyed || channelReconnectTimer || document.visibilityState !== 'visible') return
+  const delay = Math.min(30000, 1000 * Math.pow(2, Math.min(channelReconnectAttempts, 5)))
+  channelReconnectAttempts += 1
+  channelReconnectTimer = window.setTimeout(() => {
+    channelReconnectTimer = 0
+    connectProgressChannel()
+  }, delay)
+}
+
+function connectProgressChannel(): void {
+  if (destroyed || !tracker || document.visibilityState !== 'visible') return
+  if (progressChannel) return
+  const bf = (window as any).bf
+  if (!bf || typeof bf.channel !== 'function') return
+  let ch: any
+  try {
+    ch = bf.channel('ebooks')
+  } catch {
+    return
+  }
+  progressChannel = ch
+  ch.onopen = () => {
+    if (progressChannel !== ch || destroyed) return
+    channelReconnectAttempts = 0
+    if (Date.now() - lastSyncAt > 1500) void syncProgressFromServer()
+  }
+  ch.onmessage = (data: any) => {
+    if (progressChannel !== ch || destroyed) return
+    if (!data || data.type !== 'progress' || data.bookId !== props.bookId) return
+    tracker?.handleRemoteProgress(data.progress, data.server_time_ms)
+  }
+  ch.onclose = () => {
+    if (progressChannel !== ch) return
+    progressChannel = null
+    try { ch.close() } catch {
+    }
+    if (!destroyed && document.visibilityState === 'visible') scheduleChannelReconnect()
+  }
+}
+
+function syncProgressFromServer(): Promise<void> {
+  if (destroyed || !tracker || document.visibilityState !== 'visible') return Promise.resolve()
+  if (syncInFlight) return syncInFlight
+  lastSyncAt = Date.now()
+  const task = (async () => {
+    try {
+      const prog = await ebookStore.getProgress(props.bookId)
+      if (destroyed || document.visibilityState !== 'visible') return
+      if (prog.success) {
+        ensureLocalSlots(prog.slots)
+        tracker?.handleSyncSnapshot(prog)
+      }
+    } catch {
+    }
+  })()
+  syncInFlight = task.finally(() => {
+    syncInFlight = null
+  })
+  return syncInFlight
+}
+
+function resumeReaderSync(): void {
+  if (destroyed || document.visibilityState !== 'visible') return
+  tracker?.resume()
+  connectProgressChannel()
+  void syncProgressFromServer()
+}
+
+function pauseReaderSync(): void {
+  closeProgressChannel()
+  tracker?.pause()
+}
+
+function onVisibilityChange(): void {
+  if (document.visibilityState === 'visible') resumeReaderSync()
+  else pauseReaderSync()
+}
+
+function onPageShow(): void {
+  if (document.visibilityState === 'visible') resumeReaderSync()
+}
+
+function onPageHide(): void {
+  pauseReaderSync()
+}
+
+function onOnline(): void {
+  if (document.visibilityState === 'visible') resumeReaderSync()
+}
+
+function onFocus(): void {
+  if (destroyed || document.visibilityState !== 'visible') return
+  if (Date.now() - lastSyncAt > 1500) resumeReaderSync()
+}
 
 onMounted(async () => {
   const eng = createEngine(props.format, {
@@ -178,6 +374,11 @@ onMounted(async () => {
     if (footerEl.value) chromeObserver.observe(footerEl.value)
   }
   window.addEventListener('resize', onResize)
+  window.addEventListener('pageshow', onPageShow)
+  window.addEventListener('pagehide', onPageHide)
+  window.addEventListener('online', onOnline)
+  window.addEventListener('focus', onFocus)
+  document.addEventListener('visibilitychange', onVisibilityChange)
   document.addEventListener('keydown', onKeydown)
   document.addEventListener('selectionchange', onSelChange)
 })
@@ -193,23 +394,40 @@ function onResize(): void {
 
 // 加载书签列表与进度槽：书签填充到引擎内存列表，进度恢复到最新槽位。
 async function initPersistence(eng: ReaderEngine): Promise<void> {
-  tracker = new ProgressTracker(
-    () => eng.getContentCoord(),
-    (slot, coord, label) => {
-      const text = label || eng.state.locationLabel || coord
-      recentSlots.value = [
-        { slot, coord, label: text },
-        ...recentSlots.value.filter((s) => s.slot !== slot),
-      ]
-      return ebookStore.saveProgress(props.bookId, slot, coord, label || eng.state.locationLabel || null)
+  if (!eng.state.ready || destroyed) return
+  tracker = new ProgressTracker({
+    clientId: getClientId(),
+    getContentCoord: () => eng.getContentCoord(),
+    applyRemote: (coord) => {
+      eng.goToContentCoord(coord)
     },
-  )
+    onRemoteApplied: (remote) => {
+      if (!remote.coord) return
+      upsertRecentSlot({
+        slot: remote.slot || 1,
+        coord: remote.coord,
+        label: remote.summary || remote.coord,
+        updatedAtMs: remote.updated_at_ms || 0,
+      })
+    },
+    save: (payload) => {
+      const text = payload.summary || eng.state.locationLabel || payload.coord
+      upsertRecentSlot({ slot: payload.slot, coord: payload.coord, label: text, updatedAtMs: payload.updatedAtMs })
+      return ebookStore.saveProgress(props.bookId, payload.slot, payload.coord, text, payload.updatedAtMs, payload.clientId)
+    },
+  })
+  let loadedOk = false
   try {
     const [prog, bms] = await Promise.all([
       ebookStore.getProgress(props.bookId),
       ebookStore.listBookmarks(props.bookId),
     ])
-    if (!eng.state.ready) return
+    lastSyncAt = Date.now()
+    if (!eng.state.ready || destroyed) {
+      tracker?.dispose()
+      tracker = null
+      return
+    }
     if (bms.success) {
       eng.state.bookmarks = bms.bookmarks.map((b) => ({
         id: b.id,
@@ -218,17 +436,17 @@ async function initPersistence(eng: ReaderEngine): Promise<void> {
       }))
     }
     if (prog.success) {
-      // 「最近位置」按后端顺序（updated_at DESC）展示，最新的一条就是恢复点
-      recentSlots.value = prog.slots.map((s) => ({
-        slot: s.slot,
-        coord: s.content_coord,
-        label: s.summary ?? s.content_coord,
-      }))
-      const coord = tracker.applyLoadedSlots(prog)
-      if (coord) eng.goToContentCoord(coord)
+      loadedOk = true
+      ensureLocalSlots(prog.slots)
+      const coord = tracker.applyInitialProgress(prog)
+      tracker.restore(coord)
     }
   } catch {
-    // 加载/恢复失败不阻塞阅读，后续位置变化仍会正常保存
+  }
+  if (!destroyed && document.visibilityState === 'visible') {
+    tracker?.resume()
+    connectProgressChannel()
+    if (!loadedOk) void syncProgressFromServer()
   }
 }
 
@@ -260,8 +478,12 @@ function onLayout(layout: PageLayout): void {
 }
 
 onUnmounted(() => {
+  destroyed = true
+  closeProgressChannel()
+  tracker?.flushNow()
   tracker?.dispose()
   tracker = null
+  syncInFlight = null
   closeViewer()
   engine.value?.destroy()
   cancelBodyTwoFingerTap()
@@ -281,6 +503,11 @@ onUnmounted(() => {
   chrome?.showTitle?.()
   chrome?.clearActions()
   window.removeEventListener('resize', onResize)
+  window.removeEventListener('pageshow', onPageShow)
+  window.removeEventListener('pagehide', onPageHide)
+  window.removeEventListener('online', onOnline)
+  window.removeEventListener('focus', onFocus)
+  document.removeEventListener('visibilitychange', onVisibilityChange)
   document.removeEventListener('keydown', onKeydown)
   document.removeEventListener('selectionchange', onSelChange)
 })
@@ -585,6 +812,7 @@ function notePosition(): { label: string; coord: string | null } {
 
 function locateNote(coord: string): boolean {
   const ok = engine.value?.goToContentCoord(coord) ?? false
+  if (ok) tracker?.onPositionChange(false)
   // 窄屏面板铺满整屏，跳了也看不见，成功就顺手放下（桌面端是侧栏，留着继续写）
   if (ok && isMobile.value) notesOpen.value = false
   return ok

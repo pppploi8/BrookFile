@@ -469,8 +469,8 @@ async function loadProgressLabels(ids: string[]) {
       const resp = await ebookStore.getProgress(id)
       if (!resp.success) return
       progressLoaded.add(id)
-      const latest = resp.slots[0]
-      if (latest?.summary) progressLabels.set(id, latest.summary)
+      const summary = resp.progress?.summary || resp.slots[0]?.summary
+      if (summary) progressLabels.set(id, summary)
     } catch {
       // progress is optional
     }

@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-pub const BF_MODULE: &str = r#"
+pub const BF_MODULE: &str = concat!(include_str!("expr_runtime.js"), r#"
 const host = globalThis.__bfInvoke;
 function call(op, payload) {
   const raw = host(op, JSON.stringify(payload === undefined ? {} : payload));
@@ -178,8 +178,9 @@ export function fileRef(key, path, options) {
 export function uploadRef(key, path, options) {
   return { __bfUpload: Object.assign({ key, path }, options || {}) };
 }
-export default { fs, sqlite, text, http, hash, notify, push, log, channel, background, config, dirs, user, process, ws, udp, apps, fileRef, uploadRef };
-"#;
+export const expr = createExprEvaluator(jsep);
+export default { fs, sqlite, text, http, hash, notify, push, log, channel, background, config, dirs, user, process, ws, udp, apps, fileRef, uploadRef, expr };
+"#);
 
 const JS_HELPERS: &str = r#"
 globalThis.__bfJson = function (value) {
@@ -1178,6 +1179,7 @@ impl ExecCtx {
         if title.is_empty() {
             return Err(HostError::new("E_PARAM", "title 必填"));
         }
+        let title = if self.dev { format!("【预览】{}", title) } else { title };
         let body = payload.get("body").and_then(|v| v.as_str()).unwrap_or("");
         let level = match payload.get("level").and_then(|v| v.as_str()) {
             Some("warn") => "warn",

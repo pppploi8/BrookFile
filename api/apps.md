@@ -353,7 +353,7 @@ dev 页面注入的 `BF_APP.api` 为 `/api/dev-apps`，因此 `bf.call`、`bf.fi
 ## 脚本模块
 
 ```js
-import { fs, sqlite, text, http, notify, push, log, channel, background, config, ws, udp, dirs, process, fileRef, uploadRef } from 'bf';
+import { fs, sqlite, text, http, notify, push, log, channel, background, config, ws, udp, dirs, process, fileRef, uploadRef, expr } from 'bf';
 ```
 
 - `fs(key)`：返回绑定目录句柄，方法 `list(path)`、`stat`、`read(path, encoding)`、`createReadStream(path, { encoding, highWaterMark, start, end })`、`write`、`mkdir`、`remove`、`delete`、`purge`、`rename`；也支持 `fs.list(key, path)`、`fs.createReadStream(key, path, options)` 静态写法。`createReadStream` 以有界块流式读取文件（`highWaterMark` 限制在 1KB–1MB，默认 256KB），返回 `{ read(), close(), bytesRead, lastBytes }` 并支持 `for await`/`Symbol.asyncIterator`；`read()` 按 Node.js 风格返回下一个字符串块或 `null`，`encoding` 支持 WHATWG 编码名（如 `utf8`、`gb18030`、`big5`、`utf-16le`、`shift_jis`，非 UTF-8 编码同样按原始字节边界截断块），`encoding: 'base64'` 返回 Base64 原始字节块，文件内容不会整本读入 QuickJS；`bytesRead`/`lastBytes` 记录累计及最近一次读取消费的原始字节数。底层宿主操作为 `fs.readRange`（参数 `{ key, path, offset, length, encoding }`，返回 `{ data, consumed, eof, total }`）。`remove`/`delete` 没有永久删除参数：用户开启回收站时移入回收站，关闭时彻底删除，应用不需要也不能选择删除方式。`purge` 是应用数据缓存的永删除入口，只对 `data` 目录内的单个文件生效（`E_DENY` 拒绝其他 key 和目录），删除后不进回收站、不可恢复，文件已不存在时返回 `missing: true`。大文件不要用 `read` 返回给页面。
@@ -368,7 +368,7 @@ import { fs, sqlite, text, http, notify, push, log, channel, background, config,
 - `sqlite.open(key, path)`：在绑定目录打开 SQLite，返回 `Database`（`exec`、`query`、`transaction`、`close`）。
 - `text.encode/decode/detectEncoding/byteLengths/tokenize`：文本处理。`decode(value, encoding?)` 解码 Base64 字节（默认 `utf8`）；`detectEncoding(value)` 根据 Base64 字节内容自动检测编码并返回编码名（如 `utf-8`、`gb18030`、`big5`、`utf-16le`、`shift_jis`）；`byteLengths(values, encoding?)` 批量计算字符串在指定编码下的原始字节长度，返回长度数组；`tokenize` 分词。
 - `http.request(options)`：受限 HTTP 请求。`url` 只支持 `http/https`；`method` 默认 `GET`；`headers` 为对象；`body` 为字符串或 JSON；`retries` 为网络错误重试次数（0–20，默认 0），`retryDelayMs` 为每次重试间隔（默认 150ms，最大 5000ms）；返回 `{ status, headers, body }`。
-- `notify.send({ title, body, level })`：发通知给当前用户，需 `permissions.notify`。
+- `notify.send({ title, body, level })`：发通知给当前用户，需 `permissions.notify`；dev 预览状态下发出的通知标题会自动加上 `【预览】`。
 - `udp.send({ host, port, data, encoding?, broadcast? })`：发送 UDP 数据包，需 `permissions.udp`。`encoding` 支持 `utf8` / `hex` / `base64`，默认 `utf8`；`broadcast: true` 开启广播，可发往 `255.255.255.255`；单次上限 4096 字节；返回 `{ bytes, host, port }`。WOL 魔术包为 6 字节 `ff` 加目标 MAC 重复 16 次，发往广播地址的 9 或 7 端口。
 - `push.send(data)`：向当前用户页面推送。
 - `log.debug/warn/error`：写应用日志。日志只有 `debug` / `warn` / `error` 三个级别；`debug` 仅在调试环境（dev 会话或 dev 预览）落库，发布后的正式运行直接忽略；`warn`/`error` 始终记录。已上架应用在正式运行中产生 `warn`/`error` 时，会向对应用户发送一条站内通知；同一应用同一用户 1 小时内只通知一次，dev 调试日志不触发通知。成功操作不需要额外写日志。
@@ -382,6 +382,32 @@ import { fs, sqlite, text, http, notify, push, log, channel, background, config,
 - `ws.start(id)`、`ws.send(id, text)`、`ws.close(id)`：启动连接、发送文本、主动关闭。断线后按 `reconnectDelayMs` 自动重连，后台停止时宿主自动关闭连接。
 - `config.get(key)`：读取宿主系统配置，当前只允许 `fulltext_search_enabled`，返回 `{ key, value: boolean }`；未配置时按开启处理。
 - `hash.file(key, path, 'sha256')`：Rust 流式计算绑定目录内文件的 SHA-256，返回 `{ hash, size, algorithm }`；大文件不进入 JS 堆。
+
+### 表达式计算 `expr`
+
+```js
+import { expr } from 'bf';
+const passed = expr.eval("score >= 60 && level != '低'", { score: 85, level: '高' });
+```
+
+`expr.eval(expression, params?)` 仅在小程序服务端脚本（入口方法、后台任务、定时任务等）可用，无需声明额外权限；浏览器页面侧不提供该入口。
+
+- `expression` 必须是非空字符串，去除首尾空白后不能为空，长度不超过 2000 个字符。
+- `params` 可省略或传 `undefined`，视为空对象；传了则必须是普通对象。字段名作为表达式变量名，需以字母或下划线开头，只能包含字母、数字、下划线；多余且类型合法的字段不参与计算。
+- 参数值只支持数字（有限数）、字符串、布尔值、`null`、有效日期对象（`Date`）；对象、数组、函数、`undefined`、NaN、Infinity、无效日期等都会直接报错。调用不修改传入的参数对象。
+- 同步返回结果，类型为数字、字符串、布尔值、`null` 或日期对象。
+- 支持的字面量：数字、单引号或双引号字符串（支持 `\\`、`\'`、`\"`、`\n`、`\r`、`\t`、`\b`、`\f`、`\v` 转义）、`true`、`false`、`null`。
+- 支持的运算：`+ - * / %` 与一元负号；`== != < <= > >=`；`&& || !`；三元条件 `条件 ? 值1 : 值2`；圆括号；函数调用。不支持对象字段、数组取值、集合运算、循环、语句、脚本执行和自定义函数；未列出的 JavaScript 语法和运算符（如 `===`、`!==`、`**`、`??`、位运算、`this`）也不支持并报 `E_EXPR`。
+- 所有内置函数都必须按签名传入准确数量的参数，参数个数不符报 `E_EXPR`。
+- `+` 只在两个数字之间做加法、两个字符串之间做拼接，数字和字符串混用报类型错误。
+- `&&`、`||`、`!` 只接受布尔值并支持短路；三元条件的条件部分必须是布尔值，只计算命中的分支。
+- 比较规则：数字与数字按数值比较；字符串与字符串按字符编码顺序比较；日期与日期按绝对时间点比较。空值可与任意类型做 `==` / `!=` 比较，只有空值之间相等；其他不同非空类型做 `==` / `!=` 返回 `false` / `true`，做大小比较报类型错误。除以零、对零取余、非有限数结果（溢出、负数开方等）都报错。
+- 数学内置函数（参数都必须为数字）：`abs(x)`、`min(a, b)`、`max(a, b)`、`floor(x)`、`ceil(x)`、`round(x)`、`pow(x, y)`、`sqrt(x)`。`round` 四舍五入，恰好 `.5` 时远离零取整（`round(1.5)` 为 2，`round(-1.5)` 为 -2）；`sqrt` 负数报错。
+- 字符串内置函数（参数都必须为字符串）：`len(text)` 返回字符数（汉字、表情各算 1 个字符）；`contains(text, part)`、`startsWith(text, prefix)`、`endsWith(text, suffix)` 返回布尔值；`lower(text)`、`upper(text)`、`trim(text)` 返回字符串。
+- 日期内置函数：`dateAdd(value, amount, unit)`。`value` 必须是有效日期对象，`amount` 必须是整数（正数往后加、负数往前减），`unit` 只支持 `"hour"` 或 `"day"`（一天按 24 小时计），返回新的日期对象；数量不是整数、单位非法、日期无效或结果超出有效日期范围时报错。
+- 日期通过 JavaScript `Date` 对象传入和返回；只支持先后比较、相等比较和 `dateAdd` 按小时 / 天加减，不提供当前时间、格式化、拆分年月日、按月 / 年加减和时区换算；普通字符串不会被自动解析为日期；无效日期对象报错。
+- 函数名区分大小写，除上述函数外不能调用任何函数，也不能访问文件、网络、宿主能力或其他应用。表达式是纯计算，不产生外部副作用。
+- 所有失败都同步抛出 `Error`，错误对象的 `code` 为 `E_EXPR`，`message` 为明确的中文原因（可区分表达式为空 / 过长、参数对象不合法、参数值类型不支持、语法错误、变量未传、类型不匹配、除以零 / 取余为零、结果非有限数、日期无效或日期单位 / 数量非法、未知函数等）；可用 `try/catch` 捕获并读取 `code` 与 `message`。
 
 ## 生命周期与后台
 

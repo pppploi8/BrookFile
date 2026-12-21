@@ -1294,7 +1294,7 @@ export class TxtEngine implements ReaderEngine {
     } else {
       a.stable++
     }
-    this.computeCurrentFromScroll()
+    this.computeCurrentFromScroll(false)
     if (a.stable >= 30 || Date.now() > a.deadline) {
       this.anchorState = null
       return
@@ -1462,7 +1462,7 @@ export class TxtEngine implements ReaderEngine {
     })
   }
 
-  private computeCurrentFromScroll(): void {
+  private computeCurrentFromScroll(notify = true): void {
     if (!this.scrollEl) return
     const mid = this.scrollEl.scrollTop + this.scrollEl.clientHeight / 2
     let cur = 0
@@ -1486,7 +1486,7 @@ export class TxtEngine implements ReaderEngine {
       this.setCurrent(cur, frac)
     }
     if (changed) this.updateNav()
-    this.notifyPosition(false)
+    if (notify) this.notifyPosition(false)
   }
 
   // 由当前 spread + 章内滚动比例计算当前章节与字符偏移，并更新进度/标签；

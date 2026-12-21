@@ -1,4 +1,4 @@
-import { fs, sqlite, text, log, fileRef, uploadRef, hash, background, push } from 'bf';
+import { fs, sqlite, text, log, fileRef, uploadRef, hash, background, push, channel } from 'bf';
 
 const META_KEY = 'library';
 const BOOKS_KEY = 'books';
@@ -54,6 +54,23 @@ function nowSql() {
   return new Date().toISOString().replace('T', ' ').slice(0, 19);
 }
 
+function timeMs(value) {
+  if (!value) return 0;
+  const raw = String(value).trim();
+  if (!raw) return 0;
+  const iso = raw.includes('T') ? raw : raw.replace(' ', 'T') + (/[zZ]|[+-]\d\d:?\d\d$/.test(raw) ? '' : 'Z');
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+function progressNewer(aMs, aClient, bMs, bClient) {
+  if (aMs !== bMs) return aMs > bMs;
+  const ac = String(aClient || '');
+  const bc = String(bClient || '');
+  if (ac !== bc) return ac > bc;
+  return false;
+}
+
 function asNumber(value, fallback) {
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : fallback;
@@ -70,9 +87,16 @@ async function openDb() {
   try { await db.exec("ALTER TABLE books ADD COLUMN txt_cache_filename TEXT"); } catch (e) {}
   try { await db.exec("ALTER TABLE books ADD COLUMN txt_index_version INTEGER DEFAULT 0"); } catch (e) {}
   await db.exec("CREATE TABLE IF NOT EXISTS reading_progress (book_id TEXT PRIMARY KEY, position REAL, page INTEGER, cfi TEXT, updated_at TEXT)");
+  try { await db.exec("ALTER TABLE reading_progress ADD COLUMN summary TEXT"); } catch (e) {}
+  try { await db.exec("ALTER TABLE reading_progress ADD COLUMN updated_at_ms INTEGER"); } catch (e) {}
+  try { await db.exec("ALTER TABLE reading_progress ADD COLUMN client_id TEXT"); } catch (e) {}
+  try { await db.exec("ALTER TABLE reading_progress ADD COLUMN version INTEGER DEFAULT 0"); } catch (e) {}
+  try { await db.exec("ALTER TABLE reading_progress ADD COLUMN slot INTEGER DEFAULT 1"); } catch (e) {}
   await db.exec("CREATE TABLE IF NOT EXISTS category (id TEXT PRIMARY KEY, name TEXT NOT NULL, sort_order INTEGER DEFAULT 0)");
   await db.exec("CREATE TABLE IF NOT EXISTS chapter_index (book_id TEXT NOT NULL, chapter_no INTEGER NOT NULL, title TEXT, location TEXT NOT NULL, hard_split INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(book_id, chapter_no))");
   await db.exec("CREATE TABLE IF NOT EXISTS bookmark (id TEXT PRIMARY KEY, book_id TEXT NOT NULL, bookmark_type TEXT NOT NULL, content_coord TEXT NOT NULL, summary TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)");
+  try { await db.exec("ALTER TABLE bookmark ADD COLUMN updated_at_ms INTEGER"); } catch (e) {}
+  try { await db.exec("ALTER TABLE bookmark ADD COLUMN client_id TEXT"); } catch (e) {}
   try { await db.exec("PRAGMA user_version = 2"); } catch (e) {}
   return db;
 }
@@ -594,33 +618,128 @@ export async function setCover(payload) {
   return { ok: true };
 }
 
+async function progressSlots(db, bookId) {
+  const rows = (await db.query('SELECT bookmark_type, content_coord, summary, updated_at, updated_at_ms, client_id FROM bookmark WHERE book_id = ? AND bookmark_type LIKE \'progress_%\'', [bookId])).rows || [];
+  const slots = rows.map(function (row) {
+    const updatedMs = row.updated_at_ms != null ? asNumber(row.updated_at_ms, 0) : timeMs(row.updated_at);
+    return {
+      slot: asNumber(String(row.bookmark_type).replace('progress_', ''), 1),
+      content_coord: row.content_coord,
+      summary: row.summary,
+      updated_at: row.updated_at,
+      updated_at_ms: updatedMs,
+      client_id: row.client_id || ''
+    };
+  });
+  slots.sort(function (a, b) {
+    if (a.updated_at_ms !== b.updated_at_ms) return b.updated_at_ms - a.updated_at_ms;
+    if (a.client_id !== b.client_id) return a.client_id < b.client_id ? 1 : -1;
+    return 0;
+  });
+  return slots;
+}
+
+async function canonicalProgress(db, bookId, slots) {
+  const rows = (await db.query('SELECT book_id, page, cfi, summary, updated_at, updated_at_ms, client_id, version, slot FROM reading_progress WHERE book_id = ?', [bookId])).rows || [];
+  const row = rows[0];
+  if (row && row.cfi) {
+    const updatedMs = row.updated_at_ms != null ? asNumber(row.updated_at_ms, 0) : timeMs(row.updated_at);
+    return {
+      coord: row.cfi,
+      summary: row.summary || null,
+      page: asNumber(row.page, 0),
+      updated_at: row.updated_at || '',
+      updated_at_ms: updatedMs,
+      client_id: row.client_id || '',
+      version: asNumber(row.version, 0),
+      slot: Math.max(1, asNumber(row.slot, 1))
+    };
+  }
+  const latest = slots && slots[0];
+  if (!latest || !latest.content_coord) return null;
+  return {
+    coord: latest.content_coord,
+    summary: latest.summary || null,
+    page: 0,
+    updated_at: latest.updated_at || '',
+    updated_at_ms: latest.updated_at_ms || 0,
+    client_id: latest.client_id || '',
+    version: 0,
+    slot: Math.max(1, asNumber(latest.slot, 1))
+  };
+}
+
 export async function saveProgress(payload) {
   const db = await openDb();
   const bookId = String(payload.bookId || '');
-  const slot = Math.max(1, asNumber(payload.slot, 1));
+  const slot = Math.max(1, Math.trunc(asNumber(payload.slot, 1)));
   const coord = String(payload.coord || '');
   if (!bookId || !coord) bad('进度信息不完整');
+  const incomingMs = Math.trunc(asNumber(payload.updatedAtMs, 0)) || Date.now();
+  const clientId = String(payload.clientId || '');
+  const beforeSlots = await progressSlots(db, bookId);
+  const current = await canonicalProgress(db, bookId, beforeSlots);
+  if (current && current.coord && !progressNewer(incomingMs, clientId, current.updated_at_ms, current.client_id)) {
+    return {
+      ok: true,
+      applied: false,
+      stale: true,
+      progress: current,
+      slots: beforeSlots,
+      slots_total: 3,
+      server_time_ms: Date.now()
+    };
+  }
   const type = 'progress_' + slot;
+  const now = nowSql();
+  const summary = payload.summary || null;
   const existing = (await db.query('SELECT id FROM bookmark WHERE book_id = ? AND bookmark_type = ?', [bookId, type])).rows || [];
   if (existing.length) {
-    await db.exec('UPDATE bookmark SET content_coord = ?, summary = ?, updated_at = ? WHERE id = ?', [coord, payload.summary || null, nowSql(), existing[0].id]);
+    await db.exec('UPDATE bookmark SET content_coord = ?, summary = ?, updated_at = ?, updated_at_ms = ?, client_id = ? WHERE id = ?', [coord, summary, now, incomingMs, clientId, existing[0].id]);
   } else {
-    await db.exec('INSERT INTO bookmark (id, book_id, bookmark_type, content_coord, summary, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)', ['bm-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8), bookId, type, coord, payload.summary || null, nowSql(), nowSql()]);
+    await db.exec('INSERT INTO bookmark (id, book_id, bookmark_type, content_coord, summary, created_at, updated_at, updated_at_ms, client_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)', ['bm-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8), bookId, type, coord, summary, now, now, incomingMs, clientId]);
   }
-  await db.exec('INSERT INTO reading_progress (book_id, position, page, cfi, updated_at) VALUES (?, 0, ?, ?, ?) ON CONFLICT(book_id) DO UPDATE SET page = excluded.page, cfi = excluded.cfi, updated_at = excluded.updated_at', [bookId, asNumber(payload.page, 0), coord, nowSql()]);
-  return { ok: true };
+  await db.exec(
+    'INSERT INTO reading_progress (book_id, position, page, cfi, summary, updated_at, updated_at_ms, client_id, version, slot) VALUES (?, 0, ?, ?, ?, ?, ?, ?, 1, ?) ' +
+    'ON CONFLICT(book_id) DO UPDATE SET page = excluded.page, cfi = excluded.cfi, summary = excluded.summary, updated_at = excluded.updated_at, updated_at_ms = excluded.updated_at_ms, client_id = excluded.client_id, version = COALESCE(reading_progress.version, 0) + 1, slot = excluded.slot',
+    [bookId, asNumber(payload.page, 0), coord, summary, now, incomingMs, clientId, slot]
+  );
+  const slots = await progressSlots(db, bookId);
+  const progress = await canonicalProgress(db, bookId, slots);
+  const serverTime = Date.now();
+  const result = {
+    ok: true,
+    applied: true,
+    stale: false,
+    progress: progress,
+    slots: slots,
+    slots_total: 3,
+    server_time_ms: serverTime
+  };
+  try {
+    channel.broadcast('ebooks', {
+      type: 'progress',
+      bookId: bookId,
+      progress: progress,
+      slots: slots,
+      slots_total: 3,
+      server_time_ms: serverTime
+    });
+  } catch (e) {}
+  return result;
 }
 
 export async function getProgress(payload) {
   const db = await openDb();
   const bookId = String(payload.bookId || '');
   if (!bookId) bad('缺少书籍标识');
-  const rows = (await db.query("SELECT bookmark_type, content_coord, summary, updated_at FROM bookmark WHERE book_id = ? AND bookmark_type LIKE 'progress_%' ORDER BY updated_at DESC", [bookId])).rows || [];
+  const slots = await progressSlots(db, bookId);
+  const progress = await canonicalProgress(db, bookId, slots);
   return {
-    slots: rows.map(function (row) {
-      return { slot: asNumber(String(row.bookmark_type).replace('progress_', ''), 1), content_coord: row.content_coord, summary: row.summary, updated_at: row.updated_at };
-    }),
-    slots_total: 3
+    progress: progress,
+    slots: slots,
+    slots_total: 3,
+    server_time_ms: Date.now()
   };
 }
 

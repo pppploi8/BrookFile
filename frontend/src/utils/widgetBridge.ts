@@ -46,6 +46,10 @@ let reconnectAttempts = 0
 let hasConnected = false
 let seq = 0
 
+function isPageVisible(): boolean {
+  return typeof document === 'undefined' || document.visibilityState === 'visible'
+}
+
 function liveSocket(): WebSocket | null {
   return socket && socket.readyState === WebSocket.OPEN ? socket : null
 }
@@ -95,7 +99,7 @@ function failPending(code: string): void {
 }
 
 function scheduleReconnect(): void {
-  if (reconnectTimer !== null || sources.size === 0) return
+  if (reconnectTimer !== null || sources.size === 0 || !isPageVisible()) return
   const delay = Math.min(30000, 1000 * Math.pow(2, reconnectAttempts))
   reconnectAttempts += 1
   reconnectTimer = window.setTimeout(() => {
@@ -168,7 +172,7 @@ function handleServerFrame(data: ServerFrame): void {
 }
 
 function ensureSocket(): void {
-  if (typeof WebSocket === 'undefined') return
+  if (typeof WebSocket === 'undefined' || !isPageVisible()) return
   if (socket && (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING)) return
   const proto = window.location.protocol === 'https:' ? 'wss' : 'ws'
   let ws: WebSocket
@@ -269,6 +273,15 @@ function onWindowMessage(event: MessageEvent): void {
     if (typeof data.id !== 'string' && typeof data.id !== 'number') return
     if (typeof data.appId !== 'string' || typeof data.method !== 'string') return
     sources.add(source)
+    if (!isPageVisible()) {
+      postToChild(source, {
+        type: 'bf:bridge-result',
+        id: data.id,
+        success: false,
+        fail_code: 'APP_BRIDGE_DISCONNECTED',
+      })
+      return
+    }
     const id = ++seq
     const timer = window.setTimeout(() => {
       const entry = pending.get(id)
@@ -345,6 +358,48 @@ function onWindowMessage(event: MessageEvent): void {
 
 if (typeof window !== 'undefined') {
   window.addEventListener('message', onWindowMessage)
+}
+
+function suspendWidgetBridge(): void {
+  if (reconnectTimer !== null) {
+    window.clearTimeout(reconnectTimer)
+    reconnectTimer = null
+  }
+  reconnectAttempts = 0
+  const ws = socket
+  socket = null
+  if (ws) {
+    try {
+      ws.close()
+    } catch {
+    }
+  }
+  failPending('APP_BRIDGE_DISCONNECTED')
+  for (const binding of channelBindings.values()) {
+    binding.ready = false
+    if (binding.sources.size) postChannelState(binding, 'bf:bridge-channel-closed')
+  }
+}
+
+function resumeWidgetBridge(): void {
+  if (!isPageVisible() || sources.size === 0) return
+  ensureSocket()
+}
+
+if (typeof document !== 'undefined') {
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') resumeWidgetBridge()
+    else suspendWidgetBridge()
+  })
+  window.addEventListener('pageshow', () => {
+    if (isPageVisible()) resumeWidgetBridge()
+  })
+  window.addEventListener('pagehide', suspendWidgetBridge)
+  window.addEventListener('online', () => {
+    if (!isPageVisible()) return
+    reconnectAttempts = 0
+    ensureSocket()
+  })
 }
 
 export function registerWidgetSource(source: Window | null | undefined): void {

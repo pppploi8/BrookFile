@@ -103,11 +103,36 @@ export interface ProgressSlot {
   content_coord: string
   summary: string | null
   updated_at: string
+  updated_at_ms?: number
+  client_id?: string
+}
+
+export interface ProgressRecord {
+  coord: string
+  summary: string | null
+  page?: number
+  updated_at: string
+  updated_at_ms: number
+  client_id: string
+  version: number
+  slot?: number
 }
 
 export interface ProgressGetResponse extends ApiResponse {
   slots: ProgressSlot[]
   slots_total: number
+  progress?: ProgressRecord | null
+  server_time_ms?: number
+}
+
+export interface ProgressSaveResponse extends ApiResponse {
+  ok?: boolean
+  applied?: boolean
+  stale?: boolean
+  progress?: ProgressRecord | null
+  slots?: ProgressSlot[]
+  slots_total?: number
+  server_time_ms?: number
 }
 
 export interface BookmarkItem {
@@ -280,8 +305,15 @@ export async function ebookShelfCover(bookId: string, imageDataUrl: string): Pro
   }
 }
 
-export async function ebookProgressSave(bookId: string, slot: number, contentCoord: string, summary: string | null): Promise<any> {
-  return invoke('saveProgress', { bookId, slot, coord: contentCoord, summary })
+export async function ebookProgressSave(
+  bookId: string,
+  slot: number,
+  contentCoord: string,
+  summary: string | null,
+  updatedAtMs: number,
+  clientId: string,
+): Promise<ProgressSaveResponse> {
+  return withSuccess(await invoke('saveProgress', { bookId, slot, coord: contentCoord, summary, updatedAtMs, clientId }))
 }
 
 export async function ebookProgressGet(bookId: string): Promise<ProgressGetResponse> {

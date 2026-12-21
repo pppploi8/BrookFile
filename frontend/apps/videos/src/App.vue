@@ -415,7 +415,6 @@ function queueThumbs(items: VideoEntry[]): void {
 
 const genQueue: Array<{ path: string; size: number }> = []
 const genTried = new Set<string>()
-const genRetry = new Map<string, number>()
 let genRunning = false
 
 function queueGenerate(items: VideoEntry[]): void {
@@ -440,25 +439,7 @@ async function pumpGenerate(): Promise<void> {
     if (!task) continue
     genTried.add(task.path)
     try {
-      const outcome = await generateThumb(task.path, task.size)
-      if (outcome === 'defer') {
-        const tries = (genRetry.get(task.path) || 0) + 1
-        genRetry.set(task.path, tries)
-        if (tries <= NATIVE_RETRY_MAX) {
-          genQueue.push(task)
-          await new Promise((resolve) => setTimeout(resolve, NATIVE_RETRY_DELAY))
-        } else {
-          const native = slowNative.get(task.path)
-          void failThumbnail(task.path, 'native-slow', {
-            size: task.size,
-            code: native ? native.code : 0,
-            elapsed: native ? native.elapsed : 0,
-            tries,
-          }).catch(() => {})
-          slowNative.delete(task.path)
-          clearPending(task.path)
-        }
-      }
+      await generateThumb(task.path, task.size)
     } catch (error) {
       clearPending(task.path)
     }
@@ -498,8 +479,7 @@ async function ensureCore(target = ffmpegRuntime): Promise<void> {
 const THUMB_TIMEOUT = 60000
 const NATIVE_META_TIMEOUT = 45000
 const NATIVE_SEEK_TIMEOUT = 45000
-const NATIVE_RETRY_MAX = 2
-const NATIVE_RETRY_DELAY = 3000
+const NATIVE_THUMB_TIMEOUT = 60000
 
 type WaitOutcome = 'ok' | 'timeout' | number
 
@@ -541,16 +521,16 @@ function nextFrame(video: HTMLVideoElement, timeout: number): Promise<void> {
 
 interface NativeThumb {
   blob: Blob | null
-  reason: 'ok' | 'unsupported' | 'slow'
   code: number
   elapsed: number
 }
 
 async function nativeThumb(url: string): Promise<NativeThumb> {
   const began = Date.now()
-  const fail = (reason: 'unsupported' | 'slow', code: number): NativeThumb => ({
+  const deadline = began + NATIVE_THUMB_TIMEOUT
+  const remaining = (): number => Math.max(0, deadline - Date.now())
+  const fail = (code: number): NativeThumb => ({
     blob: null,
-    reason,
     code,
     elapsed: Date.now() - began,
   })
@@ -561,41 +541,52 @@ async function nativeThumb(url: string): Promise<NativeThumb> {
   video.src = url
   try {
     if (video.readyState < 1) {
-      const meta = await waitMedia(video, 'loadedmetadata', NATIVE_META_TIMEOUT)
-      if (meta === 'timeout') return fail('slow', 0)
-      if (meta !== 'ok') return fail(meta === 2 ? 'slow' : 'unsupported', meta)
+      const meta = await waitMedia(video, 'loadedmetadata', Math.min(NATIVE_META_TIMEOUT, remaining()))
+      if (meta !== 'ok') return fail(typeof meta === 'number' ? meta : 0)
     }
     const duration = Number.isFinite(video.duration) ? video.duration : 0
     const targets = duration > 12 ? [Math.min(10, duration * 0.1), 0.5] : [Math.max(0.1, duration * 0.25), 0.5]
     let lastCode = 0
     for (const at of targets) {
+      if (remaining() <= 0) return fail(lastCode)
       video.currentTime = at
       let seek: WaitOutcome = 'ok'
-      if (video.seeking) seek = await waitMedia(video, 'seeked', NATIVE_SEEK_TIMEOUT)
-      else if (video.readyState < 2) seek = await waitMedia(video, 'loadeddata', NATIVE_SEEK_TIMEOUT)
+      const wait = Math.min(NATIVE_SEEK_TIMEOUT, remaining())
+      if (video.seeking) seek = await waitMedia(video, 'seeked', wait)
+      else if (video.readyState < 2) seek = await waitMedia(video, 'loadeddata', wait)
       if (seek === 'timeout') {
         lastCode = 0
         continue
       }
-      if (seek !== 'ok') return fail(seek === 2 ? 'slow' : 'unsupported', seek)
-      await nextFrame(video, 1500)
+      if (seek !== 'ok') return fail(seek as number)
+      await nextFrame(video, Math.min(1500, remaining()))
+      if (remaining() <= 0) return fail(lastCode)
       if (!video.videoWidth || !video.videoHeight) continue
       const width = 480
       const canvas = document.createElement('canvas')
       canvas.width = width
       canvas.height = Math.max(1, Math.round((video.videoHeight / video.videoWidth) * width))
       const context2d = canvas.getContext('2d')
-      if (!context2d) return fail('unsupported', 0)
+      if (!context2d) return fail(0)
       context2d.drawImage(video, 0, 0, canvas.width, canvas.height)
       const blob = await new Promise<Blob | null>((resolve) => {
-        canvas.toBlob((value) => resolve(value), 'image/jpeg', 0.82)
+        let settled = false
+        let timer: ReturnType<typeof setTimeout> | null = null
+        const finish = (value: Blob | null): void => {
+          if (settled) return
+          settled = true
+          if (timer) clearTimeout(timer)
+          resolve(value)
+        }
+        timer = setTimeout(() => finish(null), Math.min(3000, remaining()))
+        canvas.toBlob((value) => finish(value), 'image/jpeg', 0.82)
       })
-      if (!blob) return fail('unsupported', 0)
-      return { blob, reason: 'ok', code: 0, elapsed: Date.now() - began }
+      if (!blob) return fail(0)
+      return { blob, code: 0, elapsed: Date.now() - began }
     }
-    return fail('slow', lastCode)
+    return fail(lastCode)
   } catch {
-    return fail('unsupported', 0)
+    return fail(0)
   } finally {
     video.removeAttribute('src')
     video.load()
@@ -618,9 +609,7 @@ async function frameWithTimeout(url: string, size: number, at: number): Promise<
   return result
 }
 
-type ThumbOutcome = 'ok' | 'defer' | 'failed'
-
-const slowNative = new Map<string, NativeThumb>()
+type ThumbOutcome = 'ok' | 'failed'
 
 function clearPending(path: string): void {
   if (!(path in pendingThumbs.value)) return
@@ -633,45 +622,53 @@ async function generateThumb(path: string, size: number): Promise<ThumbOutcome> 
   const url = mediaUrl(path)
   if (!url) return 'failed'
   pendingThumbs.value = { ...pendingThumbs.value, [path]: true }
+  let ffmpegCode = 0
+  let ffmpegElapsed = 0
+  let ffmpegStats: Record<string, number> = {}
+  let ffmpegLogs: string[] = []
+  try {
+    await ensureCore(thumbRuntime)
+    const began = Date.now()
+    let result = await frameWithTimeout(url, size, 10)
+    if (!result.bytes && result.code !== -1) {
+      result = await frameWithTimeout(url, size, 0)
+    }
+    ffmpegElapsed = Date.now() - began
+    if (result.bytes) {
+      const blob = new Blob([result.bytes], { type: 'image/jpeg' })
+      await saveThumbnail(path, blob)
+      thumbs.value = { ...thumbs.value, [path]: URL.createObjectURL(blob) }
+      if (ffmpegElapsed > 5000) {
+        reportDiag('thumb-slow', { path, size, elapsed: ffmpegElapsed, stats: result.stats, native: false })
+      }
+      clearPending(path)
+      return 'ok'
+    }
+    if (result.code === -1) thumbRuntime.abort()
+    ffmpegCode = result.code
+    ffmpegStats = result.stats
+    ffmpegLogs = result.logs.slice(-6)
+  } catch (error) {
+    ffmpegLogs = [String((error as { message?: string })?.message || error)]
+  }
   const native = await nativeThumb(url)
   if (native.blob) {
     await saveThumbnail(path, native.blob)
     thumbs.value = { ...thumbs.value, [path]: URL.createObjectURL(native.blob) }
-    slowNative.delete(path)
     clearPending(path)
     return 'ok'
   }
-  if (native.reason === 'slow') {
-    slowNative.set(path, native)
-    return 'defer'
-  }
-  await ensureCore(thumbRuntime)
-  const began = Date.now()
-  let result = await frameWithTimeout(url, size, 10)
-  if (!result.bytes && result.code !== -1) {
-    result = await frameWithTimeout(url, size, 0)
-  }
-  const elapsed = Date.now() - began
   clearPending(path)
-  if (!result.bytes) {
-    if (result.code === -1) thumbRuntime.abort()
-    void failThumbnail(path, 'ffmpeg', {
-      size,
-      code: result.code,
-      elapsed,
-      stats: result.stats,
-      logs: result.logs.slice(-6),
-      nativeCode: native.code,
-    }).catch(() => {})
-    return 'failed'
-  }
-  const blob = new Blob([result.bytes], { type: 'image/jpeg' })
-  await saveThumbnail(path, blob)
-  thumbs.value = { ...thumbs.value, [path]: URL.createObjectURL(blob) }
-  if (elapsed > 5000) {
-    reportDiag('thumb-slow', { path, size, elapsed, stats: result.stats, native: false })
-  }
-  return 'ok'
+  void failThumbnail(path, 'ffmpeg', {
+    size,
+    code: ffmpegCode,
+    elapsed: ffmpegElapsed,
+    stats: ffmpegStats,
+    logs: ffmpegLogs,
+    nativeCode: native.code,
+    nativeElapsed: native.elapsed,
+  }).catch(() => {})
+  return 'failed'
 }
 
 async function openPath(path: string, pushHistory = true): Promise<void> {

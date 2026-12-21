@@ -97,8 +97,15 @@ export const useEbookStore = defineStore('ebook', () => {
     await loadShelf()
   }
 
-  async function saveProgress(bookId: string, slot: number, contentCoord: string, summary: string | null) {
-    await ebookProgressSave(bookId, slot, contentCoord, summary)
+  async function saveProgress(
+    bookId: string,
+    slot: number,
+    contentCoord: string,
+    summary: string | null,
+    updatedAtMs: number,
+    clientId: string,
+  ) {
+    return await ebookProgressSave(bookId, slot, contentCoord, summary, updatedAtMs, clientId)
   }
 
   async function getProgress(bookId: string) {

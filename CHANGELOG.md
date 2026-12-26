@@ -1,6 +1,23 @@
 # 更新日志
 
 <!-- 新版本写在最上方，格式：## 版本号 - 发布日期；每版必须同时提供 ### 中文 与 ### English 两组列表 -->
+## 0.2.9 - 2026-12-26
+### 中文
+- 消息推送新增 QQ 机器人渠道
+- 小程序脚本新增表达式求值能力
+- 电子书阅读器优化多端进度实时同步
+- WebDAV 新增仅局域网访问模式
+- 文件下载支持浏览器原生下载
+- 视频播放器交互优化
+
+### English
+- Added QQ Bot channel for message push
+- Added expression evaluation to mini-app scripts
+- Improved real-time multi-device reading progress sync in the e-book reader
+- Added LAN-only access mode for WebDAV
+- Added native browser download support for file downloads
+- Improved video player interactions
+
 ## 0.2.8 - 2026-12-18
 ### 中文
 - 新增 PWA 模式，支持将 BrookFile 添加到主屏幕并以独立应用窗口运行，同时提供离线应用外壳

@@ -14,7 +14,7 @@ pub const SKILL_PACKAGE_DOC: &str = include_str!("../../skill/SKILL.md");
 pub const SKILL_APP_DOC: &str = include_str!("../../../api/apps.md");
 pub const SKILL_SKIN_DOC: &str = include_str!("../../../api/skins.md");
 pub const SKILL_CLI: &str = include_str!("../../skill/cli.py");
-pub const SKILL_CLI_VERSION: &str = "1";
+pub const SKILL_CLI_VERSION: &str = "2";
 
 fn ok(data: Value) -> HttpResponse {
     HttpResponse::Ok().json(json!({ "success": true, "data": data }))
@@ -1635,7 +1635,7 @@ pub async fn app_status(req: HttpRequest, state: web::Data<AppState>, body: web:
         "dirs": record.manifest.dirs.iter().map(|d| json!({ "key": d.key, "name": d.name })).collect::<Vec<_>>(),
         "bound_dirs": state.ai.models.binding_model.list(&session.conn.user_id, &record.app_id).unwrap_or_default().iter().map(|b| json!({ "key": b.dir_key, "path": b.path })).collect::<Vec<_>>(),
         "page": if page.is_empty() { Value::Null } else { json!(page) },
-        "tunnels": record.manifest.tunnels.iter().map(|t| json!({ "name": t.name, "type": t.r#type, "online": state.apps.tunnels.is_online(&record.app_id, &t.name) })).collect::<Vec<_>>(),
+        "tunnels": record.manifest.tunnels.iter().map(|t| json!({ "name": t.name, "type": t.r#type, "online": state.apps.tunnels.is_online(&record.app_id, &t.name, false) })).collect::<Vec<_>>(),
     }))
 }
 

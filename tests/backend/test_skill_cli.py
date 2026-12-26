@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import socket
@@ -31,11 +32,46 @@ def free_port():
     return port
 
 
+LARGE_CHUNK = bytes(range(256)) * 256
+LARGE_SIZE = 20 * 1024 * 1024
+
+
 class HttpUpstream(BaseHTTPRequestHandler):
     def do_GET(self):
-        body = b'cli-http-tunnel'
+        if self.path.startswith('/echo'):
+            body = self.path.encode()
+            content_type = 'text/plain'
+        elif self.path == '/large':
+            body = LARGE_CHUNK * (LARGE_SIZE // len(LARGE_CHUNK))
+            content_type = 'application/octet-stream'
+        else:
+            body = b'cli-http-tunnel'
+            content_type = 'text/plain'
         self.send_response(200)
-        self.send_header('Content-Type', 'text/plain')
+        self.send_header('Content-Type', content_type)
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        if self.path != '/upload':
+            self.send_response(404)
+            self.send_header('Content-Length', '0')
+            self.end_headers()
+            return
+        remaining = int(self.headers.get('Content-Length') or 0)
+        digest = hashlib.sha256()
+        total = 0
+        while remaining > 0:
+            data = self.rfile.read(min(65536, remaining))
+            if not data:
+                break
+            digest.update(data)
+            total += len(data)
+            remaining -= len(data)
+        body = json.dumps({'length': total, 'sha256': digest.hexdigest()}).encode()
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
         self.send_header('Content-Length', str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -304,6 +340,15 @@ def test_skill_cli(session, root_path):
     wait_tunnel_online(session, token, tunnel_proc, 'http_node')
     resp = session.get(f'{BASE_URL}/api/apps/{APP_ID}/tunnel/http_node/hello')
     assert resp.text == 'cli-http-tunnel', resp.text
+    resp = session.get(f'{BASE_URL}/api/apps/{APP_ID}/tunnel/http_node/echo?a=1&b=2')
+    assert resp.text == '/echo?a=1&b=2', resp.text
+    expected_hash = hashlib.sha256(LARGE_CHUNK * (LARGE_SIZE // len(LARGE_CHUNK))).hexdigest()
+    resp = session.get(f'{BASE_URL}/api/apps/{APP_ID}/tunnel/http_node/large', timeout=60)
+    assert len(resp.content) == LARGE_SIZE, len(resp.content)
+    assert hashlib.sha256(resp.content).hexdigest() == expected_hash
+    upload_body = LARGE_CHUNK * (LARGE_SIZE // len(LARGE_CHUNK))
+    resp = session.post(f'{BASE_URL}/api/apps/{APP_ID}/tunnel/http_node/upload', data=upload_body, timeout=60)
+    assert resp.json() == {'length': LARGE_SIZE, 'sha256': expected_hash}, resp.text
     stop_process(tunnel_proc)
     http_server.shutdown()
 

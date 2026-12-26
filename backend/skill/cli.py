@@ -29,7 +29,7 @@ from pathlib import Path
 CONFIG_DIR = Path.cwd() / ".brookfile"
 CONFIG_FILE = CONFIG_DIR / "skill.json"
 CHUNK = 512 * 1024
-CLI_VERSION = "1"
+CLI_VERSION = "2"
 _cli_update_notified = False
 
 
@@ -732,7 +732,12 @@ async def run_tunnel(args):
 
 async def tunnel_session(args, ws_url, headers, header_kw, kind, upstream):
     import asyncio
+    import queue
+    import ssl
+    import threading
+    import urllib.parse
     import websockets
+    from http.client import HTTPConnection, HTTPSConnection
 
     async with websockets.connect(
         ws_url,
@@ -748,7 +753,142 @@ async def tunnel_session(args, ws_url, headers, header_kw, kind, upstream):
             raise RuntimeError("通道注册失败：%s" % first.get("fail_code", first))
         print("通道已就绪：app=%s name=%s type=%s upstream=%s%s" % (args.app, args.name, kind, upstream, " (dev)" if args.dev else ""), file=sys.stderr, flush=True)
 
+        stream_http = bool(first.get("stream_http"))
+        loop = asyncio.get_running_loop()
+        send_lock = asyncio.Lock()
+
+        async def send_frame(frame):
+            async with send_lock:
+                await ws.send(json.dumps(frame, ensure_ascii=False))
+
+        def send_frame_sync(frame):
+            future = asyncio.run_coroutine_threadsafe(send_frame(frame), loop)
+            return future.result()
+
         conns = {}
+        http_conns = {}
+
+        def upstream_base():
+            base = urllib.parse.urlsplit(upstream.rstrip("/"))
+            if not base.hostname:
+                raise ValueError("无效的上游地址：%s" % upstream)
+            return base
+
+        def upstream_target(base, path):
+            if not path.startswith("/"):
+                path = "/" + path
+            prefix = base.path.rstrip("/")
+            return prefix + path if prefix else path
+
+        def http_worker(conn_id, method, path, req_headers, has_body, state):
+            hc = None
+            headers_sent = False
+            try:
+                base = upstream_base()
+                scheme = (base.scheme or "http").lower()
+                port = base.port or (443 if scheme == "https" else 80)
+                target = upstream_target(base, path)
+                if scheme == "https":
+                    hc = HTTPSConnection(base.hostname, port, timeout=30, context=ssl.create_default_context())
+                else:
+                    hc = HTTPConnection(base.hostname, port, timeout=30)
+                state["hc"] = hc
+                if state["cancel"].is_set():
+                    raise ConnectionAbortedError("cancelled")
+                hc.putrequest(method, target, skip_accept_encoding=True)
+                skip_headers = {
+                    "host", "content-length", "transfer-encoding", "connection",
+                    "keep-alive", "proxy-connection", "proxy-authorization",
+                    "proxy-authenticate", "upgrade", "te", "trailer", "expect",
+                }
+                content_length = None
+                for key, value in (req_headers or {}).items():
+                    lower = str(key).lower()
+                    if lower == "content-length":
+                        content_length = str(value).strip()
+                        continue
+                    if lower in skip_headers:
+                        continue
+                    hc.putheader(str(key), str(value))
+                chunked = False
+                if has_body and not content_length:
+                    chunked = True
+                    hc.putheader("Transfer-Encoding", "chunked")
+                elif content_length is not None:
+                    hc.putheader("Content-Length", content_length)
+                hc.endheaders()
+                if has_body:
+                    while True:
+                        chunk = state["queue"].get()
+                        if chunk is None:
+                            break
+                        if state["cancel"].is_set():
+                            raise ConnectionAbortedError("cancelled")
+                        if chunked:
+                            hc.send(("%x\r\n" % len(chunk)).encode("ascii") + chunk + b"\r\n")
+                        else:
+                            hc.send(chunk)
+                    if state["cancel"].is_set():
+                        raise ConnectionAbortedError("cancelled")
+                    if chunked:
+                        hc.send(b"0\r\n\r\n")
+                if state["cancel"].is_set():
+                    raise ConnectionAbortedError("cancelled")
+                resp = hc.getresponse()
+                resp_headers = {str(k): str(v) for k, v in resp.getheaders()}
+                headers_sent = True
+                send_frame_sync({
+                    "t": "res",
+                    "conn": conn_id,
+                    "status": resp.status,
+                    "headers": resp_headers,
+                    "stream": True,
+                })
+                while not state["cancel"].is_set():
+                    try:
+                        data = resp.read1(65536)
+                    except AttributeError:
+                        data = resp.read(65536)
+                    if not data:
+                        break
+                    send_frame_sync({
+                        "t": "res_body",
+                        "conn": conn_id,
+                        "b": base64.b64encode(data).decode(),
+                    })
+                send_frame_sync({"t": "res_end", "conn": conn_id})
+            except Exception as exc:
+                try:
+                    if not headers_sent:
+                        body = str(exc).encode("utf-8")
+                        send_frame_sync({
+                            "t": "res",
+                            "conn": conn_id,
+                            "status": 502,
+                            "headers": {"Content-Type": "text/plain; charset=utf-8"},
+                            "stream": True,
+                        })
+                        if body:
+                            send_frame_sync({
+                                "t": "res_body",
+                                "conn": conn_id,
+                                "b": base64.b64encode(body).decode(),
+                            })
+                        send_frame_sync({"t": "res_end", "conn": conn_id})
+                    else:
+                        end = {"t": "res_end", "conn": conn_id}
+                        if not state["cancel"].is_set():
+                            end["e"] = str(exc)
+                        send_frame_sync(end)
+                except Exception:
+                    pass
+            finally:
+                try:
+                    if hc is not None:
+                        hc.close()
+                except Exception:
+                    pass
+                http_conns.pop(conn_id, None)
 
         async def local_ws(conn_id, url):
             try:
@@ -759,15 +899,15 @@ async def tunnel_session(args, ws_url, headers, header_kw, kind, upstream):
                     try:
                         async for message in remote:
                             if isinstance(message, bytes):
-                                await ws.send(json.dumps({"t": "data", "conn": conn_id, "b": base64.b64encode(message).decode(), "x": "binary"}))
+                                await send_frame({"t": "data", "conn": conn_id, "b": base64.b64encode(message).decode(), "x": "binary"})
                             else:
-                                await ws.send(json.dumps({"t": "data", "conn": conn_id, "s": message, "x": "text"}))
+                                await send_frame({"t": "data", "conn": conn_id, "s": message, "x": "text"})
                     except Exception:
                         pass
                     finally:
                         conns.pop(conn_id, None)
                         try:
-                            await ws.send(json.dumps({"t": "close", "conn": conn_id}))
+                            await send_frame({"t": "close", "conn": conn_id})
                         except Exception:
                             pass
 
@@ -782,7 +922,7 @@ async def tunnel_session(args, ws_url, headers, header_kw, kind, upstream):
                 reader, writer = await asyncio.open_connection(host, int(port))
             except Exception as exc:
                 print("上游 TCP 连接失败：%s" % exc, file=sys.stderr)
-                await ws.send(json.dumps({"t": "close", "conn": conn_id}))
+                await send_frame({"t": "close", "conn": conn_id})
                 return
             conns[conn_id] = {"reader": reader, "writer": writer}
 
@@ -792,13 +932,13 @@ async def tunnel_session(args, ws_url, headers, header_kw, kind, upstream):
                         data = await reader.read(65536)
                         if not data:
                             break
-                        await ws.send(json.dumps({"t": "data", "conn": conn_id, "b": base64.b64encode(data).decode(), "x": "binary"}))
+                        await send_frame({"t": "data", "conn": conn_id, "b": base64.b64encode(data).decode(), "x": "binary"})
                 except Exception:
                     pass
                 finally:
                     conns.pop(conn_id, None)
                     try:
-                        await ws.send(json.dumps({"t": "close", "conn": conn_id}))
+                        await send_frame({"t": "close", "conn": conn_id})
                     except Exception:
                         pass
 
@@ -838,19 +978,58 @@ async def tunnel_session(args, ws_url, headers, header_kw, kind, upstream):
                     await conn["remote"].close()
                 elif kind == "tcp":
                     conn["writer"].close()
-            elif action == "req" and kind == "http":
-                import asyncio
+            elif kind == "http" and action == "cancel":
+                state = http_conns.get(conn_id)
+                if state:
+                    state["cancel"].set()
+                    state["queue"].put(None)
+                    hc = state.get("hc")
+                    if hc is not None:
+                        try:
+                            hc.close()
+                        except Exception:
+                            pass
+            elif kind == "http" and action == "req" and stream_http:
                 path = frame.get("path") or "/"
                 method = frame.get("method") or "GET"
-                headers = frame.get("headers") or {}
-                headers.pop("Host", None)
-                headers.pop("host", None)
-                headers.pop("Content-Length", None)
-                headers.pop("content-length", None)
+                req_headers = dict(frame.get("headers") or {})
+                body = None
+                if frame.get("b"):
+                    try:
+                        body = base64.b64decode(frame["b"])
+                    except Exception:
+                        body = None
+                has_body = bool(frame.get("body")) or body is not None
+                state = {"queue": queue.Queue(), "cancel": threading.Event(), "hc": None}
+                http_conns[conn_id] = state
+                if body is not None:
+                    state["queue"].put(body)
+                    state["queue"].put(None)
+                threading.Thread(
+                    target=http_worker,
+                    args=(conn_id, method, path, req_headers, has_body, state),
+                    daemon=True,
+                ).start()
+            elif kind == "http" and action == "req_body":
+                raw = base64.b64decode(frame["b"]) if frame.get("b") else b""
+                state = http_conns.get(conn_id)
+                if state and raw:
+                    state["queue"].put(raw)
+            elif kind == "http" and action == "req_end":
+                state = http_conns.get(conn_id)
+                if state:
+                    state["queue"].put(None)
+            elif action == "req" and kind == "http":
+                path = frame.get("path") or "/"
+                method = frame.get("method") or "GET"
+                req_headers = {
+                    k: v for k, v in (frame.get("headers") or {}).items()
+                    if str(k).lower() not in ("host", "content-length")
+                }
                 body = base64.b64decode(frame["b"]) if frame.get("b") else None
 
                 def do_request():
-                    req = urllib.request.Request(upstream.rstrip("/") + path, data=body, headers=headers, method=method)
+                    req = urllib.request.Request(upstream.rstrip("/") + path, data=body, headers=req_headers, method=method)
                     try:
                         with urllib.request.urlopen(req, timeout=30) as resp:
                             return resp.status, dict(resp.headers), resp.read()
@@ -859,15 +1038,15 @@ async def tunnel_session(args, ws_url, headers, header_kw, kind, upstream):
                     except Exception as exc:
                         return 502, {"Content-Type": "text/plain; charset=utf-8"}, str(exc).encode()
 
-                loop = asyncio.get_event_loop()
-                status, resp_headers, resp_body = await loop.run_in_executor(None, do_request)
-                await ws.send(json.dumps({
+                loop_ = asyncio.get_event_loop()
+                status, resp_headers, resp_body = await loop_.run_in_executor(None, do_request)
+                await send_frame({
                     "t": "res",
                     "conn": conn_id,
                     "status": status,
                     "headers": resp_headers,
                     "b": base64.b64encode(resp_body).decode(),
-                }))
+                })
 
         try:
             async for message in ws:
@@ -880,6 +1059,16 @@ async def tunnel_session(args, ws_url, headers, header_kw, kind, upstream):
                 except Exception as exc:
                     print("处理通道消息失败：%s" % exc, file=sys.stderr, flush=True)
         finally:
+            for state in list(http_conns.values()):
+                state["cancel"].set()
+                state["queue"].put(None)
+                hc = state.get("hc")
+                if hc is not None:
+                    try:
+                        hc.close()
+                    except Exception:
+                        pass
+            http_conns.clear()
             for conn in list(conns.values()):
                 task = conn.get("task")
                 if task:

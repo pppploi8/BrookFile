@@ -178,7 +178,7 @@ fn tunnel_online(state: &AppState, app_id: &str) -> bool {
             .manifest
             .tunnels
             .iter()
-            .any(|t| state.apps.tunnels.is_online(app_id, &t.name)),
+            .any(|t| state.apps.tunnels.is_online(app_id, &t.name, false)),
         None => false,
     }
 }
@@ -1310,11 +1310,11 @@ pub async fn runner_info(
             json!({
                 "name": t.name,
                 "type": t.r#type,
-                "online": state.apps.tunnels.is_online(&record.app_id, &t.name),
+                "online": state.apps.tunnels.is_online(&record.app_id, &t.name, false),
             })
         })
         .collect();
-    let tunnel_ready = !record.manifest.tunnels.iter().any(|t| !state.apps.tunnels.is_online(&record.app_id, &t.name));
+    let tunnel_ready = !record.manifest.tunnels.iter().any(|t| !state.apps.tunnels.is_online(&record.app_id, &t.name, false));
     let entry_url = if record.manifest.form == "static" {
         Value::String(pages::page_url_for(&record))
     } else {
@@ -1517,7 +1517,7 @@ pub async fn admin_apps_list(http_req: HttpRequest, state: web::Data<AppState>) 
                     "udp": p.record.manifest.permissions.udp,
                     "process": p.record.manifest.permissions.process,
                 })),
-                "tunnels": record.manifest.tunnels.iter().map(|t| json!({ "name": t.name, "type": t.r#type, "online": state.apps.tunnels.is_online(&record.app_id, &t.name) })).collect::<Vec<_>>(),
+                "tunnels": record.manifest.tunnels.iter().map(|t| json!({ "name": t.name, "type": t.r#type, "online": state.apps.tunnels.is_online(&record.app_id, &t.name, false) })).collect::<Vec<_>>(),
                 "channelOnline": tunnel_online(&state, &record.app_id),
                 "accent": accent_of(&record.app_id),
                 "formKind": record.manifest.form,

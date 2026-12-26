@@ -1,6 +1,7 @@
 use crate::ai::{AiModels, notify::{NotifyInput, NotifyService}};
 use crate::apps::manifest::{FileHookDecl, Manifest};
 use crate::apps::{cron::Cron, registry, runtime::{run_with_session, ExecCtx, JsSession}};
+use actix_web::web::Bytes;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -139,11 +140,24 @@ pub struct TunnelConn {
     pub tx: UnboundedSender<TunnelFrame>,
 }
 
+type TunnelOwner = (String, String, bool);
+
+struct PendingEntry {
+    owner: TunnelOwner,
+    tx: tokio::sync::oneshot::Sender<Value>,
+}
+
+struct StreamEntry {
+    owner: TunnelOwner,
+    tx: UnboundedSender<Result<Bytes, std::io::Error>>,
+}
+
 #[derive(Default)]
 pub struct TunnelHub {
-    clients: Mutex<HashMap<(String, String), UnboundedSender<Value>>>,
+    clients: Mutex<HashMap<(String, String, bool), UnboundedSender<Value>>>,
     conns: Mutex<HashMap<String, TunnelConn>>,
-    pending: Mutex<HashMap<String, tokio::sync::oneshot::Sender<Value>>>,
+    pending: Mutex<HashMap<String, PendingEntry>>,
+    streams: Mutex<HashMap<String, StreamEntry>>,
 }
 
 impl TunnelHub {
@@ -152,27 +166,28 @@ impl TunnelHub {
             clients: Mutex::new(HashMap::new()),
             conns: Mutex::new(HashMap::new()),
             pending: Mutex::new(HashMap::new()),
+            streams: Mutex::new(HashMap::new()),
         }
     }
 
-    pub fn register(&self, app_id: &str, name: &str, tx: UnboundedSender<Value>) {
+    pub fn register(&self, app_id: &str, name: &str, dev: bool, tx: UnboundedSender<Value>) {
         let mut guard = self.clients.lock().unwrap_or_else(|e| e.into_inner());
-        guard.insert((app_id.to_string(), name.to_string()), tx);
+        guard.insert((app_id.to_string(), name.to_string(), dev), tx);
     }
 
-    pub fn unregister(&self, app_id: &str, name: &str) {
+    pub fn unregister(&self, app_id: &str, name: &str, dev: bool) {
         let mut guard = self.clients.lock().unwrap_or_else(|e| e.into_inner());
-        guard.remove(&(app_id.to_string(), name.to_string()));
+        guard.remove(&(app_id.to_string(), name.to_string(), dev));
     }
 
-    pub fn is_online(&self, app_id: &str, name: &str) -> bool {
+    pub fn is_online(&self, app_id: &str, name: &str, dev: bool) -> bool {
         let guard = self.clients.lock().unwrap_or_else(|e| e.into_inner());
-        guard.contains_key(&(app_id.to_string(), name.to_string()))
+        guard.contains_key(&(app_id.to_string(), name.to_string(), dev))
     }
 
-    pub fn client_send(&self, app_id: &str, name: &str, frame: Value) -> bool {
+    pub fn client_send(&self, app_id: &str, name: &str, dev: bool, frame: Value) -> bool {
         let guard = self.clients.lock().unwrap_or_else(|e| e.into_inner());
-        match guard.get(&(app_id.to_string(), name.to_string())) {
+        match guard.get(&(app_id.to_string(), name.to_string(), dev)) {
             Some(tx) => tx.send(frame).is_ok(),
             None => false,
         }
@@ -199,14 +214,27 @@ impl TunnelHub {
         }
     }
 
-    pub fn add_pending(&self, conn_id: &str, tx: tokio::sync::oneshot::Sender<Value>) {
+    pub fn add_pending(
+        &self,
+        conn_id: &str,
+        app_id: &str,
+        name: &str,
+        dev: bool,
+        tx: tokio::sync::oneshot::Sender<Value>,
+    ) {
         let mut guard = self.pending.lock().unwrap_or_else(|e| e.into_inner());
-        guard.insert(conn_id.to_string(), tx);
+        guard.insert(
+            conn_id.to_string(),
+            PendingEntry {
+                owner: (app_id.to_string(), name.to_string(), dev),
+                tx,
+            },
+        );
     }
 
     pub fn take_pending(&self, conn_id: &str) -> Option<tokio::sync::oneshot::Sender<Value>> {
         let mut guard = self.pending.lock().unwrap_or_else(|e| e.into_inner());
-        guard.remove(conn_id)
+        guard.remove(conn_id).map(|entry| entry.tx)
     }
 
     pub fn resolve_pending(&self, conn_id: &str, value: Value) -> bool {
@@ -217,9 +245,78 @@ impl TunnelHub {
         false
     }
 
+    pub fn open_stream(
+        &self,
+        conn_id: &str,
+        app_id: &str,
+        name: &str,
+        dev: bool,
+        tx: UnboundedSender<Result<Bytes, std::io::Error>>,
+    ) {
+        let mut guard = self.streams.lock().unwrap_or_else(|e| e.into_inner());
+        guard.insert(
+            conn_id.to_string(),
+            StreamEntry {
+                owner: (app_id.to_string(), name.to_string(), dev),
+                tx,
+            },
+        );
+    }
+
+    pub fn send_stream(&self, conn_id: &str, chunk: Bytes) -> bool {
+        let guard = self.streams.lock().unwrap_or_else(|e| e.into_inner());
+        match guard.get(conn_id) {
+            Some(entry) => entry.tx.send(Ok(chunk)).is_ok(),
+            None => false,
+        }
+    }
+
+    pub fn end_stream(&self, conn_id: &str) {
+        let mut guard = self.streams.lock().unwrap_or_else(|e| e.into_inner());
+        guard.remove(conn_id);
+    }
+
+    pub fn fail_stream(&self, conn_id: &str, message: &str) {
+        let entry = {
+            let mut guard = self.streams.lock().unwrap_or_else(|e| e.into_inner());
+            guard.remove(conn_id)
+        };
+        if let Some(entry) = entry {
+            let _ = entry
+                .tx
+                .send(Err(std::io::Error::new(std::io::ErrorKind::BrokenPipe, message)));
+        }
+    }
+
+    pub fn cleanup_owner(&self, app_id: &str, name: &str, dev: bool) {
+        let owner = (app_id.to_string(), name.to_string(), dev);
+        {
+            let mut guard = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+            guard.retain(|_, entry| entry.owner != owner);
+        }
+        {
+            let mut guard = self.streams.lock().unwrap_or_else(|e| e.into_inner());
+            guard.retain(|_, entry| {
+                if entry.owner != owner {
+                    return true;
+                }
+                let _ = entry.tx.send(Err(std::io::Error::new(
+                    std::io::ErrorKind::ConnectionAborted,
+                    "tunnel closed",
+                )));
+                false
+            });
+        }
+    }
+
     pub fn drop_app(&self, app_id: &str) {
         let mut guard = self.clients.lock().unwrap_or_else(|e| e.into_inner());
-        guard.retain(|(app, _), _| app != app_id);
+        guard.retain(|(app, _, _), _| app != app_id);
+        drop(guard);
+        let mut streams = self.streams.lock().unwrap_or_else(|e| e.into_inner());
+        streams.retain(|_, entry| entry.owner.0 != app_id);
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        pending.retain(|_, entry| entry.owner.0 != app_id);
     }
 }
 

@@ -486,10 +486,13 @@ export function recall({ key }) {
 { "t": "hello", "app_id": "my-app", "name": "web" }
 ```
 
-服务端回 `{ "t":"ready", "app_id", "name" }`。之后：
+服务端回 `{ "t":"ready", "app_id", "name", "stream_http":true }`。之后：
 
 - `{ "t":"data", "conn":"...", "b":"base64", "x":"text|binary" }`：浏览器/HTTP 侧数据，`b` 为 base64 字节；`x` 标识原始帧是文本还是二进制。文本帧也可用 `s` 直接传递字符串。
 - `{ "t":"close", "conn":"..." }`：连接关闭。
-- `{ "t":"res", "conn":"...", "status":200, "headers":{}, "b":"base64" }`：HTTP 隧道响应。
+- HTTP 隧道采用分片流式传输：
+  - 服务端发 `{ "t":"req", "conn":"...", "method":"POST", "path":"/upload", "headers":{}, "body":true, "stream":true }`，随后按顺序发送若干 `{ "t":"req_body", "conn":"...", "b":"base64" }`（每片不超过 64 KiB 原始字节），最后以 `{ "t":"req_end", "conn":"..." }` 结束请求体；异常中止时发 `{ "t":"cancel", "conn":"..." }`。`body` 为 `false` 时请求体为空。
+  - CLI 回 `{ "t":"res", "conn":"...", "status":200, "headers":{}, "stream":true }` 作为响应头，然后发送若干 `{ "t":"res_body", "conn":"...", "b":"base64" }`，最后以 `{ "t":"res_end", "conn":"..." }` 结束；响应过程中出错则发送 `{ "t":"res_end", "conn":"...", "e":"错误信息" }`。
+  - 兼容旧版：不带 `stream:true` 的 `{ "t":"res", ..., "b":"base64" }` 仍按单帧完整响应处理；服务端通过 `ready.stream_http` 告知 CLI 是否支持流式协议，旧版 CLI 可按原单帧方式响应。
 
 隧道只对管理员连接开放（CLI 隧道接口会校验用户管理员身份）；应用必须已上架且声明了同名隧道。未连接返回 `503`。

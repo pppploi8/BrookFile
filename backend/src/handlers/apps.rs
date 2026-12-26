@@ -1857,7 +1857,7 @@ pub async fn tunnel_client_ws(
         Some(t) => t.clone(),
         None => return Ok(HttpResponse::NotFound().finish()),
     };
-    if !available || !state.apps.tunnels.is_online(&app_id, &name) {
+    if !available || !state.apps.tunnels.is_online(&app_id, &name, dev) {
         return Ok(HttpResponse::ServiceUnavailable().finish());
     }
 
@@ -1868,6 +1868,7 @@ pub async fn tunnel_client_ws(
     state.apps.tunnels.client_send(
         &app_id,
         &name,
+        dev,
         json!({ "t": "open", "conn": conn_id, "kind": tunnel.r#type }),
     );
 
@@ -1921,13 +1922,14 @@ pub async fn tunnel_client_ws(
             state_clone.apps.tunnels.client_send(
                 &app_for_ws,
                 &name_for_ws,
+                dev,
                 json!({ "t": "data", "conn": conn_for_ws, "b": encoded, "x": payload_kind }),
             );
         }
         state_clone
             .apps
             .tunnels
-            .client_send(&app_for_ws, &name_for_ws, json!({ "t": "close", "conn": conn_for_ws }));
+            .client_send(&app_for_ws, &name_for_ws, dev, json!({ "t": "close", "conn": conn_for_ws }));
         state_clone.apps.tunnels.remove_conn(&conn_for_ws);
         let _ = session.close(None).await;
         forward.abort();
@@ -1942,7 +1944,7 @@ async fn proxy_http(
     app_id: String,
     name: String,
     tail: Option<String>,
-    body: Vec<u8>,
+    payload: web::Payload,
     dev: bool,
 ) -> HttpResponse {
     let user_id = if dev {
@@ -1982,52 +1984,134 @@ async fn proxy_http(
     if !valid {
         return HttpResponse::NotFound().finish();
     }
-    if !available || !state.apps.tunnels.is_online(&app_id, &name) {
+    if !available || !state.apps.tunnels.is_online(&app_id, &name, dev) {
         return HttpResponse::ServiceUnavailable().finish();
     }
 
     let conn_id = uuid::Uuid::new_v4().to_string();
     let (tx, rx) = tokio::sync::oneshot::channel::<Value>();
-    state.apps.tunnels.add_pending(&conn_id, tx);
+    state
+        .apps
+        .tunnels
+        .add_pending(&conn_id, &app_id, &name, dev, tx);
+    let (body_tx, body_rx) =
+        tokio::sync::mpsc::unbounded_channel::<Result<web::Bytes, std::io::Error>>();
+    state
+        .apps
+        .tunnels
+        .open_stream(&conn_id, &app_id, &name, dev, body_tx);
 
     let mut headers = serde_json::Map::new();
     for (key, value) in req.headers() {
-        if key.as_str().eq_ignore_ascii_case("host") || key.as_str().eq_ignore_ascii_case("cookie") {
+        let lower = key.as_str().to_ascii_lowercase();
+        if matches!(
+            lower.as_str(),
+            "host"
+                | "cookie"
+                | "connection"
+                | "keep-alive"
+                | "proxy-connection"
+                | "proxy-authenticate"
+                | "proxy-authorization"
+                | "te"
+                | "trailer"
+                | "transfer-encoding"
+                | "upgrade"
+                | "expect"
+        ) {
             continue;
         }
         if let Ok(text) = value.to_str() {
             headers.insert(key.to_string(), Value::String(text.to_string()));
         }
     }
-    let path_value = match tail {
+    let has_body = req
+        .headers()
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .map(|v| {
+            let trimmed = v.trim();
+            !trimmed.is_empty() && trimmed != "0"
+        })
+        .unwrap_or(false)
+        || req.headers().contains_key(header::TRANSFER_ENCODING);
+    let mut path_value = match tail {
         Some(t) => format!("/{}", t.trim_start_matches('/')),
         None => "/".to_string(),
     };
-    let payload = json!({
+    if !req.query_string().is_empty() {
+        path_value.push('?');
+        path_value.push_str(req.query_string());
+    }
+    let request_frame = json!({
         "t": "req",
         "conn": conn_id,
         "method": req.method().as_str(),
         "path": path_value,
         "headers": headers,
-        "b": if body.is_empty() {
-            Value::Null
-        } else {
-            Value::String(base64::engine::general_purpose::STANDARD.encode(&body))
-        },
+        "body": has_body,
+        "stream": true,
     });
-    if !state.apps.tunnels.client_send(&app_id, &name, payload) {
+    if !state
+        .apps
+        .tunnels
+        .client_send(&app_id, &name, dev, request_frame)
+    {
         state.apps.tunnels.take_pending(&conn_id);
+        state.apps.tunnels.end_stream(&conn_id);
         return HttpResponse::ServiceUnavailable().finish();
     }
 
-    match actix_web::rt::time::timeout(std::time::Duration::from_secs(30), rx).await {
-        Ok(Ok(response)) => {
+    let forward_state = state.clone();
+    let forward_app = app_id.clone();
+    let forward_name = name.clone();
+    let forward_conn = conn_id.clone();
+    actix_web::rt::spawn(async move {
+        let mut stream = payload;
+        let mut cancelled = false;
+        while let Some(chunk) = stream.next().await {
+            match chunk {
+                Ok(data) => {
+                    for part in data.chunks(64 * 1024) {
+                        if part.is_empty() {
+                            continue;
+                        }
+                        let encoded =
+                            base64::engine::general_purpose::STANDARD.encode(part);
+                        if !forward_state.apps.tunnels.client_send(
+                            &forward_app,
+                            &forward_name,
+                            dev,
+                            json!({ "t": "req_body", "conn": forward_conn, "b": encoded }),
+                        ) {
+                            cancelled = true;
+                            break;
+                        }
+                    }
+                    if cancelled {
+                        break;
+                    }
+                }
+                Err(_) => {
+                    cancelled = true;
+                    break;
+                }
+            }
+        }
+        let end = if cancelled {
+            json!({ "t": "cancel", "conn": forward_conn })
+        } else {
+            json!({ "t": "req_end", "conn": forward_conn })
+        };
+        forward_state
+            .apps
+            .tunnels
+            .client_send(&forward_app, &forward_name, dev, end);
+    });
+
+    match rx.await {
+        Ok(response) => {
             let status = response.get("status").and_then(|v| v.as_u64()).unwrap_or(200) as u16;
-            let body_bytes = response
-                .get("b")
-                .and_then(|v| v.as_str())
-                .and_then(|v| base64::engine::general_purpose::STANDARD.decode(v).ok())
-                .unwrap_or_default();
             let code = actix_web::http::StatusCode::from_u16(status)
                 .unwrap_or(actix_web::http::StatusCode::OK);
             let mut builder = HttpResponse::build(code);
@@ -2036,6 +2120,7 @@ async fn proxy_http(
                     if key.eq_ignore_ascii_case("content-length")
                         || key.eq_ignore_ascii_case("transfer-encoding")
                         || key.eq_ignore_ascii_case("connection")
+                        || key.eq_ignore_ascii_case("keep-alive")
                     {
                         continue;
                     }
@@ -2044,11 +2129,14 @@ async fn proxy_http(
                     }
                 }
             }
-            builder.body(body_bytes)
+            let body_stream = futures_util::stream::unfold(body_rx, |mut rx| async move {
+                rx.recv().await.map(|item| (item, rx))
+            });
+            builder.streaming(body_stream)
         }
-        _ => {
-            state.apps.tunnels.take_pending(&conn_id);
-            HttpResponse::GatewayTimeout().finish()
+        Err(_) => {
+            state.apps.tunnels.end_stream(&conn_id);
+            HttpResponse::BadGateway().finish()
         }
     }
 }
@@ -2057,20 +2145,20 @@ pub async fn tunnel_http(
     req: HttpRequest,
     state: web::Data<AppState>,
     path: web::Path<(String, String, String)>,
-    body: web::Bytes,
+    payload: web::Payload,
 ) -> HttpResponse {
     let (app_id, name, tail) = path.into_inner();
-    proxy_http(req, state, app_id, name, Some(tail), body.to_vec(), false).await
+    proxy_http(req, state, app_id, name, Some(tail), payload, false).await
 }
 
 pub async fn dev_tunnel_http(
     req: HttpRequest,
     state: web::Data<AppState>,
     path: web::Path<(String, String, String)>,
-    body: web::Bytes,
+    payload: web::Payload,
 ) -> HttpResponse {
     let (app_id, name, tail) = path.into_inner();
-    proxy_http(req, state, app_id, name, Some(tail), body.to_vec(), true).await
+    proxy_http(req, state, app_id, name, Some(tail), payload, true).await
 }
 
 pub async fn tunnel_entry(
@@ -2089,15 +2177,7 @@ pub async fn tunnel_entry(
     if is_ws {
         return tunnel_client_ws(req, payload, state, web::Path::from((app_id, name)), false).await;
     }
-    let mut body = Vec::new();
-    let mut stream = payload;
-    while let Some(chunk) = stream.next().await {
-        match chunk {
-            Ok(data) => body.extend_from_slice(&data),
-            Err(_) => break,
-        }
-    }
-    Ok(proxy_http(req, state, app_id, name, None, body, false).await)
+    Ok(proxy_http(req, state, app_id, name, None, payload, false).await)
 }
 
 pub async fn dev_tunnel_entry(
@@ -2116,15 +2196,7 @@ pub async fn dev_tunnel_entry(
     if is_ws {
         return tunnel_client_ws(req, payload, state, web::Path::from((app_id, name)), true).await;
     }
-    let mut body = Vec::new();
-    let mut stream = payload;
-    while let Some(chunk) = stream.next().await {
-        match chunk {
-            Ok(data) => body.extend_from_slice(&data),
-            Err(_) => break,
-        }
-    }
-    Ok(proxy_http(req, state, app_id, name, None, body, true).await)
+    Ok(proxy_http(req, state, app_id, name, None, payload, true).await)
 }
 
 pub async fn skill_tunnel_ws(
@@ -2156,7 +2228,8 @@ pub async fn skill_tunnel_ws(
         .flatten()
         .map(|user| user.is_admin)
         .unwrap_or(false);
-    let (response, mut session, mut stream) = actix_ws::handle(&req, payload)?;
+    let (response, mut session, stream) = actix_ws::handle(&req, payload)?;
+    let mut stream = stream.max_frame_size(16 * 1024 * 1024);
     let state_clone = state.clone();
     let user_id = conn.user_id.clone();
 
@@ -2168,7 +2241,7 @@ pub async fn skill_tunnel_ws(
             let _ = session.close(None).await;
             return;
         }
-        let mut registered: Option<(String, String)> = None;
+        let mut registered: Option<(String, String, bool)> = None;
         let mut receiver: Option<tokio::sync::mpsc::UnboundedReceiver<Value>> = None;
 
         loop {
@@ -2267,10 +2340,18 @@ pub async fn skill_tunnel_ws(
                         }
                         let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
                         receiver = Some(rx);
-                        state_clone.apps.tunnels.register(&app_id, &name, tx);
-                        registered = Some((app_id.clone(), name.clone()));
+                        state_clone.apps.tunnels.register(&app_id, &name, dev, tx);
+                        registered = Some((app_id.clone(), name.clone(), dev));
                         let _ = session
-                            .text(json!({ "t": "ready", "app_id": app_id, "name": name }).to_string())
+                            .text(
+                                json!({
+                                    "t": "ready",
+                                    "app_id": app_id,
+                                    "name": name,
+                                    "stream_http": true
+                                })
+                                .to_string(),
+                            )
                             .await;
                         state_clone.apps.log(
                             &app_id,
@@ -2325,7 +2406,69 @@ pub async fn skill_tunnel_ws(
                                 .and_then(|v| v.as_str())
                                 .unwrap_or("")
                                 .to_string();
-                            state_clone.apps.tunnels.resolve_pending(&conn_id, frame);
+                            let streaming = frame
+                                .get("stream")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false);
+                            if streaming {
+                                state_clone.apps.tunnels.resolve_pending(&conn_id, frame);
+                            } else {
+                                let body = frame
+                                    .get("b")
+                                    .and_then(Value::as_str)
+                                    .and_then(|v| {
+                                        base64::engine::general_purpose::STANDARD.decode(v).ok()
+                                    })
+                                    .unwrap_or_default();
+                                state_clone.apps.tunnels.resolve_pending(&conn_id, frame);
+                                if !body.is_empty() {
+                                    let _ = state_clone
+                                        .apps
+                                        .tunnels
+                                        .send_stream(&conn_id, web::Bytes::from(body));
+                                }
+                                state_clone.apps.tunnels.end_stream(&conn_id);
+                            }
+                        }
+                        "res_body" => {
+                            let conn_id = frame
+                                .get("conn")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .to_string();
+                            let bytes = frame
+                                .get("b")
+                                .and_then(Value::as_str)
+                                .and_then(|v| {
+                                    base64::engine::general_purpose::STANDARD.decode(v).ok()
+                                });
+                            let Some(bytes) = bytes else { continue };
+                            if !state_clone
+                                .apps
+                                .tunnels
+                                .send_stream(&conn_id, web::Bytes::from(bytes))
+                            {
+                                state_clone.apps.tunnels.end_stream(&conn_id);
+                                if let Some((app_id, name, dev)) = registered.as_ref() {
+                                    state_clone.apps.tunnels.client_send(
+                                        app_id,
+                                        name,
+                                        *dev,
+                                        json!({ "t": "cancel", "conn": conn_id }),
+                                    );
+                                }
+                            }
+                        }
+                        "res_end" => {
+                            let conn_id = frame
+                                .get("conn")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("");
+                            if let Some(err) = frame.get("e").and_then(Value::as_str) {
+                                state_clone.apps.tunnels.fail_stream(conn_id, err);
+                            } else {
+                                state_clone.apps.tunnels.end_stream(conn_id);
+                            }
                         }
                         _ => {}
                     }
@@ -2340,8 +2483,12 @@ pub async fn skill_tunnel_ws(
             }
         }
 
-        if let Some((app_id, name)) = registered {
-            state_clone.apps.tunnels.unregister(&app_id, &name);
+        if let Some((app_id, name, dev)) = registered {
+            state_clone.apps.tunnels.unregister(&app_id, &name, dev);
+            state_clone
+                .apps
+                .tunnels
+                .cleanup_owner(&app_id, &name, dev);
             state_clone.ai.models.app_log_model.insert(
                 &app_id,
                 &user_id,

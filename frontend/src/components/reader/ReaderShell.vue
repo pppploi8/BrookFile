@@ -349,6 +349,7 @@ onMounted(async () => {
     encoding: props.encoding,
     onPositionChange: (jump) => tracker?.onPositionChange(jump),
     onToggleChrome: onEngineToggleChrome,
+    onArrowKey: onReaderArrowKey,
     onImageClick: openViewer,
     addBookmark: async (contentCoord, label) => {
       const resp = await ebookStore.addBookmark(props.bookId, contentCoord, label)
@@ -944,19 +945,66 @@ function cancelReference(): void {
   captureResolve = null
 }
 
+const SCROLL_ARROW_STEP = 120
+function scrollByArrow(direction: 'prev' | 'next'): void {
+  const st = state.value
+  if (!st?.ready || st.turnMode !== 'scroll') return
+  if (captureActive.value || referencing.value || viewerOpen.value || settingsOpen.value) return
+  const root = viewport.value
+  if (!root) return
+  const target = props.format === 'epub'
+    ? root.querySelector<HTMLElement>('.epub-container') ?? root
+    : root
+  target.scrollBy({
+    top: direction === 'prev' ? -SCROLL_ARROW_STEP : SCROLL_ARROW_STEP,
+    behavior: 'smooth',
+  })
+}
+function turnPageByArrow(direction: 'prev' | 'next'): void {
+  const st = state.value
+  if (!st?.ready || st.turnMode !== 'paginated') return
+  if (captureActive.value || referencing.value || viewerOpen.value || settingsOpen.value) return
+  if (direction === 'prev') engine.value?.goPrev()
+  else engine.value?.goNext()
+}
+function onReaderArrowKey(direction: 'prev' | 'next'): void {
+  if (state.value?.turnMode === 'paginated') turnPageByArrow(direction)
+  else scrollByArrow(direction)
+}
 function onKeydown(e: KeyboardEvent): void {
   if (e.key === 'Escape') {
     if (captureActive.value) cancelCapture()
     else if (referencing.value) cancelReference()
     return
   }
+  const target = e.target as HTMLElement | null
+  const editable = target?.isContentEditable || (!!target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName))
   if ((e.key === 'h' || e.key === 'H') && !e.ctrlKey && !e.metaKey && !e.altKey && !e.isComposing) {
-    const target = e.target as HTMLElement | null
-    if (target?.isContentEditable) return
-    if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return
+    if (editable) return
     if (captureActive.value || referencing.value) return
     e.preventDefault()
     triggerChromeToggle()
+    return
+  }
+  if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || e.isComposing) return
+  const st = state.value
+  if (!st?.ready || editable) return
+  const isUp = e.key === 'ArrowUp'
+  const isDown = e.key === 'ArrowDown'
+  const direction = e.key === 'ArrowLeft' || isUp
+    ? 'prev'
+    : e.key === 'ArrowRight' || isDown
+      ? 'next'
+      : null
+  if (!direction) return
+  if (hitPanel(e)) return
+  if (captureActive.value || referencing.value || viewerOpen.value || settingsOpen.value) return
+  if (st.turnMode === 'paginated') {
+    e.preventDefault()
+    turnPageByArrow(direction)
+  } else if (isUp || isDown) {
+    e.preventDefault()
+    scrollByArrow(direction)
   }
 }
 function onBookmarkClick(item: ReaderBookmark): void {

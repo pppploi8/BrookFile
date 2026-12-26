@@ -96,6 +96,8 @@ export interface EngineOptions {
   removeBookmark?: (id: string) => Promise<void>
   // 切换顶底栏显隐（EPUB 内容在 iframe 内，双指轻点 / H 快捷键由引擎识别后回传）
   onToggleChrome?: () => void
+  // 翻页模式下方向键翻页、滚动模式下上下键滚动（EPUB 内容在 iframe 内，由引擎识别后回传）
+  onArrowKey?: (direction: 'prev' | 'next') => void
   // 点击正文图片时回传给外壳打开大图查看器
   onImageClick?: (urls: string[], index: number) => void
 }

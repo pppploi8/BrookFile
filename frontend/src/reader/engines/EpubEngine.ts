@@ -371,6 +371,12 @@ export class EpubEngine implements ReaderEngine {
   private createRendition(): Rendition | null {
     if (!this.book || !this.stageEl) return null
     const rendition = this.book.renderTo(this.stageEl, this.renditionOptions())
+    rendition.hooks.content.register((contents: { document: Document }) => {
+      const doc = contents.document
+      if (doc.documentElement.hasAttribute('data-bf-arrow-keys')) return
+      doc.documentElement.setAttribute('data-bf-arrow-keys', '')
+      doc.addEventListener('keydown', this.onRenditionKeydown)
+    })
     this.rendition = rendition
     this.applyThemes()
     this.bindRenditionEvents(rendition)
@@ -384,7 +390,6 @@ export class EpubEngine implements ReaderEngine {
     rendition.on('touchmove', this.onRenditionTouchMove)
     rendition.on('touchend', this.onRenditionTouchEnd)
     rendition.on('touchcancel', this.onRenditionTouchCancel)
-    rendition.on('keydown', this.onRenditionKeydown)
   }
 
   private unbindRenditionEvents(rendition: Rendition): void {
@@ -394,7 +399,6 @@ export class EpubEngine implements ReaderEngine {
     rendition.off('touchmove', this.onRenditionTouchMove)
     rendition.off('touchend', this.onRenditionTouchEnd)
     rendition.off('touchcancel', this.onRenditionTouchCancel)
-    rendition.off('keydown', this.onRenditionKeydown)
     this.cancelRenditionTouch()
     if (this.suppressTapResetTimer !== null) {
       window.clearTimeout(this.suppressTapResetTimer)
@@ -1016,20 +1020,37 @@ export class EpubEngine implements ReaderEngine {
   }
 
   private onRenditionKeydown = (event: KeyboardEvent): void => {
-    if (
-      (event.key !== 'h' && event.key !== 'H') ||
-      event.ctrlKey ||
-      event.metaKey ||
-      event.altKey ||
-      event.isComposing
-    ) {
-      return
-    }
+    if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return
     const target = event.target as HTMLElement | null
     if (target?.isContentEditable) return
     if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return
-    event.preventDefault()
-    this.opts.onToggleChrome?.()
+    if (event.key === 'h' || event.key === 'H') {
+      event.preventDefault()
+      this.opts.onToggleChrome?.()
+      return
+    }
+    if (event.shiftKey) return
+    const prevKey = event.key === 'ArrowLeft' || event.key === 'ArrowUp'
+    const nextKey = event.key === 'ArrowRight' || event.key === 'ArrowDown'
+    if (this.turnMode === 'paginated') {
+      if (prevKey) {
+        event.preventDefault()
+        this.opts.onArrowKey?.('prev')
+      } else if (nextKey) {
+        event.preventDefault()
+        this.opts.onArrowKey?.('next')
+      }
+      return
+    }
+    if (this.turnMode === 'scroll') {
+      if (event.key === 'ArrowUp') {
+        event.preventDefault()
+        this.opts.onArrowKey?.('prev')
+      } else if (event.key === 'ArrowDown') {
+        event.preventDefault()
+        this.opts.onArrowKey?.('next')
+      }
+    }
   }
 
   private imageElementUrl(el: Element): string {

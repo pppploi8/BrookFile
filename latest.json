@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "version": "0.2.9",
-  "published_at": "2026-12-26T06:09:45Z",
+  "published_at": "2026-12-26T06:37:37Z",
   "release_url": "https://github.com/pppploi8/BrookFile/releases/tag/v0.2.9",
   "changelog": [
     {
@@ -91,40 +91,40 @@
       "url": "https://github.com/pppploi8/BrookFile/releases/download/v0.2.9/brookfile_linux_x86-64.tar.gz",
       "binary": "brookfile_linux_x86-64",
       "updater": "update",
-      "size": 30572379,
-      "sha256": "2a98ded59c737882169ecabc619743abc2e6b3a11ec33d235bb65582ecc6af17"
+      "size": 30570468,
+      "sha256": "4456018ee4d1e50d61788fa4e8255c70a93f8980fc19aa2233b77ba44c4a4d75"
     },
     "linux-aarch64": {
       "asset": "brookfile_linux_aarch64.tar.gz",
       "url": "https://github.com/pppploi8/BrookFile/releases/download/v0.2.9/brookfile_linux_aarch64.tar.gz",
       "binary": "brookfile_linux_aarch64",
       "updater": "update",
-      "size": 29635089,
-      "sha256": "bf8d89b7ab2bcc633a8701e8232d44a41d34884aa476c922e1032c03789f2e7f"
+      "size": 29633338,
+      "sha256": "69ccfaaf028adf5704cda118977f605d588bd0320706e83c4e2671247c5eb188"
     },
     "linux-armv7-a5": {
       "asset": "brookfile_linux_armv7_a5.tar.gz",
       "url": "https://github.com/pppploi8/BrookFile/releases/download/v0.2.9/brookfile_linux_armv7_a5.tar.gz",
       "binary": "brookfile_linux_armv7_a5",
       "updater": "update",
-      "size": 29258569,
-      "sha256": "f5f3c956edf1ce7cac66414a37004cfaa753528d397aa6066e9fca065636a8dd"
+      "size": 29257047,
+      "sha256": "bb745a17b59896c8bbf1e8e2ed2ae53dfc21079f6c0e7399b12e3b70911a85ab"
     },
     "windows-x86-64": {
       "asset": "brookfile_windows_x86-64.zip",
       "url": "https://github.com/pppploi8/BrookFile/releases/download/v0.2.9/brookfile_windows_x86-64.zip",
       "binary": "brookfile_windows_x86-64.exe",
       "updater": "update.exe",
-      "size": 29388807,
-      "sha256": "92a699fb7f546b15d7a7232674b6e0eb83f6698e4ef6e8363caf2968cd92591b"
+      "size": 29388326,
+      "sha256": "1cbef841fff11fc188e109019618cf043615091a5d699f8bfd35e8d4ed26b87d"
     },
     "macos-aarch64": {
       "asset": "brookfile_macos_aarch64.tar.gz",
       "url": "https://github.com/pppploi8/BrookFile/releases/download/v0.2.9/brookfile_macos_aarch64.tar.gz",
       "binary": "brookfile_macos_aarch64",
       "updater": "update",
-      "size": 29201390,
-      "sha256": "f283bbe972f1be009cb763225d10ef1dd369e9874b75ffa57feb0a0703a3abdb"
+      "size": 29200863,
+      "sha256": "b2e3c9627fd64262f78479b0332a08821c7823641c6b12fa5a066b3deab3bdd6"
     }
   }
 }
